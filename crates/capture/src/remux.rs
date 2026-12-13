@@ -9,23 +9,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use furikaerukoto_core::packet::{Nanos, Packet, Payload};
+use furikaerukoto_core::packet::{Nanos, Packet};
+
+pub use crate::packet::GstPayload;
 
 use crate::gst::prelude::*;
 use crate::{gst, gst_app};
-
-/// Payload stored in the ring buffer: a refcounted `GStreamer` buffer.
-///
-/// A newtype because both `core`'s [`Payload`] trait and [`gst::Buffer`] are
-/// foreign to this crate. Cloning bumps a refcount; the bytes are shared.
-#[derive(Clone, Debug)]
-pub struct GstPayload(pub gst::Buffer);
-
-impl Payload for GstPayload {
-    fn size(&self) -> usize {
-        self.0.size()
-    }
-}
 
 /// A packet as `capture` stores it.
 pub type GstPacket = Packet<GstPayload>;

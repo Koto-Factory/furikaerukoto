@@ -11,7 +11,8 @@ use crate::gst;
 use crate::gst::prelude::*;
 use crate::gst_app;
 use crate::packet::{GstPayload, sample_to_packet};
-use crate::pipeline::{PipelineSpec, VIDEO_SINK, audio_sink, describe};
+use crate::pipeline::{AudioRole, PipelineSpec, VIDEO_SINK, audio_sink, describe};
+use crate::remux::{Clip, Track};
 
 /// A stream of the capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,26 @@ impl fmt::Display for CaptureError {
 }
 
 impl std::error::Error for CaptureError {}
+
+/// Why no clip can be taken from the buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotError {
+    /// No complete video from a keyframe on yet.
+    NoVideo,
+    /// A stream has packets but its caps were never seen.
+    MissingCaps(Stream),
+}
+
+impl fmt::Display for SnapshotError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoVideo => f.write_str("no video buffered yet"),
+            Self::MissingCaps(stream) => write!(f, "no caps for {stream:?}"),
+        }
+    }
+}
+
+impl std::error::Error for SnapshotError {}
 
 /// The ring buffer shared between the appsinks and the saver.
 pub type SharedBuffer = Arc<Mutex<ReplayBuffer<GstPayload>>>;
@@ -107,6 +128,61 @@ impl Capture {
             .map(gst::ClockTime::nseconds)
     }
 
+    /// The clip to save at `now` (running time): ADR 0002's selection, with
+    /// the packets cloned out of the buffer (refcounts only, no bytes) so
+    /// the lock is held for the copy of the references alone. Audio tracks
+    /// go to the clip's System and Microphone slots by their role.
+    ///
+    /// # Errors
+    /// [`SnapshotError`] if there is nothing to save yet.
+    pub fn snapshot(&self, now: Nanos) -> Result<Clip, SnapshotError> {
+        let (selection, video, audio) = {
+            let buffer = lock(&self.shared.buffer);
+            let selection = buffer.select(now).map_err(|_| SnapshotError::NoVideo)?;
+            let video: Vec<_> = selection
+                .video
+                .clone()
+                .filter_map(|i| buffer.video().get(i).cloned())
+                .collect();
+            let audio: Vec<Vec<_>> = selection
+                .audio
+                .iter()
+                .enumerate()
+                .map(|(t, range)| {
+                    let track = buffer.audio(t).expect("selection has one range per track");
+                    range
+                        .clone()
+                        .filter_map(|i| track.get(i).cloned())
+                        .collect()
+                })
+                .collect();
+            (selection, video, audio)
+        };
+        let track = |stream: Stream, packets| {
+            let caps = self
+                .caps(stream)
+                .ok_or(SnapshotError::MissingCaps(stream))?;
+            Ok(Track { caps, packets })
+        };
+        let mut clip = Clip {
+            start: selection.start,
+            video: track(Stream::Video, video)?,
+            system: None,
+            microphone: None,
+        };
+        for (i, packets) in audio.into_iter().enumerate() {
+            if packets.is_empty() {
+                continue;
+            }
+            let slot = match self.spec.audio[i].role() {
+                AudioRole::System => &mut clip.system,
+                AudioRole::Microphone => &mut clip.microphone,
+            };
+            *slot = Some(track(Stream::Audio(i), packets)?);
+        }
+        Ok(clip)
+    }
+
     /// Rebuilds the pipeline. The buffer is cleared, because running time
     /// starts again at zero (ADR 0004).
     ///
@@ -127,6 +203,10 @@ impl Drop for Capture {
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
+
+/// [`Capture::error`] when the pipeline reached end of stream, for example
+/// because the screen-cast session was closed.
+pub const STREAM_ENDED: &str = "the capture stream ended";
 
 /// State written by GStreamer threads.
 struct Shared {
@@ -165,14 +245,19 @@ fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, Cap
         .ok_or_else(|| CaptureError::Build("pipeline has no bus".into()))?;
     let weak = Arc::downgrade(shared);
     bus.set_sync_handler(move |_, message| {
-        if let gst::MessageView::Error(e) = message.view()
+        let reason = match message.view() {
+            gst::MessageView::Error(e) => {
+                let debug = e.debug().map(|d| format!(" ({d})")).unwrap_or_default();
+                Some(format!("{}{debug}", e.error()))
+            }
+            // A live capture never ends on its own: the stream is gone.
+            gst::MessageView::Eos(_) => Some(STREAM_ENDED.to_owned()),
+            _ => None,
+        };
+        if let Some(reason) = reason
             && let Some(shared) = weak.upgrade()
         {
-            let mut error = lock(&shared.error);
-            if error.is_none() {
-                let debug = e.debug().map(|d| format!(" ({d})")).unwrap_or_default();
-                *error = Some(format!("{}{debug}", e.error()));
-            }
+            lock(&shared.error).get_or_insert(reason);
         }
         gst::BusSyncReply::Drop
     });
@@ -360,6 +445,16 @@ mod tests {
                 assert!(capture.error().is_some());
             }
         }
+    }
+
+    #[test]
+    fn end_of_stream_is_reported_as_an_error() {
+        let capture = Capture::start(spec(0), config()).unwrap();
+        sleep(Duration::from_millis(300));
+        assert_eq!(capture.error(), None);
+        capture.pipeline.send_event(gst::event::Eos::new());
+        sleep(Duration::from_millis(500));
+        assert_eq!(capture.error().as_deref(), Some(STREAM_ENDED));
     }
 
     /// Dev system only (needs a VA-API GPU): `cargo test -- --ignored`.
