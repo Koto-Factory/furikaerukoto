@@ -258,6 +258,11 @@ dependencies = [
 [[package]]
 name = "furikaerukoto-cli"
 version = "0.0.0"
+dependencies = [
+ "furikaerukoto-core",
+ "furikaerukoto-daemon",
+ "zbus",
+]
 
 [[package]]
 name = "furikaerukoto-core"
