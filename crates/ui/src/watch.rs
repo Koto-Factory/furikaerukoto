@@ -113,10 +113,12 @@ pub async fn watch(conn: &Connection, mut send: impl FnMut(Event) -> bool) -> zb
         let Ok(message) = message else { continue };
         let events = match classify(&message) {
             None => continue,
-            Some(Incoming::OwnerChanged { running: true })
-            | Some(Incoming::PropertiesChanged {
-                invalidated: true, ..
-            }) => resync(conn, &mut stream).await,
+            Some(
+                Incoming::OwnerChanged { running: true }
+                | Incoming::PropertiesChanged {
+                    invalidated: true, ..
+                },
+            ) => resync(conn, &mut stream).await,
             Some(Incoming::OwnerChanged { running: false }) => vec![Event::DaemonGone],
             Some(Incoming::PropertiesChanged { update, .. }) => vec![Event::Changed(update)],
             Some(Incoming::ClipSaved(path)) => vec![Event::ClipSaved(path)],
@@ -299,41 +301,45 @@ mod tests {
 
     /// A stand-in for the daemon with the same interface.
     struct FakeDaemon {
-        state: String,
+        status: Status,
     }
 
     #[zbus::interface(name = "fyi.yoroi.Furikaerukoto1")]
     impl FakeDaemon {
         #[zbus(property)]
         fn state(&self) -> String {
-            self.state.clone()
+            self.status.state.clone()
         }
         #[zbus(property)]
         fn buffered_seconds(&self) -> f64 {
-            12.5
+            self.status.buffered_seconds
         }
         #[zbus(property)]
         fn buffered_bytes(&self) -> u64 {
-            2048
+            self.status.buffered_bytes
         }
         #[zbus(property)]
         fn last_error(&self) -> String {
-            String::new()
+            self.status.last_error.clone()
         }
         #[zbus(signal)]
         async fn clip_saved(emitter: &SignalEmitter<'_>, path: &str) -> zbus::Result<()>;
+    }
+
+    fn starting() -> Status {
+        Status {
+            state: "starting".into(),
+            buffered_seconds: 12.5,
+            buffered_bytes: 2048,
+            last_error: String::new(),
+        }
     }
 
     fn start_fake(bus: &PrivateBus) -> Connection {
         zbus::block_on(
             zbus::connection::Builder::address(bus.address.as_str())
                 .name(BUS_NAME)
-                .serve_at(
-                    OBJECT_PATH,
-                    FakeDaemon {
-                        state: "starting".into(),
-                    },
-                )
+                .serve_at(OBJECT_PATH, FakeDaemon { status: starting() })
                 .build(),
         )
         .expect("start fake daemon")
@@ -379,15 +385,7 @@ mod tests {
         assert_eq!(next(), Event::DaemonGone);
 
         let daemon = start_fake(&bus);
-        assert_eq!(
-            next(),
-            Event::Snapshot(Status {
-                state: "starting".into(),
-                buffered_seconds: 12.5,
-                buffered_bytes: 2048,
-                last_error: String::new(),
-            })
-        );
+        assert_eq!(next(), Event::Snapshot(starting()));
 
         zbus::block_on(async {
             let iface = daemon
@@ -395,7 +393,7 @@ mod tests {
                 .interface::<_, FakeDaemon>(OBJECT_PATH)
                 .await
                 .expect("served");
-            iface.get_mut().await.state = "recording".into();
+            iface.get_mut().await.status.state = "recording".into();
             iface
                 .get()
                 .await

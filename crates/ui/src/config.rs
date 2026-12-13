@@ -19,6 +19,7 @@ pub fn config_path(xdg_config_home: Option<OsString>, home: Option<OsString>) ->
 mod tests {
     use super::*;
 
+    #[allow(clippy::unnecessary_wraps)] // reads better at the call sites
     fn os(s: &str) -> Option<OsString> {
         Some(OsString::from(s))
     }
