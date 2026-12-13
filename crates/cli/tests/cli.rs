@@ -195,6 +195,34 @@ fn daemon_not_running_fails_with_a_clear_message() {
     }
 }
 
+/// `status` must not start the daemon, because a start begins recording
+/// and may show the portal dialog; `save` may (ADR 0006).
+#[test]
+fn only_save_activates_the_daemon() {
+    let marker = std::env::temp_dir().join(format!(
+        "furikaerukoto-cli-activated-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&marker);
+    // The "daemon" only leaves a mark and fails, so the activation fails
+    // at once (an exit status of 0 would make dbus-daemon wait 25 s).
+    let bus =
+        PrivateBus::with_activation(&format!("/bin/sh -c 'touch {}; exit 1'", marker.display()));
+
+    let out = cli(bus.address(), &["status"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stderr(&out),
+        "furikaerukoto: the daemon is not running (fyi.yoroi.Furikaerukoto is not on the session bus)\n"
+    );
+    assert!(!marker.exists(), "status activated the daemon");
+
+    let out = cli(bus.address(), &["save"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(marker.exists(), "save did not activate the daemon");
+    let _ = std::fs::remove_file(&marker);
+}
+
 #[test]
 fn no_session_bus_fails_with_a_message() {
     for command in ["save", "status"] {

@@ -29,6 +29,16 @@ impl PrivateBus {
     /// Starts a private bus, or returns `None` if `dbus-daemon` is not
     /// installed.
     pub fn start() -> Option<Self> {
+        Self::start_with(None)
+    }
+
+    /// A private bus on which `fyi.yoroi.Furikaerukoto` is activatable: an
+    /// activation runs `exec` (a command line, as in a `.service` file).
+    pub fn with_activation(exec: &str) -> Self {
+        Self::start_with(Some(exec)).expect("dbus-daemon not found: install the `dbus` package")
+    }
+
+    fn start_with(exec: Option<&str>) -> Option<Self> {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "furikaerukoto-test-bus-{}-{}",
@@ -37,6 +47,19 @@ impl PrivateBus {
         ));
         std::fs::create_dir_all(&dir).expect("create bus dir");
         let config = dir.join("bus.conf");
+        let servicedir = match exec {
+            Some(exec) => {
+                let services = dir.join("services");
+                std::fs::create_dir_all(&services).expect("create service dir");
+                std::fs::write(
+                    services.join("fyi.yoroi.Furikaerukoto.service"),
+                    format!("[D-BUS Service]\nName=fyi.yoroi.Furikaerukoto\nExec={exec}\n"),
+                )
+                .expect("write service file");
+                format!("<servicedir>{}</servicedir>", services.display())
+            }
+            None => String::new(),
+        };
         std::fs::write(
             &config,
             format!(
@@ -45,6 +68,7 @@ impl PrivateBus {
 <busconfig>
   <type>session</type>
   <listen>unix:dir={}</listen>
+  {servicedir}
   <auth>EXTERNAL</auth>
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
