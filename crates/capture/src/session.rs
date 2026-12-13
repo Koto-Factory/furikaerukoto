@@ -356,4 +356,22 @@ mod tests {
             }
         }
     }
+
+    /// Dev system only (needs a VA-API GPU): `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "needs a VA-API GPU"]
+    fn vaapi_encoder_feeds_the_buffer() {
+        let mut s = spec(0);
+        s.encoder = Encoder::VaH265;
+        let capture = Capture::start(s, config()).unwrap();
+        sleep(Duration::from_millis(2500));
+        assert_eq!(capture.error(), None);
+        let buffer = capture.buffer();
+        let b = buffer.lock().unwrap();
+        assert!(b.video().len() > 60);
+        assert_eq!(
+            b.video().keyframe_pts(1).unwrap() - b.video().keyframe_pts(0).unwrap(),
+            SECOND
+        );
+    }
 }
