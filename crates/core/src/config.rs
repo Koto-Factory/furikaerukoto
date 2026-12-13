@@ -7,6 +7,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use toml::Spanned;
+use toml::de::{DeString, DeTable, DeValue};
+
 use crate::packet::SECOND;
 use crate::replay::ReplayConfig;
 
@@ -282,6 +285,41 @@ fn table(name: &str, v: Value<'_>) -> Result<(), String> {
 }
 
 impl Config {
+    /// Parses and validates `config.toml` text. Missing keys keep their
+    /// defaults; the first problem in file order is returned.
+    ///
+    /// # Errors
+    /// A [`ConfigError`] naming the key, its line and the reason, or the line
+    /// of a TOML syntax error.
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        let root = DeTable::parse(text).map_err(|e| ConfigError {
+            key: None,
+            line: e.span().map(|s| line_at(text, s.start)),
+            reason: format!("invalid TOML: {}", e.message().trim_end()),
+        })?;
+        let fail = |key: String, at: &Spanned<DeString<'_>>| {
+            let line = Some(line_at(text, at.span().start));
+            move |reason| ConfigError {
+                key: Some(key),
+                line,
+                reason,
+            }
+        };
+        let mut config = Self::default();
+        for (name, value) in in_file_order(root.get_ref()) {
+            table(name.get_ref(), view(value.get_ref())).map_err(fail(name.to_string(), name))?;
+            let DeValue::Table(entries) = value.get_ref() else {
+                unreachable!("table() accepts only tables");
+            };
+            for (key, v) in in_file_order(entries) {
+                config
+                    .set(name.get_ref(), key.get_ref(), view(v.get_ref()))
+                    .map_err(fail(format!("{}.{}", name.get_ref(), key.get_ref()), key))?;
+            }
+        }
+        Ok(config)
+    }
+
     /// Sets `table.key` from `v`, or says why not.
     fn set(&mut self, table: &str, key: &str, v: Value<'_>) -> Result<(), String> {
         let (b, video) = (&mut self.buffer, &mut self.video);
@@ -298,6 +336,34 @@ impl Config {
             _ => return Err(UNKNOWN.into()),
         }
         Ok(())
+    }
+}
+
+/// 1-based line of byte `offset` in `text`.
+fn line_at(text: &str, offset: usize) -> usize {
+    text.get(..offset).unwrap_or(text).matches('\n').count() + 1
+}
+
+/// The entries of `table` in the order they appear in the file (the parser's
+/// map is sorted by key).
+fn in_file_order<'t, 'i>(
+    table: &'t DeTable<'i>,
+) -> Vec<(&'t Spanned<DeString<'i>>, &'t Spanned<DeValue<'i>>)> {
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by_key(|(key, _)| key.span().start);
+    entries
+}
+
+/// The validators' view of a parsed value.
+fn view<'a>(v: &'a DeValue<'_>) -> Value<'a> {
+    match v {
+        DeValue::Integer(n) => Value::Integer(i64::from_str_radix(n.as_str(), n.radix()).ok()),
+        DeValue::Float(_) => Value::Float,
+        DeValue::String(s) => Value::String(s),
+        DeValue::Boolean(b) => Value::Boolean(*b),
+        DeValue::Datetime(_) => Value::Datetime,
+        DeValue::Array(_) => Value::Array,
+        DeValue::Table(_) => Value::Table,
     }
 }
 
@@ -590,5 +656,183 @@ mod tests {
         assert_eq!(c.set("audio", "seconds", v), Err(UNKNOWN.into()));
         assert_eq!(c.set("vidoe", "framerate", v), Err(UNKNOWN.into()));
         assert_eq!(c, Config::default());
+    }
+
+    /// The full file from the spec on #16, every value at its default.
+    const FULL_DEFAULTS: &str = r#"
+[buffer]
+seconds = 60
+# memory_cap_mb = 375
+
+[video]
+codec = "hevc"
+resolution = "native"
+framerate = 60
+bitrate_kbps = 40000
+
+[audio]
+system = true
+microphone = true
+
+[clips]
+# directory = "/home/you/Videos/Clips"
+"#;
+
+    fn err(text: &str) -> ConfigError {
+        Config::from_toml(text).unwrap_err()
+    }
+
+    #[test]
+    fn empty_file_gives_defaults() {
+        assert_eq!(Config::from_toml(""), Ok(Config::default()));
+        assert_eq!(Config::from_toml("# nothing\n"), Ok(Config::default()));
+    }
+
+    #[test]
+    fn full_file_with_defaults_parses_to_defaults() {
+        assert_eq!(Config::from_toml(FULL_DEFAULTS), Ok(Config::default()));
+    }
+
+    #[test]
+    fn partial_file_keeps_other_defaults() {
+        let c = Config::from_toml("[video]\nframerate = 30\n").unwrap();
+        let mut want = Config::default();
+        want.video.framerate = 30;
+        assert_eq!(c, want);
+    }
+
+    #[test]
+    fn every_key_parses() {
+        let text = r#"
+[buffer]
+seconds = 120
+memory_cap_mb = 1024
+[video]
+codec = "h264"
+resolution = "2560x1440"
+framerate = 144
+bitrate_kbps = 60_000
+[audio]
+system = false
+microphone = true
+[clips]
+directory = "/home/d/Clips"
+"#;
+        let c = Config::from_toml(text).unwrap();
+        assert_eq!(c.buffer.seconds, 120);
+        assert_eq!(c.buffer.memory_cap_mb, Some(1024));
+        assert_eq!(c.video.codec, Codec::H264);
+        assert_eq!(
+            c.video.resolution,
+            Resolution::Scaled {
+                width: 2560,
+                height: 1440
+            }
+        );
+        assert_eq!(c.video.framerate, 144);
+        assert_eq!(c.video.bitrate_kbps, 60_000);
+        assert!(!c.audio.system);
+        assert!(c.audio.microphone);
+        assert_eq!(c.clips.directory, Some(PathBuf::from("/home/d/Clips")));
+    }
+
+    #[test]
+    fn dotted_and_inline_forms_work() {
+        let c = Config::from_toml("video.framerate = 30\naudio = { system = false }\n").unwrap();
+        assert_eq!(c.video.framerate, 30);
+        assert!(!c.audio.system);
+    }
+
+    #[test]
+    fn invalid_value_names_key_and_line() {
+        let e = err(
+            "[buffer]\nseconds = 60\n\n[video]\ncodec = \"hevc\"\nresolution = \"native\"\nframerate = 500\n",
+        );
+        assert_eq!(e.key.as_deref(), Some("video.framerate"));
+        assert_eq!(e.line, Some(7));
+        assert_eq!(
+            e.to_string(),
+            "video.framerate (line 7): must be between 1 and 240, got 500"
+        );
+    }
+
+    #[test]
+    fn unknown_key_is_rejected() {
+        let e = err("[video]\nframerte = 30\n");
+        assert_eq!(e.to_string(), "video.framerte (line 2): unknown key");
+    }
+
+    #[test]
+    fn unknown_table_is_rejected() {
+        let e = err("[buffer]\nseconds = 60\n[vidoe]\nframerate = 30\n");
+        assert_eq!(e.to_string(), "vidoe (line 3): unknown key");
+        let e = err("seconds = 60\n");
+        assert_eq!(e.to_string(), "seconds (line 1): unknown key");
+        let e = err("[video.extra]\nx = 1\n");
+        assert_eq!(e.to_string(), "video.extra (line 1): unknown key");
+    }
+
+    #[test]
+    fn wrong_types_are_rejected() {
+        let e = err("[buffer]\nseconds = \"60\"\n");
+        assert_eq!(
+            e.to_string(),
+            "buffer.seconds (line 2): expected an integer, got a string"
+        );
+        let e = err("[buffer]\nseconds = 60.0\n");
+        assert_eq!(
+            e.to_string(),
+            "buffer.seconds (line 2): expected an integer, got a float"
+        );
+        let e = err("video = 1\n");
+        assert_eq!(
+            e.to_string(),
+            "video (line 1): expected a table, got an integer"
+        );
+        let e = err("[[video]]\nframerate = 30\n");
+        assert_eq!(
+            e.to_string(),
+            "video (line 1): expected a table, got an array"
+        );
+    }
+
+    #[test]
+    fn first_error_in_file_order_wins() {
+        // Alphabetically `bitrate_kbps` < `codec`, but `codec` comes first.
+        let e = err("[video]\ncodec = \"av1\"\nbitrate_kbps = 1\n");
+        assert_eq!(e.key.as_deref(), Some("video.codec"));
+        let e = err("[video]\nframerate = 0\n[audio]\nsystem = 1\n");
+        assert_eq!(e.key.as_deref(), Some("video.framerate"));
+        let e = err("[video]\nframerate = 30\n[audio]\nsystem = 1\n[buffer]\nseconds = 1\n");
+        assert_eq!(e.key.as_deref(), Some("audio.system"));
+    }
+
+    #[test]
+    fn negative_and_hex_integers() {
+        let e = err("[video]\nframerate = -1\n");
+        assert_eq!(e.reason, "must be between 1 and 240, got -1");
+        assert_eq!(
+            Config::from_toml("[video]\nframerate = 0x1e\n")
+                .unwrap()
+                .video
+                .framerate,
+            30
+        );
+        let e = err("[video]\nframerate = 99999999999999999999\n");
+        assert_eq!(
+            e.to_string(),
+            "video.framerate (line 2): must be between 1 and 240, got a number outside 64 bits"
+        );
+    }
+
+    #[test]
+    fn syntax_error_has_line_and_no_key() {
+        let e = err("[video]\nframerate = \n");
+        assert_eq!(e.key, None);
+        assert_eq!(e.line, Some(2));
+        assert!(e.to_string().starts_with("line 2: invalid TOML: "), "{e}");
+        let e = err("[video]\nframerate = 30\nframerate = 60\n");
+        assert_eq!(e.key, None);
+        assert_eq!(e.line, Some(3));
     }
 }
