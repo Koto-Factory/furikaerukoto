@@ -1,0 +1,105 @@
+# D-Bus interface
+
+The daemon (`furikaerukoto-daemon`) is the only process that captures. The CLI
+and the UI control it over the session bus through this interface
+(ADR 0001, amended by ADR 0005).
+
+| | |
+|---|---|
+| Bus | session |
+| Name | `fyi.yoroi.Furikaerukoto` |
+| Object | `/fyi/yoroi/Furikaerukoto` |
+| Interface | `fyi.yoroi.Furikaerukoto1` |
+
+The major version is part of the interface name. A breaking change gets a new
+interface (`…2`); additions to `…1` must stay compatible.
+
+## Members
+
+| Kind | Member | Type | Description |
+|---|---|---|---|
+| Method | `Save` | `() → s path` | Saves the buffer as a clip and returns its path. |
+| Property | `State` | `s` | `idle`, `starting`, `recording` or `error`. Read-only. |
+| Property | `BufferedSeconds` | `d` | Span of the buffer in seconds. Read-only. |
+| Property | `BufferedBytes` | `t` | Bytes held by the buffer. Read-only. |
+| Property | `LastError` | `s` | Why `State` is `error`; empty otherwise. Read-only. |
+| Signal | `ClipSaved` | `(s path)` | A clip was saved and is in place at `path`. |
+| Signal | `SaveFailed` | `(s reason)` | A save failed. |
+
+`Start` and `Stop` are not part of the interface yet (#12).
+
+### Properties
+
+Every property emits `org.freedesktop.DBus.Properties.PropertiesChanged`
+when its value changes, so clients never need to poll. The daemon compares the
+recorder's state once a second and after every `Save`, and sends a signal only
+for values that changed. `BufferedSeconds` therefore changes at most once a
+second.
+
+### `Save`
+
+On success, `Save` returns the clip's path and emits `ClipSaved(path)`.
+On failure, it returns one of the errors below **and** emits
+`SaveFailed(reason)`. The signal lets the UI report failed saves that the CLI
+or the hotkey started.
+
+Paths are sent as strings; a path that is not valid UTF-8 is converted lossily.
+Clip names come from the daemon (#15), so this should not happen.
+
+### Errors
+
+| Error name | When |
+|---|---|
+| `fyi.yoroi.Furikaerukoto1.Error.NotRecording` | `Save` while the recorder is not recording. Message: `recording is not running`. |
+| `fyi.yoroi.Furikaerukoto1.Error.SaveFailed` | The recorder tried to save and failed. The message is the reason. |
+
+## States
+
+| From | Event | To | `LastError` |
+|---|---|---|---|
+| `idle`, `error` | start requested | `starting` | cleared |
+| `starting` | capture started | `recording` | empty |
+| `starting`, `recording` | failed | `error` | the reason (`unknown error` if none) |
+| `starting`, `recording`, `error` | stopped | `idle` | cleared |
+
+Other events don't change the state. The model lives in
+`crates/core/src/status.rs`.
+
+## Single instance
+
+Owning the name is the single-instance guarantee. The daemon requests it
+without queueing and without allowing replacement. If another process owns it,
+the daemon prints
+
+```text
+furikaerukoto-daemon: another instance already owns fyi.yoroi.Furikaerukoto on the session bus
+```
+
+to stderr and exits with status 1. Any other bus error (for example, no session
+bus) also exits with status 1 and a message.
+
+## Recorder
+
+The service talks to the recorder through `furikaerukoto_core::recorder::Recorder`
+(a status snapshot and `save`). Until capture (#9) and save (#10) implement
+it, the daemon uses `IdleRecorder`: always `idle`, empty buffer, and `Save`
+fails with `NotRecording`.
+
+## Trying it
+
+With the daemon running:
+
+```bash
+busctl --user introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
+busctl --user get-property fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 State
+busctl --user call fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 Save
+busctl --user monitor fyi.yoroi.Furikaerukoto
+```
+
+## Tests
+
+The daemon's tests (`crates/daemon/tests/`) start their own `dbus-daemon` with
+a config that has no service directories, and give every child process an
+explicit `DBUS_SESSION_BUS_ADDRESS`. They never touch the user's session bus.
+Without `dbus-daemon`, the interface tests fall back to a peer-to-peer
+connection; the binary tests need it (package `dbus`).

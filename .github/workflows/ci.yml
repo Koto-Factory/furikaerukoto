@@ -45,7 +45,8 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed git rustup gcc
+      # dbus: dbus-daemon for the daemon's private test bus.
+      - run: pacman -Syu --noconfirm --needed git rustup gcc dbus
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
         with:
