@@ -1,6 +1,6 @@
 # 0004. Capture timing and eviction floor
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-13
 - **Issue:** #33
 - **Amends:** 0002

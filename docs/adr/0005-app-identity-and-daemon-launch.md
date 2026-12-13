@@ -1,6 +1,6 @@
 # 0005. App identity and daemon launch
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-13
 - **Issue:** #34
 - **Amends:** 0001
