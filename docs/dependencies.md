@@ -11,6 +11,7 @@ and is added only after the lead approves it.
 | `gstreamer` 0.25 | `crates/capture` | Pipelines, clock, segments / running time (ADR 0004) | MIT OR Apache-2.0 | 2026-12-13 |
 | `gstreamer-app` 0.25 | `crates/capture` | `appsink`/`appsrc`: packets into the ring buffer and out to the muxer | MIT OR Apache-2.0 | 2026-12-13 |
 | `ashpd` 0.14 (`default-features = false`, `async-io`, `screencast`) | `crates/capture` | ScreenCast portal, restore token, `Registry.Register` (ADR 0005) | MIT | 2026-12-13 |
+| `zbus` 6.6 (`default-features = false`, `default-rt`, `service`; `proxy` and `p2p` in dev) | `crates/daemon` | D-Bus service `fyi.yoroi.Furikaerukoto1` (ADR 0001, #41). `default-rt` is zbus's own runtime (`zruntime`, same project), the backend ashpd's `async-io` feature selects; no tokio. Checked 2026-12-13: 6.6.0 released 2026-11-30, PRs merged 2026-12-12; 136 M downloads (54 M / 90 days). | MIT | 2026-12-13 |
 
 ## System packages
 
@@ -23,3 +24,4 @@ and is added only after the lead approves it.
 | `gst-plugins-bad` (with `x265`, GPL-2.0-or-later) | `capture` (CI only) | `x265enc`: software HEVC encoder for tests, no GPU in CI | 2026-12-13 |
 | `gst-plugin-va` | `capture` (runtime) | `vapostproc`, `vah265enc`: zero-copy VA-API encode | 2026-12-13 |
 | `gst-plugin-pipewire` | `capture` (runtime) | `pipewiresrc` | 2026-12-13 |
+| `dbus` (test only) | `crates/daemon` tests | `dbus-daemon` for a private test bus, so D-Bus tests never touch the real session bus (#41). Installed in CI. | 2026-12-13 |

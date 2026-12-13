@@ -1,0 +1,308 @@
+//! The D-Bus interface, served with a fake recorder on a private bus (or a
+//! peer-to-peer connection if `dbus-daemon` is missing).
+
+mod support;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::status::Event;
+use furikaerukoto_daemon::{BUS_NAME, IdleRecorder, OBJECT_PATH, Service, refresh, serve};
+use support::{PrivateBus, next, run};
+use zbus::connection::Builder;
+use zbus::proxy::CacheProperties;
+use zbus::{Connection, fdo};
+
+#[zbus::proxy(
+    interface = "fyi.yoroi.Furikaerukoto1",
+    default_service = "fyi.yoroi.Furikaerukoto",
+    default_path = "/fyi/yoroi/Furikaerukoto"
+)]
+trait Furikaerukoto {
+    fn save(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn state(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn buffered_seconds(&self) -> zbus::Result<f64>;
+    #[zbus(property)]
+    fn buffered_bytes(&self) -> zbus::Result<u64>;
+    #[zbus(property)]
+    fn last_error(&self) -> zbus::Result<String>;
+    #[zbus(signal)]
+    fn clip_saved(&self, path: String) -> zbus::Result<()>;
+    #[zbus(signal)]
+    fn save_failed(&self, reason: String) -> zbus::Result<()>;
+}
+
+/// A recorder whose snapshot and save result the test sets.
+#[derive(Default)]
+struct FakeRecorder {
+    status: Mutex<RecorderStatus>,
+    save_result: Mutex<Option<Result<PathBuf, SaveError>>>,
+}
+
+impl FakeRecorder {
+    fn recording(seconds: f64, bytes: u64) -> Self {
+        let r = Self::default();
+        r.update(|s| {
+            s.status.apply(Event::StartRequested).unwrap();
+            s.status.apply(Event::CaptureStarted).unwrap();
+            s.buffered = Duration::from_secs_f64(seconds);
+            s.buffered_bytes = bytes;
+        });
+        r
+    }
+
+    fn update(&self, f: impl FnOnce(&mut RecorderStatus)) {
+        f(&mut self.status.lock().unwrap());
+    }
+
+    fn will_save(&self, result: Result<PathBuf, SaveError>) {
+        *self.save_result.lock().unwrap() = Some(result);
+    }
+}
+
+impl Recorder for FakeRecorder {
+    fn status(&self) -> RecorderStatus {
+        self.status.lock().unwrap().clone()
+    }
+
+    async fn save(&self) -> Result<PathBuf, SaveError> {
+        self.save_result
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("test did not set a save result")
+    }
+}
+
+/// The service on one connection, a client on another.
+struct Fixture {
+    server: Connection,
+    client: Connection,
+    _bus: Option<PrivateBus>,
+}
+
+impl Fixture {
+    async fn new<R: Recorder>(recorder: Arc<R>) -> Self {
+        if let Some(bus) = PrivateBus::start() {
+            let server = serve(Builder::address(bus.address()), recorder)
+                .await
+                .expect("serve on private bus");
+            let client = bus.connect().await;
+            Self {
+                server,
+                client,
+                _bus: Some(bus),
+            }
+        } else {
+            eprintln!("dbus-daemon not found: using a peer-to-peer connection");
+            let (a, b) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+            let server = std::thread::spawn(move || {
+                zbus::block_on(async move {
+                    Builder::unix_stream(a)
+                        .server(zbus::Guid::generate())
+                        .p2p()
+                        .serve_at(OBJECT_PATH, Service::new(recorder))
+                        .build()
+                        .await
+                        .expect("p2p server")
+                })
+            });
+            let client = Builder::unix_stream(b)
+                .p2p()
+                .build()
+                .await
+                .expect("p2p client");
+            let server = server.join().expect("server thread");
+            Self {
+                server,
+                client,
+                _bus: None,
+            }
+        }
+    }
+
+    async fn proxy(&self) -> FurikaerukotoProxy<'static> {
+        FurikaerukotoProxy::builder(&self.client)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
+            .expect("proxy")
+    }
+
+    async fn refresh<R: Recorder>(&self) {
+        refresh::<R>(&self.server).await.expect("refresh");
+    }
+}
+
+fn method_error_name(e: &zbus::Error) -> &str {
+    match e {
+        zbus::Error::MethodError(name, _, _) => name.as_str(),
+        other => panic!("expected a method error, got {other:?}"),
+    }
+}
+
+#[test]
+fn introspection_shows_the_interface_without_start_and_stop() {
+    run(|| async {
+        let f = Fixture::new(Arc::new(IdleRecorder)).await;
+        let xml = fdo::IntrospectableProxy::builder(&f.client)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
+            .build()
+            .await
+            .unwrap()
+            .introspect()
+            .await
+            .unwrap();
+        assert!(xml.contains(r#"<interface name="fyi.yoroi.Furikaerukoto1">"#));
+        for member in [
+            r#"<method name="Save">"#,
+            r#"<property name="State" type="s" access="read""#,
+            r#"<property name="BufferedSeconds" type="d" access="read""#,
+            r#"<property name="BufferedBytes" type="t" access="read""#,
+            r#"<property name="LastError" type="s" access="read""#,
+            r#"<signal name="ClipSaved">"#,
+            r#"<signal name="SaveFailed">"#,
+        ] {
+            assert!(xml.contains(member), "missing {member} in\n{xml}");
+        }
+        assert!(!xml.contains(r#"<method name="Start">"#));
+        assert!(!xml.contains(r#"<method name="Stop">"#));
+    });
+}
+
+#[test]
+fn idle_recorder_reports_idle_and_empty_buffer() {
+    run(|| async {
+        let f = Fixture::new(Arc::new(IdleRecorder)).await;
+        let p = f.proxy().await;
+        assert_eq!(p.state().await.unwrap(), "idle");
+        assert_eq!(p.buffered_seconds().await.unwrap(), 0.0);
+        assert_eq!(p.buffered_bytes().await.unwrap(), 0);
+        assert_eq!(p.last_error().await.unwrap(), "");
+    });
+}
+
+#[test]
+fn properties_show_the_recorder_snapshot() {
+    run(|| async {
+        let f = Fixture::new(Arc::new(FakeRecorder::recording(12.5, 4096))).await;
+        let p = f.proxy().await;
+        assert_eq!(p.state().await.unwrap(), "recording");
+        assert_eq!(p.buffered_seconds().await.unwrap(), 12.5);
+        assert_eq!(p.buffered_bytes().await.unwrap(), 4096);
+        assert_eq!(p.last_error().await.unwrap(), "");
+    });
+}
+
+#[test]
+fn save_returns_the_path_and_emits_clip_saved() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(30.0, 1));
+        rec.will_save(Ok(PathBuf::from("/clips/a.mp4")));
+        let f = Fixture::new(rec).await;
+        let p = f.proxy().await;
+        let mut saved = p.receive_clip_saved().await.unwrap();
+
+        assert_eq!(p.save().await.unwrap(), "/clips/a.mp4");
+        let signal = next(&mut saved).await.expect("ClipSaved");
+        assert_eq!(signal.args().unwrap().path, "/clips/a.mp4");
+    });
+}
+
+#[test]
+fn save_while_idle_fails_with_not_recording_and_emits_save_failed() {
+    run(|| async {
+        let f = Fixture::new(Arc::new(IdleRecorder)).await;
+        let p = f.proxy().await;
+        let mut failed = p.receive_save_failed().await.unwrap();
+
+        let err = p.save().await.unwrap_err();
+        assert_eq!(
+            method_error_name(&err),
+            "fyi.yoroi.Furikaerukoto1.Error.NotRecording"
+        );
+        assert!(
+            err.to_string().contains("recording is not running"),
+            "{err}"
+        );
+        let signal = next(&mut failed).await.expect("SaveFailed");
+        assert_eq!(signal.args().unwrap().reason, "recording is not running");
+    });
+}
+
+#[test]
+fn failed_save_returns_save_failed_with_the_reason() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(30.0, 1));
+        rec.will_save(Err(SaveError::Failed("disk full".into())));
+        let f = Fixture::new(rec).await;
+        let p = f.proxy().await;
+        let mut failed = p.receive_save_failed().await.unwrap();
+
+        let err = p.save().await.unwrap_err();
+        assert_eq!(
+            method_error_name(&err),
+            "fyi.yoroi.Furikaerukoto1.Error.SaveFailed"
+        );
+        assert!(err.to_string().contains("disk full"), "{err}");
+        let signal = next(&mut failed).await.expect("SaveFailed");
+        assert_eq!(signal.args().unwrap().reason, "disk full");
+    });
+}
+
+#[test]
+fn refresh_emits_properties_changed_for_changed_values_only() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(1.0, 100));
+        let f = Fixture::new(Arc::clone(&rec)).await;
+        let props = fdo::PropertiesProxy::builder(&f.client)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
+            .build()
+            .await
+            .unwrap();
+        let mut changed = props.receive_properties_changed().await.unwrap();
+
+        // Nothing changed: no signal. Then only the buffer fill changes.
+        f.refresh::<FakeRecorder>().await;
+        rec.update(|s| s.buffered_bytes = 200);
+        f.refresh::<FakeRecorder>().await;
+
+        let signal = next(&mut changed).await.expect("PropertiesChanged");
+        let args = signal.args().unwrap();
+        assert_eq!(args.interface_name.as_str(), "fyi.yoroi.Furikaerukoto1");
+        let names: Vec<&str> = args.changed_properties.keys().copied().collect();
+        assert_eq!(names, ["BufferedBytes"]);
+
+        // A failure changes State and LastError.
+        rec.update(|s| {
+            s.status
+                .apply(Event::Failed("pipewire gone".into()))
+                .unwrap();
+        });
+        f.refresh::<FakeRecorder>().await;
+        let mut names = Vec::new();
+        while names.len() < 2 {
+            let signal = next(&mut changed).await.expect("PropertiesChanged");
+            names.extend(
+                signal
+                    .args()
+                    .unwrap()
+                    .changed_properties
+                    .keys()
+                    .map(|k| (*k).to_owned()),
+            );
+        }
+        names.sort();
+        assert_eq!(names, ["LastError", "State"]);
+
+        let p = f.proxy().await;
+        assert_eq!(p.state().await.unwrap(), "error");
+        assert_eq!(p.last_error().await.unwrap(), "pipewire gone");
+    });
+}
