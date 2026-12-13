@@ -11,6 +11,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
+
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
