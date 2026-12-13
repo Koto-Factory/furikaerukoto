@@ -1,8 +1,228 @@
-//! Replay daemon library: the parts of the daemon that are testable without
-//! a session bus, portal or pipeline.
+//! Replay daemon library: the D-Bus service `fyi.yoroi.Furikaerukoto1` at
+//! `/fyi/yoroi/Furikaerukoto` on the bus name `fyi.yoroi.Furikaerukoto`
+//! (ADR 0001, `docs/dbus.md`), plus the clip-file and config helpers.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
 pub mod clip_files;
 pub mod config;
+
+use std::fmt;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
+use zbus::connection::Builder;
+use zbus::object_server::SignalEmitter;
+use zbus::{Connection, interface};
+
+/// Well-known bus name; owning it is the single-instance guarantee.
+pub const BUS_NAME: &str = "fyi.yoroi.Furikaerukoto";
+/// Object path of the service.
+pub const OBJECT_PATH: &str = "/fyi/yoroi/Furikaerukoto";
+/// Interface name, major version included.
+pub const INTERFACE: &str = "fyi.yoroi.Furikaerukoto1";
+
+/// Errors returned by the interface's methods.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "fyi.yoroi.Furikaerukoto1.Error")]
+pub enum ServiceError {
+    /// A D-Bus error.
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    /// `Save` while not recording.
+    NotRecording(String),
+    /// The recorder failed to save.
+    SaveFailed(String),
+}
+
+impl From<SaveError> for ServiceError {
+    fn from(e: SaveError) -> Self {
+        let message = e.to_string();
+        match e {
+            SaveError::NotRecording => Self::NotRecording(message),
+            SaveError::Failed(_) => Self::SaveFailed(message),
+        }
+    }
+}
+
+/// The recorder until capture (#9) and save (#10) exist: always idle, and
+/// `save` fails with [`SaveError::NotRecording`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IdleRecorder;
+
+impl Recorder for IdleRecorder {
+    fn status(&self) -> RecorderStatus {
+        RecorderStatus::default()
+    }
+
+    fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
+        std::future::ready(Err(SaveError::NotRecording))
+    }
+}
+
+/// The served object. Property values come from the last snapshot taken by
+/// [`refresh`] (or at creation), so `PropertiesChanged` and `Get` agree.
+pub struct Service<R: Recorder> {
+    recorder: Arc<R>,
+    reported: Mutex<RecorderStatus>,
+}
+
+impl<R: Recorder> Service<R> {
+    /// Wraps `recorder`, taking its first snapshot.
+    pub fn new(recorder: Arc<R>) -> Self {
+        let reported = Mutex::new(recorder.status());
+        Self { recorder, reported }
+    }
+
+    fn reported(&self) -> RecorderStatus {
+        self.reported.lock().expect("snapshot lock").clone()
+    }
+
+    /// Takes a new snapshot and emits `PropertiesChanged` for what changed.
+    async fn update(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
+        let newer = self.recorder.status();
+        let changes = {
+            let mut reported = self.reported.lock().expect("snapshot lock");
+            let changes = reported.changes(&newer);
+            *reported = newer;
+            changes
+        };
+        if changes.state {
+            self.state_changed(emitter).await?;
+        }
+        if changes.last_error {
+            self.last_error_changed(emitter).await?;
+        }
+        if changes.buffered_seconds {
+            self.buffered_seconds_changed(emitter).await?;
+        }
+        if changes.buffered_bytes {
+            self.buffered_bytes_changed(emitter).await?;
+        }
+        Ok(())
+    }
+}
+
+#[interface(name = "fyi.yoroi.Furikaerukoto1")]
+impl<R: Recorder> Service<R> {
+    /// Saves the buffer as a clip and returns its path.
+    async fn save(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, ServiceError> {
+        let result = self.recorder.save().await;
+        // The save may have changed the buffer or the state.
+        self.update(&emitter).await?;
+        match result {
+            Ok(path) => {
+                let path = path.to_string_lossy().into_owned();
+                Self::clip_saved(&emitter, &path).await?;
+                Ok(path)
+            }
+            Err(e) => {
+                Self::save_failed(&emitter, &e.to_string()).await?;
+                Err(e.into())
+            }
+        }
+    }
+
+    /// `idle`, `starting`, `recording` or `error`.
+    #[zbus(property)]
+    fn state(&self) -> String {
+        self.reported().status.state().as_str().to_owned()
+    }
+
+    /// Span of the buffer, in seconds.
+    #[zbus(property)]
+    fn buffered_seconds(&self) -> f64 {
+        self.reported().buffered.as_secs_f64()
+    }
+
+    /// Bytes held by the buffer.
+    #[zbus(property)]
+    fn buffered_bytes(&self) -> u64 {
+        self.reported().buffered_bytes
+    }
+
+    /// Why the state is `error`; empty otherwise.
+    #[zbus(property)]
+    fn last_error(&self) -> String {
+        self.reported().status.last_error().to_owned()
+    }
+
+    /// A clip was saved to `path`.
+    #[zbus(signal)]
+    async fn clip_saved(emitter: &SignalEmitter<'_>, path: &str) -> zbus::Result<()>;
+
+    /// A save failed.
+    #[zbus(signal)]
+    async fn save_failed(emitter: &SignalEmitter<'_>, reason: &str) -> zbus::Result<()>;
+}
+
+/// Why the service could not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// Another process owns [`BUS_NAME`].
+    AlreadyRunning,
+    /// Any other bus error, such as no session bus.
+    Bus(zbus::Error),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyRunning => {
+                write!(
+                    f,
+                    "another instance already owns {BUS_NAME} on the session bus"
+                )
+            }
+            Self::Bus(e) => write!(f, "cannot serve {BUS_NAME}: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// Builds the connection from `builder`, serves the interface for
+/// `recorder` and takes [`BUS_NAME`] (never queued, never replacing).
+///
+/// # Errors
+///
+/// [`StartError::AlreadyRunning`] if the name is owned by someone else,
+/// [`StartError::Bus`] for any other failure.
+pub async fn serve<R: Recorder>(
+    builder: Builder<'_>,
+    recorder: Arc<R>,
+) -> Result<Connection, StartError> {
+    // zbus defaults to ALLOW_REPLACEMENT | REPLACE_EXISTING: a second
+    // instance would silently take the name from the first.
+    builder
+        .name(BUS_NAME)
+        .allow_name_replacements(false)
+        .replace_existing_names(false)
+        .serve_at(OBJECT_PATH, Service::new(recorder))
+        .build()
+        .await
+        .map_err(|e| match e {
+            zbus::Error::NameTaken => StartError::AlreadyRunning,
+            e => StartError::Bus(e),
+        })
+}
+
+/// Takes a new recorder snapshot and emits `PropertiesChanged` for the
+/// values that changed since the last one.
+///
+/// # Errors
+///
+/// If the service is not served on `conn` or a signal cannot be sent.
+pub async fn refresh<R: Recorder>(conn: &Connection) -> zbus::Result<()> {
+    let iface = conn
+        .object_server()
+        .interface::<_, Service<R>>(OBJECT_PATH)
+        .await?;
+    iface.get().await.update(iface.signal_emitter()).await
+}

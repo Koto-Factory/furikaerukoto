@@ -8,9 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 furikaerukoto-core = { path = "../core" }
 jiff = "1.1.1"
+zbus = { version = "6.6", default-features = false, features = ["default-rt", "service"] }
 
-[lints]
-workspace = true
+[dev-dependencies]
+zbus = { version = "6.6", default-features = false, features = ["default-rt", "service", "proxy", "p2p"] }
