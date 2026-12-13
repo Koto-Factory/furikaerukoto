@@ -19,9 +19,9 @@ session yet. The manual checklist below is the real acceptance test.
 | #13 | System audio and microphone as separate AAC tracks that follow the default device; gaps filled, drift corrected at 10 ms. | #59 |
 | #19 | Desktop notifications on save, save failure and capture stopping; `[notifications] enabled`. | #61 |
 
-Built before the run (v0.1 groundwork): ring buffer and clip selection (#37, #39), config
-(#43), clip naming (#42), capture pipeline (#44), remux (#45), D-Bus service (#46), CLI
-(#47).
+Built before the run (v0.1 groundwork, by PR): ring buffer and clip selection (PRs #37,
+#39), config (#43), clip naming (#42), capture pipeline (#44), remux (#45), D-Bus service
+(#46), CLI (#47).
 
 ## Decisions
 
@@ -71,9 +71,10 @@ treat the 84 ms remux figure as the reference.
   the unit. If this happens in practice, ADR 0006 needs revisiting.
 - **Audio edge cases (#62):**
   - With no microphone at all, capture may fail to start.
-  - An audio source error stops all capture.
   - A Bluetooth headset as default input is switched to its low-quality headset profile.
   - A long gap is filled in one burst.
+- **An audio source error stops all capture** (ADR 0006, by design; restart the unit).
+  Making it non-fatal was tried in #59 and reverted; it needs an ADR (noted on #62).
 - **UI (#60):**
   - A hung (not dead) daemon freezes the window's state.
   - An unparsable reply makes the window re-read about once a second.
@@ -84,8 +85,8 @@ treat the 84 ms remux figure as the reference.
 - **History:** commit 98c2dfb on `main` (inside #52's merge) doesn't build on its own.
   This came from a branch rebuilt after a force-push was refused (logged in #50). The
   merge result is correct; only `git bisect` would notice.
-- **Tested only on** KDE Plasma 6, AMD VA-API, PipeWire 1.6, WirePlumber 0.5,
-  GStreamer 1.28.
+- **Developed on** (spike and tests only): KDE Plasma 6.8, AMD RX 7600 XT with Mesa
+  26.3 VA-API, PipeWire 1.6, GStreamer 1.28.
 
 ## Manual checklist
 
@@ -109,4 +110,5 @@ no `kglobalshortcutsrc` or permission-store edits, and nothing installed into `~
 2. Decide on pauses (above) once the check shows what PipeWire does.
 3. #62 and #60, then the backlog (#20–#28).
 4. Confirm the dependency approvals.
-5. Publish the `v0.1.0` draft release after the manual checks pass.
+5. Publish the `v0.1.0` draft release (tag and workspace version 0.1.0 are in place)
+   after the manual checks pass.

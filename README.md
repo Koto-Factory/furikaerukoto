@@ -6,9 +6,10 @@ The daemon keeps the last N seconds of your screen and audio in memory. Press on
 hotkey and they are saved as a clip. Wayland only (xdg-desktop-portal), hardware
 encoding through VA-API, no cloud.
 
-**Status:** v0.1 (instant replay). It records, saves on a hotkey, the CLI or the
-window, and starts at login. It has been tested on KDE Plasma 6 with an AMD GPU.
-Other compositors and GPUs are untested. Known problems are listed in
+**Status:** v0.1 (instant replay), **not yet run on a real desktop session.** The code
+records, saves on a hotkey, the CLI or the window, and starts at login. It is tested in
+CI with test sources only. It is built for KDE Plasma 6 with an AMD GPU, where the spike
+prototype ran; other compositors and GPUs are untested. Known problems are listed in
 [the v0.1 handover](docs/handover-v0.1.md#known-problems).
 
 ## Requirements
@@ -20,7 +21,7 @@ Other compositors and GPUs are untested. Known problems are listed in
 - GStreamer (developed and tested with 1.28) with `gst-plugins-base`, `-good`, `-bad`, `gst-libav`,
   `gst-plugin-va` and `gst-plugin-pipewire`.
 - For the window (optional): Qt 6 and Kirigami.
-- Rust (edition 2024) to build.
+- Rust 1.100 or newer to build (pinned in `rust-toolchain.toml`).
 
 Package names for Arch are in [docs/dependencies.md](docs/dependencies.md).
 
@@ -39,8 +40,19 @@ systemctl --user start app-fyi.yoroi.Furikaerukoto.service
 ```
 
 The first start shows the screen picker. Your choice is remembered (the portal's
-restore token), so later starts don't ask again. To uninstall (config, state and clips
-are kept):
+restore token), so later starts don't ask again. To pick a different screen, delete
+`~/.local/state/furikaerukoto/screencast-token` and restart the unit.
+
+**If something fails** (picker cancelled, invalid config, capture stopped), the daemon
+goes to `error` and stays there: it never retries on its own (ADR 0006).
+`furikaerukoto status` shows why. Fix the cause, then:
+
+```bash
+systemctl --user restart app-fyi.yoroi.Furikaerukoto.service
+```
+
+To stop and uninstall (config, state and clips are kept; the portal permission and the
+KDE shortcut entry stay too):
 
 ```bash
 scripts/install-user.sh --uninstall
@@ -48,8 +60,9 @@ scripts/install-user.sh --uninstall
 
 ## Usage
 
-- **Hotkey:** `Ctrl+Shift+F9` saves a clip (it is the suggested shortcut; the desktop
-  may ask you to confirm it or pick another). On KDE, change it in System Settings →
+- **Hotkey:** `Ctrl+Shift+F9` saves a clip. It is the suggested shortcut, bound once
+  capture is recording; the desktop may ask you to confirm it or pick another. If you
+  cancel that, it stays unbound until the daemon restarts. On KDE, change it in System Settings →
   Shortcuts → furikaerukoto. If your compositor has no GlobalShortcuts portal, bind
   `furikaerukoto save` to a key there.
 - **CLI:**
@@ -59,12 +72,21 @@ scripts/install-user.sh --uninstall
   furikaerukoto status   # state, buffer length, memory use
   ```
 
-  `save` starts the daemon if it isn't running; `status` never does.
+  If the daemon isn't running, `save` starts it (this may show the screen picker).
+  That first save fails with "recording is not running": save again once it records.
+  `status` never starts the daemon.
 - **Window:** "furikaerukoto" in the application menu shows the state and has a
-  Save button.
-- **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as MP4 files:
-  HEVC or H.264 video, plus one AAC track each for system audio and the microphone.
-  A notification tells you when a clip is saved or saving fails.
+  Save button. Only if Qt 6 and Kirigami were there at install time; otherwise the menu
+  entry is hidden.
+- **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
+  `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same
+  second). MP4 with HEVC or H.264 video, plus up to two AAC tracks titled "System" and
+  "Microphone"; a track that is off or silent for the whole clip is left out.
+- **Notifications** tell you when a clip is saved, when saving fails, and when capture
+  stops (that one stays until dismissed).
+- **Bluetooth headsets:** recording the microphone while a Bluetooth headset is the
+  default input switches it to its low-quality headset profile. Set
+  `microphone = false` under `[audio]` to avoid that.
 - **Logs:** `journalctl --user -u app-fyi.yoroi.Furikaerukoto.service`.
 
 ## Configuration
@@ -75,11 +97,12 @@ optional; these are the defaults:
 ```toml
 [buffer]
 seconds = 60
-# memory_cap_mb = 378    # default: bitrate × seconds × 1.25
+# memory_cap_mb = 378    # default: (video + audio bit rate) × seconds × 1.25, in 10⁶ bytes
 
 [video]
 codec = "hevc"           # or "h264"
-resolution = "native"    # or e.g. "1920x1080" (scaled on the GPU)
+resolution = "native"    # or e.g. "1920x1080": even sides 64–8192, scaled on the GPU,
+                         # letterboxed if the aspect ratio differs
 framerate = 60
 bitrate_kbps = 40000
 
@@ -94,7 +117,9 @@ microphone = true
 enabled = true
 ```
 
-The daemon reads the config at start. Restart it after a change. An invalid file
+The daemon reads the config at start. Restart it after a change. Unknown keys are
+errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
+1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
 puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 
 ## Layout
@@ -117,8 +142,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Tests use `videotestsrc`, `audiotestsrc` and software encoders, and run their own
-D-Bus daemon: no portal, GPU or session bus is needed. See
+Tests use `videotestsrc`, `audiotestsrc` and software encoders (`x265enc`,
+`openh264enc` from gst-plugins-bad), and run their own `dbus-daemon`: no portal, GPU or
+session bus is needed. The workspace includes the UI, so building it needs Qt 6. See
 [docs/dbus.md](docs/dbus.md#trying-it) for running a development build.
 
 ## License

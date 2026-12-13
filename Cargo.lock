@@ -445,7 +445,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "furikaerukoto-capture"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ashpd",
  "criterion",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "furikaerukoto-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "furikaerukoto-core",
  "furikaerukoto-daemon",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "furikaerukoto-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "toml",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "furikaerukoto-daemon"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "furikaerukoto-capture",
  "furikaerukoto-core",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "furikaerukoto-ui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "cxx",
  "cxx-qt",
