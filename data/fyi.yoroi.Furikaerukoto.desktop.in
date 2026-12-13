@@ -6,9 +6,11 @@ Comment=Save the last minute of your screen as a clip
 # @bindir@ is replaced with an absolute path at install time: the portal
 # rejects the app ID (Registry.Register: "App info not found") if GLib
 # cannot find Exec's program, and the portal's PATH may not have it.
-Exec="@bindir@/furikaerukoto-daemon"
-# Hidden until the window (#17) exists; then Exec becomes the UI.
-NoDisplay=true
+# Opens the window (#17). Without the UI, install-user.sh points Exec at
+# the daemon and hides the entry.
+Exec="@bindir@/furikaerukoto-ui"
+Icon=media-record
+StartupNotify=true
 Terminal=false
 Categories=AudioVideo;Video;Recorder;
 Keywords=replay;clip;record;screen;

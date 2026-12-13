@@ -152,7 +152,9 @@ Sway: `bindsym Ctrl+Shift+F9 exec furikaerukoto save`).
 The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
 `Registry.Register` fails and it stays in `error` (ADR 0005). Its `Exec`
 must name a program that exists (absolute path), or the portal rejects the
-app ID. For a development build:
+app ID. The template's `Exec` is the window (`furikaerukoto-ui`), which
+`cargo build --release` builds too; `scripts/install-user.sh` points it at
+the daemon instead when the UI can't be built. For a development build:
 
 ```bash
 cargo build --release

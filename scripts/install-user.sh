@@ -79,13 +79,22 @@ if cargo build --release --locked --manifest-path "$REPO/Cargo.toml" --target-di
     && [ -x "$TARGET/release/furikaerukoto-ui" ]; then
     install -m 755 "$TARGET/release/furikaerukoto-ui" "$BIN/furikaerukoto-ui"
     echo "installed $BIN/furikaerukoto-ui"
+    UI=yes
 else
+    UI=no
     # Never leave an old UI that may speak an outdated D-Bus API.
     rm -f "$BIN/furikaerukoto-ui"
     echo "skipped furikaerukoto-ui (build failed; needs Qt 6 and Kirigami)" >&2
 fi
 
 install_with_bindir "$REPO/data/$APP_ID.desktop.in" "$DESKTOP_FILE"
+if [ "$UI" = no ]; then
+    # The portal needs Exec to name an installed program (ADR 0005): fall
+    # back to the daemon and keep the entry out of the menu.
+    sed -i -e 's#/furikaerukoto-ui"#/furikaerukoto-daemon"#' \
+        -e '/^Exec=/a NoDisplay=true' "$DESKTOP_FILE"
+    echo "  (no window: the menu entry is hidden)"
+fi
 install_with_bindir "$REPO/data/systemd/$UNIT" "$UNIT_FILE"
 install_with_bindir "$REPO/data/dbus/$APP_ID.service" "$DBUS_FILE"
 

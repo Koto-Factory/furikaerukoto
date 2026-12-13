@@ -94,3 +94,12 @@ fn install_script_is_valid_shell() {
         assert!(text.contains(path), "script does not install {path}");
     }
 }
+
+/// Without the UI the entry must still name an installed program, or the
+/// portal rejects the app ID (ADR 0005); it is hidden then.
+#[test]
+fn install_script_falls_back_to_the_daemon_without_ui() {
+    let script = read("scripts/install-user.sh");
+    assert!(script.contains("s#/furikaerukoto-ui\"#/furikaerukoto-daemon\"#"), "{script}");
+    assert!(script.contains("NoDisplay=true"), "{script}");
+}
