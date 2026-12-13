@@ -1,9 +1,12 @@
-//! The daemon's D-Bus service: `fyi.yoroi.Furikaerukoto1` at
+//! Replay daemon library: the D-Bus service `fyi.yoroi.Furikaerukoto1` at
 //! `/fyi/yoroi/Furikaerukoto` on the bus name `fyi.yoroi.Furikaerukoto`
-//! (ADR 0001, `docs/dbus.md`).
+//! (ADR 0001, `docs/dbus.md`), plus the clip-file and config helpers.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
+
+pub mod clip_files;
+pub mod config;
 
 use std::fmt;
 use std::future::Future;

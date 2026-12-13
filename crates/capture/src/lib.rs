@@ -2,6 +2,13 @@
 //! into the core ring buffer, and remux-to-file on save.
 
 pub use gstreamer as gst;
+pub use gstreamer_app as gst_app;
+
+pub mod packet;
+pub mod pipeline;
+pub mod portal;
+pub mod remux;
+pub mod session;
 
 /// Elements the CI test pipelines rely on (no GPU, no portal).
 pub const TEST_ELEMENTS: &[&str] = &[

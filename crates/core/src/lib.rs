@@ -9,11 +9,14 @@
 #![warn(clippy::pedantic)]
 
 pub mod clip;
+pub mod config;
+pub mod naming;
 pub mod packet;
 pub mod recorder;
 pub mod replay;
 pub mod status;
 pub mod stream;
+pub mod user_dirs;
 
 #[cfg(test)]
 mod testutil;
