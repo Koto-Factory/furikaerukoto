@@ -161,70 +161,7 @@ impl<P: Payload> ReplayBuffer<P> {
 mod tests {
     use super::*;
 
-    /// One AAC frame (1024 samples at 48 kHz), rounded up.
-    const AAC: Nanos = 1024 * SECOND / 48_000 + 1;
-
-    /// Payload that only has a size, so large buffers cost no memory.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct Size(usize);
-
-    impl Payload for Size {
-        fn size(&self) -> usize {
-            self.0
-        }
-    }
-
-    /// Exact timestamp of tick `i` at `rate` ticks per second.
-    fn tick(i: u64, num: u64, den: u64) -> Nanos {
-        i * num * SECOND / den
-    }
-
-    fn vpkt(i: u64, size: usize) -> Packet<Size> {
-        let pts = tick(i, 1, 60);
-        Packet {
-            pts,
-            duration: tick(i + 1, 1, 60) - pts,
-            keyframe: i.is_multiple_of(60),
-            payload: Size(size),
-        }
-    }
-
-    fn apkt(i: u64, size: usize) -> Packet<Size> {
-        let pts = tick(i, 1024, 48_000);
-        Packet {
-            pts,
-            duration: tick(i + 1, 1024, 48_000) - pts,
-            keyframe: true,
-            payload: Size(size),
-        }
-    }
-
-    fn config(window_s: u64, cap: usize) -> ReplayConfig {
-        ReplayConfig {
-            window: window_s * SECOND,
-            memory_cap: cap,
-        }
-    }
-
-    /// Pushes `secs` of 60 fps video (1 s GOP) and `tracks` audio tracks in
-    /// timestamp order; `now` is the end of each packet.
-    fn feed(b: &mut ReplayBuffer<Size>, secs: u64, vsize: usize, asize: usize) {
-        let frames = secs * 60;
-        let mut a = 0;
-        for i in 0..frames {
-            let v = vpkt(i, vsize);
-            while tick(a + 1, 1024, 48_000) <= v.end() {
-                for t in 0..b.audio_tracks() {
-                    let p = apkt(a, asize);
-                    let now = p.end();
-                    b.push_audio(t, p, now).unwrap();
-                }
-                a += 1;
-            }
-            let now = v.end();
-            b.push_video(v, now).unwrap();
-        }
-    }
+    use crate::testutil::*;
 
     #[test]
     fn for_bitrate_derives_cap() {

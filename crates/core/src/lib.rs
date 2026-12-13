@@ -11,3 +11,6 @@
 pub mod packet;
 pub mod replay;
 pub mod stream;
+
+#[cfg(test)]
+mod testutil;
