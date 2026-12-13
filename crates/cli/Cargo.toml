@@ -14,3 +14,10 @@ workspace = true
 [[bin]]
 name = "furikaerukoto"
 path = "src/main.rs"
+
+[dependencies]
+zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy"] }
+
+[dev-dependencies]
+furikaerukoto-core = { path = "../core" }
+furikaerukoto-daemon = { path = "../daemon" }
