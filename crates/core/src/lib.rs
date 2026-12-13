@@ -9,6 +9,7 @@
 #![warn(clippy::pedantic)]
 
 pub mod clip;
+pub mod config;
 pub mod naming;
 pub mod packet;
 pub mod replay;
