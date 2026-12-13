@@ -284,6 +284,9 @@ dependencies = [
 [[package]]
 name = "furikaerukoto-ui"
 version = "0.0.0"
+dependencies = [
+ "zbus",
+]
 
 [[package]]
 name = "futures-channel"
