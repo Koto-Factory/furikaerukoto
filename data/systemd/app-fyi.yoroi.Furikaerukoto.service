@@ -1,0 +1,27 @@
+# systemd user unit for the replay daemon (#18, ADR 0001, 0005, 0006).
+# The name follows the app-<ID>.service convention, so the portal can
+# derive the app ID from the cgroup; the daemon also registers it itself.
+# @bindir@ is replaced at install time (scripts/install-user.sh).
+
+[Unit]
+Description=furikaerukoto instant-replay daemon
+Documentation=https://github.com/Daniel-Fuerst/furikaerukoto
+# Capture needs the Wayland session, PipeWire and the portal.
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service xdg-desktop-portal.service
+Wants=pipewire.service
+# A crash loop would show the portal picker again and again.
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=dbus
+BusName=fyi.yoroi.Furikaerukoto
+ExecStart=@bindir@/furikaerukoto-daemon
+# Only crashes: a capture failure keeps the daemon running in `error`
+# (ADR 0006), so this never re-opens the picker after a cancel.
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
