@@ -7,6 +7,7 @@
 
 pub mod clip_files;
 pub mod config;
+pub mod notify;
 pub mod recorder;
 pub mod token;
 
