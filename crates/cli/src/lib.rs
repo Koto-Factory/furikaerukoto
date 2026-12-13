@@ -173,14 +173,14 @@ pub mod client {
     /// A message for the user if the daemon could not be reached or sent
     /// something unexpected.
     pub async fn status(conn: &Connection) -> Result<Status, String> {
-        let props = zbus::Proxy::new(
-            conn,
-            BUS_NAME,
-            OBJECT_PATH,
-            "org.freedesktop.DBus.Properties",
-        )
-        .await
-        .map_err(|e| describe(&e))?;
+        let props: zbus::Proxy<'_> = zbus::proxy::Builder::new(conn)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
+            .interface("org.freedesktop.DBus.Properties")
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .map_err(|e| describe(&e))?;
         let mut all: HashMap<String, OwnedVariant> = props
             .call_with_flags("GetAll", MethodFlags::NO_AUTO_START, &(INTERFACE,))
             .await

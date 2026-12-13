@@ -17,6 +17,7 @@ use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 const TEST_SOURCES: Sources = Sources::Test {
     width: 320,
     height: 180,
+    frames: None,
 };
 
 fn small_config() -> Config {
@@ -27,11 +28,15 @@ fn small_config() -> Config {
 }
 
 fn started(config: Config, clip_dir: &Path) -> CaptureRecorder {
+    started_with(config, clip_dir, TEST_SOURCES)
+}
+
+fn started_with(config: Config, clip_dir: &Path, sources: Sources) -> CaptureRecorder {
     let recorder = CaptureRecorder::new();
     recorder.start(Setup {
         config,
         clip_dir: clip_dir.to_owned(),
-        sources: TEST_SOURCES,
+        sources,
     });
     recorder
 }
@@ -139,16 +144,70 @@ fn no_audio_gives_a_video_only_clip() {
 #[test]
 fn concurrent_saves_get_their_own_files() {
     let dir = TempDir::new("daemon-recorder-concurrent");
-    let recorder = started(small_config(), dir.path());
+    let recorder = std::sync::Arc::new(started(small_config(), dir.path()));
     wait_for_buffer(&recorder, 1.0);
-    let (a, b) = zbus::block_on(async {
-        let a = recorder.save();
-        let b = recorder.save();
-        (a.await, b.await)
-    });
-    let (a, b) = (a.unwrap(), b.unwrap());
-    assert_ne!(a, b);
-    assert_eq!(dir.entries().len(), 2);
+    let threads: Vec<_> = (0..3)
+        .map(|_| {
+            let r = std::sync::Arc::clone(&recorder);
+            std::thread::spawn(move || save(&r))
+        })
+        .collect();
+    let mut paths: Vec<PathBuf> = threads
+        .into_iter()
+        .map(|t| t.join().unwrap().unwrap())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), 3);
+    assert_eq!(dir.entries().len(), 3);
+}
+
+#[test]
+fn capture_that_dies_puts_the_recorder_in_error() {
+    let dir = TempDir::new("daemon-recorder-dies");
+    let recorder = started_with(
+        small_config(),
+        dir.path(),
+        Sources::Test {
+            width: 320,
+            height: 180,
+            frames: Some(30),
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while recorder.status().status.state() != State::Error {
+        assert!(Instant::now() < deadline, "never went to error");
+        sleep(Duration::from_millis(100));
+    }
+    let status = recorder.status();
+    assert!(
+        status
+            .status
+            .last_error()
+            .starts_with("capture failed: the capture stream ended"),
+        "{}",
+        status.status.last_error()
+    );
+    assert_eq!(status.buffered_bytes, 0, "the dead buffer is dropped");
+    assert_eq!(save(&recorder), Err(SaveError::NotRecording));
+}
+
+#[test]
+fn leftovers_of_interrupted_saves_are_removed_at_start() {
+    let dir = TempDir::new("daemon-recorder-leftovers");
+    for name in [
+        ".saving-1-0.mp4",
+        "..saving-1-0.mp4.1-0.part",
+        "Clip_2026-12-13_10-00-00.mp4",
+        ".hidden-other",
+    ] {
+        std::fs::write(dir.path().join(name), "x").unwrap();
+    }
+    let _recorder = started(small_config(), dir.path());
+    assert_eq!(
+        dir.entries(),
+        [".hidden-other", "Clip_2026-12-13_10-00-00.mp4"]
+    );
 }
 
 #[test]

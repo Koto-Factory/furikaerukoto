@@ -43,6 +43,9 @@ pub enum Sources {
         width: u32,
         /// Height of the test video.
         height: u32,
+        /// End the stream after this many frames (tests of a dying
+        /// capture); `None` runs forever.
+        frames: Option<u32>,
     },
 }
 
@@ -133,6 +136,7 @@ impl CaptureRecorder {
     /// reason. Blocks while the portal dialog is open.
     pub fn start(&self, setup: Setup) {
         self.apply(Event::StartRequested);
+        remove_leftovers(&setup.clip_dir);
         match open(&setup) {
             Ok((capture, cast)) => {
                 let mut inner = lock(&self.inner);
@@ -160,7 +164,18 @@ impl CaptureRecorder {
 /// Opens the sources and starts the pipeline.
 fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
     let (video, cast) = match setup.sources {
-        Sources::Test { width, height } => (VideoSource::Test { width, height }, None),
+        Sources::Test {
+            width,
+            height,
+            frames,
+        } => (
+            VideoSource::Test {
+                width,
+                height,
+                frames,
+            },
+            None,
+        ),
         Sources::Desktop => {
             let cast = portal::open_screencast(None).map_err(|e| e.to_string())?;
             let video = VideoSource::PipeWire {
@@ -171,8 +186,16 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
         }
     };
     let spec = pipeline_spec(&setup.config, video);
-    let capture = Capture::start(spec, setup.config.replay_config()).map_err(|e| e.to_string())?;
-    Ok((capture, cast))
+    match Capture::start(spec, setup.config.replay_config()) {
+        Ok(capture) => Ok((capture, cast)),
+        Err(e) => {
+            // Ends the portal session, so the sharing indicator goes off.
+            if let Some(cast) = cast {
+                cast.close();
+            }
+            Err(e.to_string())
+        }
+    }
 }
 
 fn failed(reason: &str) -> Event {
@@ -202,24 +225,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Recorder for CaptureRecorder {
     fn status(&self) -> RecorderStatus {
-        let mut inner = lock(&self.inner);
-        if inner.status.state() == State::Recording
-            && let Some(e) = inner.capture.as_ref().and_then(|c| c.error())
-        {
-            // The pipeline is dead; its buffer can't be saved (ADR 0006).
-            inner.capture = None;
-            apply(&mut inner.status, failed(&format!("capture failed: {e}")));
+        let (status, teardown) = {
+            let mut inner = lock(&self.inner);
+            let teardown = check_capture(&mut inner);
+            let (buffered, buffered_bytes) = inner.capture.as_ref().map_or((0, 0), |c| {
+                let buffer = c.buffer();
+                let b = lock(&buffer);
+                (b.buffered(), b.bytes())
+            });
+            let status = RecorderStatus {
+                status: inner.status.clone(),
+                buffered: Duration::from_nanos(buffered),
+                buffered_bytes: buffered_bytes as u64,
+            };
+            (status, teardown)
+        };
+        if let Some(teardown) = teardown {
+            teardown.run();
         }
-        let (buffered, buffered_bytes) = inner.capture.as_ref().map_or((0, 0), |c| {
-            let buffer = c.buffer();
-            let b = lock(&buffer);
-            (b.buffered(), b.bytes())
-        });
-        RecorderStatus {
-            status: inner.status.clone(),
-            buffered: Duration::from_nanos(buffered),
-            buffered_bytes: buffered_bytes as u64,
-        }
+        status
     }
 
     fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
@@ -241,13 +265,19 @@ impl CaptureRecorder {
     /// Takes the clip at this moment, so the save covers the time of the
     /// request, not of the write.
     fn snapshot(&self) -> Result<(Clip, PathBuf), SaveError> {
-        let (capture, dir) = {
-            let inner = lock(&self.inner);
-            match (&inner.capture, inner.status.state()) {
-                (Some(c), State::Recording) => (Arc::clone(c), inner.clip_dir.clone()),
-                _ => return Err(SaveError::NotRecording),
-            }
+        let (prepared, teardown) = {
+            let mut inner = lock(&self.inner);
+            let teardown = check_capture(&mut inner);
+            let prepared = match (&inner.capture, inner.status.state()) {
+                (Some(c), State::Recording) => Some((Arc::clone(c), inner.clip_dir.clone())),
+                _ => None,
+            };
+            (prepared, teardown)
         };
+        if let Some(teardown) = teardown {
+            teardown.run();
+        }
+        let (capture, dir) = prepared.ok_or(SaveError::NotRecording)?;
         let now = capture
             .running_time()
             .ok_or_else(|| SaveError::Failed("the capture pipeline has no clock".into()))?;
@@ -255,6 +285,58 @@ impl CaptureRecorder {
             .snapshot(now)
             .map_err(|e| SaveError::Failed(e.to_string()))?;
         Ok((clip, dir))
+    }
+}
+
+/// If the running capture reported an error: moves to `error` and takes the
+/// dead capture and the portal session out, for [`Teardown::run`] after the
+/// lock is released. Stopping a broken pipeline may block.
+fn check_capture(inner: &mut Inner) -> Option<Teardown> {
+    if inner.status.state() != State::Recording {
+        return None;
+    }
+    let e = inner.capture.as_ref()?.error()?;
+    // The pipeline is dead; its buffer can't be saved (ADR 0006).
+    apply(&mut inner.status, failed(&format!("capture failed: {e}")));
+    Some(Teardown {
+        capture: inner.capture.take(),
+        cast: inner.cast.take(),
+    })
+}
+
+/// A failed capture and its portal session, to be stopped.
+struct Teardown {
+    capture: Option<Arc<Capture>>,
+    cast: Option<ScreenCast>,
+}
+
+impl Teardown {
+    /// Stops the pipeline and closes the portal session (the screen-sharing
+    /// indicator goes off) on a thread of its own, so a hanging teardown
+    /// never blocks D-Bus.
+    fn run(self) {
+        std::thread::spawn(move || {
+            drop(self.capture);
+            if let Some(cast) = self.cast {
+                cast.close();
+            }
+        });
+    }
+}
+
+/// Removes the hidden files of saves that a stop or crash interrupted
+/// (`.saving-*` and the remux's `..saving-*.part`). Never touches anything
+/// else; errors are ignored, the directory may not exist yet.
+fn remove_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".saving-") || name.starts_with("..saving-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -319,6 +401,7 @@ mod tests {
     const TEST: VideoSource = VideoSource::Test {
         width: 320,
         height: 180,
+        frames: None,
     };
     const SCREEN: VideoSource = VideoSource::PipeWire { fd: 3, node: 42 };
 

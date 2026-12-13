@@ -201,3 +201,21 @@ fn no_bus_exits_non_zero_with_a_message() {
         stderr(&out)
     );
 }
+
+/// ADR 0005: the portal only accepts the app ID if GLib can load the
+/// `.desktop` file, which needs `Exec` to name an existing program. The
+/// template gets an absolute path at install time.
+#[test]
+fn desktop_template_execs_an_absolute_installed_binary() {
+    let template = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/fyi.yoroi.Furikaerukoto.desktop.in"
+    ))
+    .unwrap();
+    let exec: Vec<&str> = template
+        .lines()
+        .filter_map(|l| l.strip_prefix("Exec="))
+        .collect();
+    assert_eq!(exec, ["@bindir@/furikaerukoto-daemon"]);
+    assert!(template.lines().any(|l| l == "NoDisplay=true"));
+}
