@@ -39,9 +39,12 @@ uninstall() {
     echo "removed furikaerukoto (config, state and clips are kept)"
 }
 
-install_with_bindir() { # src dst
+install_with_bindir() { # src dst [extra sed script]
     mkdir -p "$(dirname "$2")"
     sed "s#@bindir@#$BIN#g" "$1" >"$2.tmp"
+    if [ -n "${3:-}" ]; then
+        sed -i -f "$3" "$2.tmp"
+    fi
     chmod 644 "$2.tmp"
     mv "$2.tmp" "$2"
     echo "installed $2"
@@ -79,13 +82,36 @@ if cargo build --release --locked --manifest-path "$REPO/Cargo.toml" --target-di
     && [ -x "$TARGET/release/furikaerukoto-ui" ]; then
     install -m 755 "$TARGET/release/furikaerukoto-ui" "$BIN/furikaerukoto-ui"
     echo "installed $BIN/furikaerukoto-ui"
+    UI=yes
 else
+    UI=no
     # Never leave an old UI that may speak an outdated D-Bus API.
     rm -f "$BIN/furikaerukoto-ui"
     echo "skipped furikaerukoto-ui (build failed; needs Qt 6 and Kirigami)" >&2
 fi
 
-install_with_bindir "$REPO/data/$APP_ID.desktop.in" "$DESKTOP_FILE"
+if [ "$UI" = yes ]; then
+    install_with_bindir "$REPO/data/$APP_ID.desktop.in" "$DESKTOP_FILE"
+else
+    install_with_bindir "$REPO/data/$APP_ID.desktop.in" "$DESKTOP_FILE" \
+        "$REPO/scripts/desktop-without-ui.sed"
+    echo "  (no window: the menu entry is hidden)"
+fi
+# The portal rejects the app ID unless Exec names an installed program.
+exec_line=$(grep '^Exec=' "$DESKTOP_FILE")
+case $exec_line in
+    "Exec=\"$BIN/furikaerukoto-ui\"" | "Exec=\"$BIN/furikaerukoto-daemon\"")
+        prog=${exec_line#Exec=\"}
+        if [ ! -x "${prog%\"}" ]; then
+            echo "$DESKTOP_FILE: Exec names a missing program: $exec_line" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "$DESKTOP_FILE: unexpected Exec line(s): $exec_line" >&2
+        exit 1
+        ;;
+esac
 install_with_bindir "$REPO/data/systemd/$UNIT" "$UNIT_FILE"
 install_with_bindir "$REPO/data/dbus/$APP_ID.service" "$DBUS_FILE"
 
