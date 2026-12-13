@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+furikaerukoto-capture = { path = "../capture" }
 furikaerukoto-core = { path = "../core" }
 jiff = "1.1.1"
 zbus = { version = "6.6", default-features = false, features = ["default-rt", "service"] }

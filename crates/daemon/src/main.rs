@@ -1,8 +1,8 @@
 //! Replay daemon: owns portal sessions, pipelines, the D-Bus API and the global
 //! shortcut. Runs as a systemd user service.
 //!
-//! For now it serves the D-Bus interface with [`IdleRecorder`]; capture (#9)
-//! and save (#10) replace the recorder.
+//! It takes the bus name first (single instance, ADR 0001), then starts
+//! capture (ADR 0006). A capture failure leaves it serving in `error`.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
@@ -11,14 +11,18 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furikaerukoto_daemon::{IdleRecorder, refresh, serve};
+use furikaerukoto_daemon::clip_files::resolve_clip_dir;
+use furikaerukoto_daemon::config::{config_path, load};
+use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
+use furikaerukoto_daemon::{refresh, serve};
 use zbus::connection::Builder;
 
 /// How often recorder snapshots are turned into `PropertiesChanged`.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    let conn = match zbus::block_on(serve(Builder::session(), Arc::new(IdleRecorder))) {
+    let recorder = Arc::new(CaptureRecorder::new());
+    let conn = match zbus::block_on(serve(Builder::session(), Arc::clone(&recorder))) {
         Ok(conn) => conn,
         Err(e) => {
             eprintln!("furikaerukoto-daemon: {e}");
@@ -26,14 +30,47 @@ fn main() -> ExitCode {
         }
     };
 
+    // The portal dialog may stay open for minutes: start on its own thread
+    // while this one keeps the properties current.
+    std::thread::spawn(move || start(&recorder));
+
     // zbus 6 has no public timer: sleep on this thread and run each refresh
     // in its own `block_on`. Between calls, zbus's helper thread keeps
     // serving the connection.
     loop {
         std::thread::sleep(REFRESH_INTERVAL);
-        if let Err(e) = zbus::block_on(refresh::<IdleRecorder>(&conn)) {
+        if let Err(e) = zbus::block_on(refresh::<CaptureRecorder>(&conn)) {
             eprintln!("furikaerukoto-daemon: {e}");
             return ExitCode::FAILURE;
         }
     }
+}
+
+/// Loads the config, resolves the clip directory and starts capture.
+fn start(recorder: &CaptureRecorder) {
+    let Some(path) = config_path(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    ) else {
+        recorder.fail_start("cannot find the config directory: HOME is unset or not absolute");
+        return;
+    };
+    let config = match load(&path) {
+        Ok(config) => config,
+        Err(e) => return recorder.fail_start(&e.to_string()),
+    };
+    let clip_dir = match resolve_clip_dir(config.clips.directory.as_deref()) {
+        Ok(dir) => dir,
+        Err(e) => return recorder.fail_start(&format!("cannot find the clip directory: {e}")),
+    };
+    eprintln!(
+        "furikaerukoto-daemon: config {}, clips in {}",
+        path.display(),
+        clip_dir.display()
+    );
+    recorder.start(Setup {
+        config,
+        clip_dir,
+        sources: Sources::Desktop,
+    });
 }
