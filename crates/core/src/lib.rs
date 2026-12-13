@@ -11,6 +11,7 @@
 pub mod clip;
 pub mod packet;
 pub mod replay;
+pub mod status;
 pub mod stream;
 
 #[cfg(test)]
