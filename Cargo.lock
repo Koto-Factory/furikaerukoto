@@ -207,6 +207,9 @@ dependencies = [
 [[package]]
 name = "furikaerukoto-daemon"
 version = "0.0.0"
+dependencies = [
+ "furikaerukoto-core",
+]
 
 [[package]]
 name = "furikaerukoto-ui"
