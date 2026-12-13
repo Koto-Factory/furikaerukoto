@@ -1,0 +1,359 @@
+//! A running capture: pipeline, appsinks and the shared ring buffer.
+
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use furikaerukoto_core::packet::Nanos;
+use furikaerukoto_core::replay::{ReplayBuffer, ReplayConfig};
+
+use crate::gst;
+use crate::gst::prelude::*;
+use crate::gst_app;
+use crate::packet::{GstPayload, sample_to_packet};
+use crate::pipeline::{PipelineSpec, VIDEO_SINK, audio_sink, describe};
+
+/// A stream of the capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    /// The video stream.
+    Video,
+    /// Audio track `n` (ADR 0003 order).
+    Audio(usize),
+}
+
+/// Why a capture could not be started.
+#[derive(Debug)]
+pub enum CaptureError {
+    /// GStreamer could not be initialised or the pipeline not built.
+    Build(String),
+    /// The pipeline refused to start.
+    Start(String),
+}
+
+impl fmt::Display for CaptureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Build(e) => write!(f, "cannot build capture pipeline: {e}"),
+            Self::Start(e) => write!(f, "cannot start capture pipeline: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CaptureError {}
+
+/// The ring buffer shared between the appsinks and the saver.
+pub type SharedBuffer = Arc<Mutex<ReplayBuffer<GstPayload>>>;
+
+/// A running capture pipeline feeding a [`ReplayBuffer`].
+pub struct Capture {
+    spec: PipelineSpec,
+    pipeline: gst::Pipeline,
+    shared: Arc<Shared>,
+}
+
+impl Capture {
+    /// Builds the pipeline for `spec` and starts it.
+    ///
+    /// # Errors
+    /// If the pipeline cannot be built or does not start.
+    pub fn start(spec: PipelineSpec, buffer: ReplayConfig) -> Result<Self, CaptureError> {
+        crate::init().map_err(|e| CaptureError::Build(e.to_string()))?;
+        let tracks = spec.audio.len();
+        let shared = Arc::new(Shared {
+            buffer: Arc::new(Mutex::new(ReplayBuffer::new(buffer, tracks))),
+            caps: Mutex::new(vec![None; tracks + 1]),
+            dropped: AtomicU64::new(0),
+            error: Mutex::new(None),
+        });
+        let pipeline = build(&spec, &shared)?;
+        play(&pipeline, &shared)?;
+        Ok(Self {
+            spec,
+            pipeline,
+            shared,
+        })
+    }
+
+    /// The ring buffer.
+    #[must_use]
+    pub fn buffer(&self) -> SharedBuffer {
+        Arc::clone(&self.shared.buffer)
+    }
+
+    /// Latest caps of `stream` (with `codec_data`, for the remux).
+    #[must_use]
+    pub fn caps(&self, stream: Stream) -> Option<gst::Caps> {
+        lock(&self.shared.caps).get(index(stream))?.clone()
+    }
+
+    /// Samples not stored: no running time, or out of order.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.shared.dropped.load(Ordering::Relaxed)
+    }
+
+    /// The first error the pipeline reported, if any.
+    #[must_use]
+    pub fn error(&self) -> Option<String> {
+        lock(&self.shared.error).clone()
+    }
+
+    /// Current running time of the pipeline ("now" for `core`).
+    #[must_use]
+    pub fn running_time(&self) -> Option<Nanos> {
+        self.pipeline
+            .current_running_time()
+            .map(gst::ClockTime::nseconds)
+    }
+
+    /// Rebuilds the pipeline. The buffer is cleared, because running time
+    /// starts again at zero (ADR 0004).
+    ///
+    /// # Errors
+    /// As [`Capture::start`].
+    pub fn restart(&mut self) -> Result<(), CaptureError> {
+        let _ = self.pipeline.set_state(gst::State::Null);
+        lock(&self.shared.buffer).clear();
+        lock(&self.shared.caps).fill(None);
+        *lock(&self.shared.error) = None;
+        self.pipeline = build(&self.spec, &self.shared)?;
+        play(&self.pipeline, &self.shared)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+/// State written by GStreamer threads.
+struct Shared {
+    buffer: SharedBuffer,
+    /// Index 0: video; 1..: audio tracks.
+    caps: Mutex<Vec<Option<gst::Caps>>>,
+    dropped: AtomicU64,
+    error: Mutex<Option<String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn index(stream: Stream) -> usize {
+    match stream {
+        Stream::Video => 0,
+        Stream::Audio(i) => i + 1,
+    }
+}
+
+/// Parses the description, forces the monotonic system clock (ADR 0002),
+/// connects the appsinks and records the first bus error.
+fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, CaptureError> {
+    let pipeline = gst::parse::launch(&describe(spec))
+        .map_err(|e| CaptureError::Build(e.to_string()))?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| CaptureError::Build("description is not a pipeline".into()))?;
+    pipeline.use_clock(Some(&gst::SystemClock::obtain()));
+    connect(&pipeline, VIDEO_SINK, Stream::Video, shared)?;
+    for i in 0..spec.audio.len() {
+        connect(&pipeline, &audio_sink(i), Stream::Audio(i), shared)?;
+    }
+    let bus = pipeline
+        .bus()
+        .ok_or_else(|| CaptureError::Build("pipeline has no bus".into()))?;
+    let weak = Arc::downgrade(shared);
+    bus.set_sync_handler(move |_, message| {
+        if let gst::MessageView::Error(e) = message.view()
+            && let Some(shared) = weak.upgrade()
+        {
+            let mut error = lock(&shared.error);
+            if error.is_none() {
+                let debug = e.debug().map(|d| format!(" ({d})")).unwrap_or_default();
+                *error = Some(format!("{}{debug}", e.error()));
+            }
+        }
+        gst::BusSyncReply::Drop
+    });
+    Ok(pipeline)
+}
+
+/// Sets PLAYING and waits until it is reached or failed.
+fn play(pipeline: &gst::Pipeline, shared: &Shared) -> Result<(), CaptureError> {
+    let failed = |what: String| {
+        let _ = pipeline.set_state(gst::State::Null);
+        CaptureError::Start(lock(&shared.error).clone().unwrap_or(what))
+    };
+    pipeline
+        .set_state(gst::State::Playing)
+        .map_err(|e| failed(e.to_string()))?;
+    let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
+    result.map_err(|e| failed(e.to_string()))?;
+    Ok(())
+}
+
+/// Pushes every sample of the appsink `name` into the ring buffer.
+fn connect(
+    pipeline: &gst::Pipeline,
+    name: &str,
+    stream: Stream,
+    shared: &Arc<Shared>,
+) -> Result<(), CaptureError> {
+    let sink = pipeline
+        .by_name(name)
+        .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
+        .ok_or_else(|| CaptureError::Build(format!("no appsink named {name}")))?;
+    let shared = Arc::clone(shared);
+    let idx = index(stream);
+    sink.set_callbacks(
+        gst_app::AppSinkCallbacks::builder()
+            .new_sample(move |sink| {
+                let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                if let Some(caps) = sample.caps() {
+                    lock(&shared.caps)[idx] = Some(caps.to_owned());
+                }
+                let Some(packet) = sample_to_packet(&sample) else {
+                    shared.dropped.fetch_add(1, Ordering::Relaxed);
+                    return Ok(gst::FlowSuccess::Ok);
+                };
+                let now = sink
+                    .current_running_time()
+                    .map_or(packet.end(), gst::ClockTime::nseconds);
+                let mut buffer = lock(&shared.buffer);
+                let pushed = match stream {
+                    Stream::Video => buffer.push_video(packet, now),
+                    Stream::Audio(i) => buffer.push_audio(i, packet, now),
+                };
+                if pushed.is_err() {
+                    shared.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(gst::FlowSuccess::Ok)
+            })
+            .build(),
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    use furikaerukoto_core::packet::SECOND;
+
+    use super::*;
+    use crate::pipeline::{AudioSource, Encoder, VideoSource};
+
+    fn spec(audio: usize) -> PipelineSpec {
+        PipelineSpec {
+            video: VideoSource::Test {
+                width: 320,
+                height: 180,
+            },
+            encoder: Encoder::X265,
+            fps: 60,
+            gop_frames: 60,
+            bitrate_kbps: 1000,
+            audio: (0..audio)
+                .map(|i| AudioSource::Test {
+                    freq: 440 * (u32::try_from(i).unwrap() + 1),
+                })
+                .collect(),
+        }
+    }
+
+    fn config() -> ReplayConfig {
+        ReplayConfig {
+            window: 60 * SECOND,
+            memory_cap: usize::MAX,
+        }
+    }
+
+    #[test]
+    fn live_run_fills_buffer_with_running_time_packets() {
+        let capture = Capture::start(spec(2), config()).unwrap();
+        sleep(Duration::from_millis(3200));
+        assert_eq!(capture.error(), None);
+        assert_eq!(capture.dropped(), 0);
+        let buffer = capture.buffer();
+        let b = buffer.lock().unwrap();
+        let video = b.video();
+        assert!(video.len() > 100, "{} video packets", video.len());
+        assert!(video.get(0).unwrap().keyframe);
+        // CFR and frame-counted GOP: keyframes exactly 1 s apart.
+        assert!(video.keyframe_count() >= 2);
+        assert_eq!(
+            video.keyframe_pts(1).unwrap() - video.keyframe_pts(0).unwrap(),
+            SECOND
+        );
+        // Running time, not the encoder's 1000 h segment.
+        assert!(video.end().unwrap() < 10 * SECOND);
+        let vstart = video.first_pts().unwrap();
+        for t in 0..2 {
+            let audio = b.audio(t).unwrap();
+            assert!(audio.len() > 50, "track {t}: {} packets", audio.len());
+            assert!(audio.end().unwrap() < 10 * SECOND);
+            let astart = audio.first_pts().unwrap();
+            assert!(
+                astart >= vstart && astart - vstart < SECOND / 10,
+                "track {t}"
+            );
+        }
+    }
+
+    #[test]
+    fn caps_carry_codec_data() {
+        let capture = Capture::start(spec(1), config()).unwrap();
+        sleep(Duration::from_millis(1500));
+        for stream in [Stream::Video, Stream::Audio(0)] {
+            let caps = capture.caps(stream).unwrap_or_else(|| panic!("{stream:?}"));
+            let s = caps.structure(0).unwrap();
+            assert!(s.has_field("codec_data"), "{stream:?}: {caps}");
+        }
+        assert!(capture.caps(Stream::Audio(1)).is_none());
+    }
+
+    #[test]
+    fn running_time_advances() {
+        let capture = Capture::start(spec(0), config()).unwrap();
+        let a = capture.running_time().unwrap();
+        sleep(Duration::from_millis(300));
+        let b = capture.running_time().unwrap();
+        assert!(b > a);
+    }
+
+    #[test]
+    fn restart_clears_and_refills_buffer() {
+        let mut capture = Capture::start(spec(1), config()).unwrap();
+        sleep(Duration::from_millis(1500));
+        assert!(capture.buffer().lock().unwrap().bytes() > 0);
+        capture.restart().unwrap();
+        assert!(capture.buffer().lock().unwrap().bytes() < 4096);
+        sleep(Duration::from_millis(1500));
+        let buffer = capture.buffer();
+        let b = buffer.lock().unwrap();
+        assert!(b.video().len() > 30);
+        assert!(
+            b.video().end().unwrap() < 3 * SECOND,
+            "running time restarted"
+        );
+    }
+
+    #[test]
+    fn pipeline_error_is_reported() {
+        // Width 0 cannot be negotiated.
+        let mut s = spec(0);
+        s.video = VideoSource::Test {
+            width: 0,
+            height: 180,
+        };
+        match Capture::start(s, config()) {
+            Err(_) => {}
+            Ok(capture) => {
+                sleep(Duration::from_millis(1000));
+                assert!(capture.error().is_some());
+            }
+        }
+    }
+}
