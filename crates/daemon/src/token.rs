@@ -1,4 +1,4 @@
-//! The ScreenCast restore token (#14, ADR 0001 as amended by 0005): kept in
+//! The `ScreenCast` restore token (#14, ADR 0001 as amended by 0005): kept in
 //! `$XDG_STATE_HOME/furikaerukoto/screencast-token`, written after every
 //! successful start, atomically and readable only by the user.
 

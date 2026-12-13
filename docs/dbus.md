@@ -117,8 +117,11 @@ sed "s#@bindir@#$PWD/target/release#" data/fyi.yoroi.Furikaerukoto.desktop.in \
 target/release/furikaerukoto-daemon
 ```
 
-Without a stored restore token (#14) it shows the screen picker at every
-start.
+The first start shows the screen picker. The portal's restore token is then
+kept in `$XDG_STATE_HOME/furikaerukoto/screencast-token` (`~/.local/state/…`,
+mode 0600) and offered on every later start, so the picker stays away until
+the permission is revoked (#14). To be asked again, delete that file. A token
+that can't be read or written is logged; capture still runs.
 
 
 With the daemon running, the CLI (#12) covers `Save` and the properties:
