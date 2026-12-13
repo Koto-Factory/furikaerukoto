@@ -190,6 +190,20 @@ impl<P: Payload> StreamBuffer<P> {
         Some(KeyframeRef { pts, index })
     }
 
+    /// Index of the first packet with PTS at or after `t` (`len()` if none).
+    /// O(log n).
+    #[must_use]
+    pub fn index_at_or_after(&self, t: Nanos) -> usize {
+        self.packets.partition_point(|p| p.pts < t)
+    }
+
+    /// Number of packets, from the front, that end (`pts + duration`) at or
+    /// before `t`. O(log n).
+    #[must_use]
+    pub fn count_ending_by(&self, t: Nanos) -> usize {
+        self.packets.partition_point(|p| p.end() <= t)
+    }
+
     /// Removes the oldest GOP: the front packet and everything up to the next
     /// keyframe. Returns the number of packets removed.
     pub fn pop_gop(&mut self) -> usize {
@@ -417,6 +431,38 @@ mod tests {
                 index: 59
             })
         );
+    }
+
+    #[test]
+    fn index_at_or_after() {
+        let b = video(10, 60, 1);
+        assert_eq!(b.index_at_or_after(0), 0);
+        assert_eq!(b.index_at_or_after(1), 1);
+        assert_eq!(b.index_at_or_after(FRAME), 1);
+        assert_eq!(b.index_at_or_after(9 * FRAME), 9);
+        assert_eq!(b.index_at_or_after(9 * FRAME + 1), 10);
+        assert_eq!(
+            StreamBuffer::<Vec<u8>>::new(StreamKind::Audio).index_at_or_after(0),
+            0
+        );
+    }
+
+    #[test]
+    fn count_ending_by() {
+        let b = video(10, 60, 1);
+        assert_eq!(b.count_ending_by(0), 0);
+        assert_eq!(b.count_ending_by(FRAME - 1), 0);
+        assert_eq!(b.count_ending_by(FRAME), 1);
+        assert_eq!(b.count_ending_by(10 * FRAME), 10);
+        assert_eq!(b.count_ending_by(Nanos::MAX), 10);
+    }
+
+    #[test]
+    fn index_helpers_after_eviction() {
+        let mut b = video(150, 60, 1);
+        b.pop_gop();
+        assert_eq!(b.index_at_or_after(60 * FRAME), 0);
+        assert_eq!(b.count_ending_by(61 * FRAME), 1);
     }
 
     #[test]
