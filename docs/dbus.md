@@ -82,11 +82,44 @@ bus) also exits with status 1 and a message.
 ## Recorder
 
 The service talks to the recorder through `furikaerukoto_core::recorder::Recorder`
-(a status snapshot and `save`). Until capture (#9) and save (#10) implement
-it, the daemon uses `IdleRecorder`: always `idle`, empty buffer, and `Save`
-fails with `NotRecording`.
+(a status snapshot and `save`). The daemon serves `CaptureRecorder`
+(`crates/daemon/src/recorder.rs`, #48):
+
+- At launch, after it owns the bus name, it reads `config.toml`, resolves the
+  clip directory, registers the app ID and opens the ScreenCast portal
+  (ADR 0005), then starts the capture pipeline (ADR 0006). `State` goes
+  `idle` → `starting` → `recording`.
+- Any failure (invalid config, `Registry.Register`, the user cancelling the
+  picker, the pipeline) gives `error` with the reason in `LastError`,
+  followed by `; restart furikaerukoto-daemon to try again`. There is no
+  retry. A pipeline that fails or ends later does the same; its buffer is
+  dropped.
+- `Save` takes the clip at the moment of the call (ADR 0002 selection, packet
+  references cloned under the lock), then remuxes it on its own thread into
+  a hidden `.saving-*.mp4` in the clip directory and moves it to its final
+  name (#15). Saves run one at a time. Each save logs its path, size and
+  duration to stderr (the journal under systemd).
+
+`IdleRecorder` (always `idle`, `Save` fails with `NotRecording`) remains for
+tests.
 
 ## Trying it
+
+The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
+`Registry.Register` fails and it stays in `error` (ADR 0005). Its `Exec`
+must name a program that exists (absolute path), or the portal rejects the
+app ID. For a development build:
+
+```bash
+cargo build --release
+sed "s#@bindir@#$PWD/target/release#" data/fyi.yoroi.Furikaerukoto.desktop.in \
+    > ~/.local/share/applications/fyi.yoroi.Furikaerukoto.desktop
+target/release/furikaerukoto-daemon
+```
+
+Without a stored restore token (#14) it shows the screen picker at every
+start.
+
 
 With the daemon running, the CLI (#12) covers `Save` and the properties:
 
@@ -97,8 +130,11 @@ furikaerukoto status   # state, buffer length and memory use
 
 Exit status: 0 on success, 1 if the daemon failed or is not running, 2 for a
 usage error. `status` reads all properties with one `GetAll`, so they come
-from one snapshot. Calls allow D-Bus activation, so once the activation file
-is installed (#18), `save` can start the daemon.
+from one snapshot. `status` sends it with `NO_AUTO_START`, so it never starts
+the daemon (starting it starts recording, ADR 0006). `save` allows D-Bus
+activation, so once the activation file is installed (#18), `save` starts a
+missing daemon; that first save fails with `NotRecording` because the buffer
+is still empty.
 
 Or with `busctl`:
 

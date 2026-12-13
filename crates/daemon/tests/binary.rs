@@ -1,7 +1,11 @@
 //! The `furikaerukoto-daemon` binary on a private bus: it owns the name, and
 //! a second instance exits with an error. Every child gets an explicit
 //! `DBUS_SESSION_BUS_ADDRESS`, so none can fall back to the user's session
-//! bus.
+//! bus, and its own `HOME` and XDG directories, so it never reads the
+//! user's config or writes to their clip folder.
+//!
+//! The private bus has no portal, so the daemon's capture start fails at
+//! `Registry.Register` (ADR 0005), as it would without the `.desktop` file.
 
 mod support;
 
@@ -16,8 +20,13 @@ use zbus::names::BusName;
 const DAEMON: &str = env!("CARGO_BIN_EXE_furikaerukoto-daemon");
 
 fn daemon(address: &str) -> Command {
+    let home =
+        std::env::temp_dir().join(format!("furikaerukoto-binary-home-{}", std::process::id()));
     let mut cmd = Command::new(DAEMON);
     cmd.env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -65,8 +74,24 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// Reads a string property of the daemon's interface.
+async fn property(client: &zbus::Connection, name: &str) -> String {
+    let props = fdo::PropertiesProxy::builder(client)
+        .destination(BUS_NAME)
+        .path(OBJECT_PATH)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .unwrap();
+    let value = props
+        .get(INTERFACE.try_into().unwrap(), name)
+        .await
+        .unwrap();
+    String::try_from(value).unwrap()
+}
+
 #[test]
-fn daemon_owns_the_name_and_reports_idle() {
+fn without_a_portal_the_daemon_keeps_serving_in_error() {
     run(|| async {
         let bus = PrivateBus::require();
         let mut first = Running(daemon(bus.address()).spawn().unwrap());
@@ -74,17 +99,67 @@ fn daemon_owns_the_name_and_reports_idle() {
         let dbus = fdo::DBusProxy::new(&client).await.unwrap();
         wait_for_name(&dbus, &mut first).await;
 
-        let props = fdo::PropertiesProxy::builder(&client)
-            .destination(BUS_NAME)
-            .path(OBJECT_PATH)
-            .build()
-            .await
-            .unwrap();
-        let state = props
-            .get(INTERFACE.try_into().unwrap(), "State")
-            .await
-            .unwrap();
-        assert_eq!(String::try_from(state).unwrap(), "idle");
+        // Capture starts at launch (ADR 0006) and fails at Register.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = property(&client, "State").await;
+            if state == "error" {
+                break;
+            }
+            assert!(
+                ["idle", "starting"].contains(&state.as_str()),
+                "unexpected state {state}"
+            );
+            assert!(Instant::now() < deadline, "still {state} after 10 s");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let error = property(&client, "LastError").await;
+        assert!(
+            error.starts_with("cannot register app id fyi.yoroi.Furikaerukoto with the portal"),
+            "{error}"
+        );
+        assert!(
+            error.ends_with("restart furikaerukoto-daemon to try again"),
+            "{error}"
+        );
+        // Still running and serving.
+        assert!(first.0.try_wait().unwrap().is_none());
+        assert_eq!(property(&client, "State").await, "error");
+    });
+}
+
+#[test]
+fn invalid_config_is_reported_on_the_bus() {
+    run(|| async {
+        let bus = PrivateBus::require();
+        let mut cmd = daemon(bus.address());
+        let config = std::env::temp_dir().join(format!(
+            "furikaerukoto-binary-config-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(config.join("furikaerukoto")).unwrap();
+        std::fs::write(
+            config.join("furikaerukoto/config.toml"),
+            "[video]\nframerate = 500\n",
+        )
+        .unwrap();
+        cmd.env("XDG_CONFIG_HOME", &config);
+        let mut first = Running(cmd.spawn().unwrap());
+        let client = bus.connect().await;
+        let dbus = fdo::DBusProxy::new(&client).await.unwrap();
+        wait_for_name(&dbus, &mut first).await;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while property(&client, "State").await != "error" {
+            assert!(Instant::now() < deadline, "never reached error");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let error = property(&client, "LastError").await;
+        let _ = std::fs::remove_dir_all(&config);
+        assert!(
+            error.contains("config.toml: video.framerate (line 2): must be between 1 and 240"),
+            "{error}"
+        );
     });
 }
 
@@ -125,4 +200,23 @@ fn no_bus_exits_non_zero_with_a_message() {
         "{}",
         stderr(&out)
     );
+}
+
+/// ADR 0005: the portal only accepts the app ID if GLib can load the
+/// `.desktop` file, which needs `Exec` to name an existing program. The
+/// template gets an absolute path at install time.
+#[test]
+fn desktop_template_execs_an_absolute_installed_binary() {
+    let template = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/fyi.yoroi.Furikaerukoto.desktop.in"
+    ))
+    .unwrap();
+    let exec: Vec<&str> = template
+        .lines()
+        .filter_map(|l| l.strip_prefix("Exec="))
+        .collect();
+    // Quoted, so an install path with spaces still loads.
+    assert_eq!(exec, ["\"@bindir@/furikaerukoto-daemon\""]);
+    assert!(template.lines().any(|l| l == "NoDisplay=true"));
 }

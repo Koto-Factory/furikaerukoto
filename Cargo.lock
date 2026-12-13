@@ -276,6 +276,7 @@ dependencies = [
 name = "furikaerukoto-daemon"
 version = "0.0.0"
 dependencies = [
+ "furikaerukoto-capture",
  "furikaerukoto-core",
  "jiff",
  "zbus",

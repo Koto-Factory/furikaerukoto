@@ -126,7 +126,8 @@ pub mod client {
     use std::collections::HashMap;
 
     use zbus::fdo;
-    use zbus::names::{ErrorName, InterfaceName};
+    use zbus::names::ErrorName;
+    use zbus::proxy::MethodFlags;
     use zbus::{Connection, OwnedVariant, proxy};
 
     use crate::Status;
@@ -163,24 +164,28 @@ pub mod client {
     }
 
     /// Reads all properties in one `GetAll`, so they come from one snapshot.
+    /// Sent with `NO_AUTO_START`: starting the daemon starts recording and
+    /// may show the portal dialog, so a status query must never do it
+    /// (ADR 0006).
     ///
     /// # Errors
     ///
     /// A message for the user if the daemon could not be reached or sent
     /// something unexpected.
     pub async fn status(conn: &Connection) -> Result<Status, String> {
-        let props = fdo::PropertiesProxy::builder(conn)
+        let props: zbus::Proxy<'_> = zbus::proxy::Builder::new(conn)
             .destination(BUS_NAME)
             .path(OBJECT_PATH)
+            .interface("org.freedesktop.DBus.Properties")
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await
             .map_err(|e| describe(&e))?;
-        let interface = InterfaceName::from_static_str_unchecked(INTERFACE);
-        let mut all = props
-            .get_all(interface)
+        let mut all: HashMap<String, OwnedVariant> = props
+            .call_with_flags("GetAll", MethodFlags::NO_AUTO_START, &(INTERFACE,))
             .await
-            .map_err(|e| describe(&zbus::Error::from(e)))?;
+            .map_err(|e| describe(&e))?
+            .ok_or_else(|| "the daemon sent no reply".to_owned())?;
         Ok(Status {
             state: take(&mut all, "State")?,
             buffered_seconds: take(&mut all, "BufferedSeconds")?,

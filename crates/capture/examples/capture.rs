@@ -106,6 +106,7 @@ fn main() {
         fps: a.fps,
         gop_frames: a.fps,
         bitrate_kbps: a.bitrate,
+        scale: None,
         audio: if a.audio {
             vec![AudioSource::SystemMonitor, AudioSource::Microphone]
         } else {

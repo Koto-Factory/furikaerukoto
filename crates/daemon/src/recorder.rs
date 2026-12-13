@@ -1,0 +1,505 @@
+//! The real recorder (#48): portal → capture pipeline → ring buffer, and
+//! saves through clip selection, remux and [`publish_clip`].
+//!
+//! Capture follows the daemon's lifetime (ADR 0006): [`CaptureRecorder::start`]
+//! runs once at launch. Any failure leaves the recorder in `error` with the
+//! reason; there is no retry.
+
+use std::future::{Future, poll_fn};
+use std::os::fd::AsRawFd;
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
+
+use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
+use furikaerukoto_capture::portal::{self, ScreenCast};
+use furikaerukoto_capture::remux::{self, Clip};
+use furikaerukoto_capture::session::Capture;
+use furikaerukoto_core::config::{Codec, Config, Resolution};
+use furikaerukoto_core::naming::LocalDateTime;
+use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::status::{Event, State, Status};
+
+use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
+
+/// Appended to every failure: the only way out in v0.1 (ADR 0006).
+pub const RESTART_HINT: &str = "restart furikaerukoto-daemon to try again";
+
+/// GOP length in seconds (ADR 0002 default; not configurable yet).
+const GOP_SECONDS: u32 = 1;
+
+/// Where audio and video come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sources {
+    /// The `ScreenCast` portal (one monitor) and the default `PipeWire` sink
+    /// monitor and source, encoded with VA-API. Production.
+    Desktop,
+    /// Test patterns and sine tones, encoded in software. Tests and CI.
+    Test {
+        /// Width of the test video.
+        width: u32,
+        /// Height of the test video.
+        height: u32,
+        /// End the stream after this many frames (tests of a dying
+        /// capture); `None` runs forever.
+        frames: Option<u32>,
+    },
+}
+
+/// Everything [`CaptureRecorder::start`] needs.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    /// The validated configuration.
+    pub config: Config,
+    /// Where clips go (already resolved, may not exist yet).
+    pub clip_dir: PathBuf,
+    /// Real or test sources.
+    pub sources: Sources,
+}
+
+/// The pipeline for `config` with `video` as input. A test video source
+/// gets software encoders and test tones; a `PipeWire` one VA-API and the
+/// default `PipeWire` devices.
+#[must_use]
+pub fn pipeline_spec(config: &Config, video: VideoSource) -> PipelineSpec {
+    let test = matches!(video, VideoSource::Test { .. });
+    let encoder = match (config.video.codec, test) {
+        (Codec::Hevc, false) => Encoder::VaH265,
+        (Codec::H264, false) => Encoder::VaH264,
+        (Codec::Hevc, true) => Encoder::X265,
+        (Codec::H264, true) => Encoder::OpenH264,
+    };
+    let mut audio = Vec::new();
+    for (enabled, role, freq) in [
+        (config.audio.system, AudioRole::System, 440),
+        (config.audio.microphone, AudioRole::Microphone, 880),
+    ] {
+        if !enabled {
+            continue;
+        }
+        audio.push(match (test, role) {
+            (true, role) => AudioSource::Test { freq, role },
+            (false, AudioRole::System) => AudioSource::SystemMonitor,
+            (false, AudioRole::Microphone) => AudioSource::Microphone,
+        });
+    }
+    PipelineSpec {
+        video,
+        encoder,
+        fps: config.video.framerate,
+        gop_frames: config.video.framerate * GOP_SECONDS,
+        bitrate_kbps: config.video.bitrate_kbps,
+        scale: match config.video.resolution {
+            Resolution::Native => None,
+            Resolution::Scaled { width, height } => Some((width, height)),
+        },
+        audio,
+    }
+}
+
+/// The recorder the daemon serves.
+pub struct CaptureRecorder {
+    inner: Mutex<Inner>,
+    /// Serialises saves, so two never race for a clip name or the disk.
+    saves: Arc<Mutex<()>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    status: Status,
+    capture: Option<Arc<Capture>>,
+    clip_dir: PathBuf,
+    /// Kept open while capturing: closing it ends the stream.
+    cast: Option<ScreenCast>,
+}
+
+impl Default for CaptureRecorder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CaptureRecorder {
+    /// An idle recorder.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner::default()),
+            saves: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Starts capture: `starting`, then `recording`, or `error` with the
+    /// reason. Blocks while the portal dialog is open.
+    pub fn start(&self, setup: Setup) {
+        self.apply(Event::StartRequested);
+        remove_leftovers(&setup.clip_dir);
+        match open(&setup) {
+            Ok((capture, cast)) => {
+                let mut inner = lock(&self.inner);
+                inner.capture = Some(Arc::new(capture));
+                inner.cast = cast;
+                inner.clip_dir = setup.clip_dir;
+                apply(&mut inner.status, Event::CaptureStarted);
+            }
+            Err(reason) => self.apply(failed(&reason)),
+        }
+    }
+
+    /// Records that capture could not even be set up (for example, an
+    /// invalid config file): `starting`, then `error` with `reason`.
+    pub fn fail_start(&self, reason: &str) {
+        self.apply(Event::StartRequested);
+        self.apply(failed(reason));
+    }
+
+    fn apply(&self, event: Event) {
+        apply(&mut lock(&self.inner).status, event);
+    }
+}
+
+/// Opens the sources and starts the pipeline.
+fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
+    let (video, cast) = match setup.sources {
+        Sources::Test {
+            width,
+            height,
+            frames,
+        } => (
+            VideoSource::Test {
+                width,
+                height,
+                frames,
+            },
+            None,
+        ),
+        Sources::Desktop => {
+            let cast = portal::open_screencast(None).map_err(|e| e.to_string())?;
+            let video = VideoSource::PipeWire {
+                fd: cast.fd.as_raw_fd(),
+                node: cast.node,
+            };
+            (video, Some(cast))
+        }
+    };
+    let spec = pipeline_spec(&setup.config, video);
+    match Capture::start(spec, setup.config.replay_config()) {
+        Ok(capture) => Ok((capture, cast)),
+        Err(e) => {
+            // Ends the portal session, so the sharing indicator goes off.
+            if let Some(cast) = cast {
+                cast.close();
+            }
+            Err(e.to_string())
+        }
+    }
+}
+
+fn failed(reason: &str) -> Event {
+    Event::Failed(format!("{reason}; {RESTART_HINT}"))
+}
+
+/// Applies `event` and logs the new state. Invalid transitions are a bug
+/// in this module; they are logged, not fatal.
+fn apply(status: &mut Status, event: Event) {
+    match status.apply(event) {
+        Ok(changes) if changes.state || changes.last_error => {
+            let error = status.last_error();
+            if error.is_empty() {
+                eprintln!("furikaerukoto-daemon: {}", status.state());
+            } else {
+                eprintln!("furikaerukoto-daemon: {}: {error}", status.state());
+            }
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("furikaerukoto-daemon: bug: {e}"),
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Recorder for CaptureRecorder {
+    fn status(&self) -> RecorderStatus {
+        let (status, teardown) = {
+            let mut inner = lock(&self.inner);
+            let teardown = check_capture(&mut inner);
+            let (buffered, buffered_bytes) = inner.capture.as_ref().map_or((0, 0), |c| {
+                let buffer = c.buffer();
+                let b = lock(&buffer);
+                (b.buffered(), b.bytes())
+            });
+            let status = RecorderStatus {
+                status: inner.status.clone(),
+                buffered: Duration::from_nanos(buffered),
+                buffered_bytes: buffered_bytes as u64,
+            };
+            (status, teardown)
+        };
+        if let Some(teardown) = teardown {
+            teardown.run();
+        }
+        status
+    }
+
+    fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
+        let time = local_now();
+        let prepared = self.snapshot();
+        let saves = Arc::clone(&self.saves);
+        async move {
+            let (clip, dir) = prepared?;
+            run_blocking(move || {
+                let _serial = lock(&saves);
+                write_clip(clip, &dir, time)
+            })
+            .await
+        }
+    }
+}
+
+impl CaptureRecorder {
+    /// Takes the clip at this moment, so the save covers the time of the
+    /// request, not of the write.
+    fn snapshot(&self) -> Result<(Clip, PathBuf), SaveError> {
+        let (prepared, teardown) = {
+            let mut inner = lock(&self.inner);
+            let teardown = check_capture(&mut inner);
+            let prepared = match (&inner.capture, inner.status.state()) {
+                (Some(c), State::Recording) => Some((Arc::clone(c), inner.clip_dir.clone())),
+                _ => None,
+            };
+            (prepared, teardown)
+        };
+        if let Some(teardown) = teardown {
+            teardown.run();
+        }
+        let (capture, dir) = prepared.ok_or(SaveError::NotRecording)?;
+        let now = capture
+            .running_time()
+            .ok_or_else(|| SaveError::Failed("the capture pipeline has no clock".into()))?;
+        let clip = capture
+            .snapshot(now)
+            .map_err(|e| SaveError::Failed(e.to_string()))?;
+        Ok((clip, dir))
+    }
+}
+
+/// If the running capture reported an error: moves to `error` and takes the
+/// dead capture and the portal session out, for [`Teardown::run`] after the
+/// lock is released. Stopping a broken pipeline may block.
+fn check_capture(inner: &mut Inner) -> Option<Teardown> {
+    if inner.status.state() != State::Recording {
+        return None;
+    }
+    let e = inner.capture.as_ref()?.error()?;
+    // The pipeline is dead; its buffer can't be saved (ADR 0006).
+    apply(&mut inner.status, failed(&format!("capture failed: {e}")));
+    Some(Teardown {
+        capture: inner.capture.take(),
+        cast: inner.cast.take(),
+    })
+}
+
+/// A failed capture and its portal session, to be stopped.
+struct Teardown {
+    capture: Option<Arc<Capture>>,
+    cast: Option<ScreenCast>,
+}
+
+impl Teardown {
+    /// Stops the pipeline and closes the portal session (the screen-sharing
+    /// indicator goes off) on a thread of its own, so a hanging teardown
+    /// never blocks D-Bus.
+    fn run(self) {
+        std::thread::spawn(move || {
+            drop(self.capture);
+            if let Some(cast) = self.cast {
+                cast.close();
+            }
+        });
+    }
+}
+
+/// Removes the hidden files of saves that a stop or crash interrupted
+/// (`.saving-*` and the remux's `..saving-*.part`). Never touches anything
+/// else; errors are ignored, the directory may not exist yet.
+fn remove_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".saving-") || name.starts_with("..saving-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Remuxes `clip` into `dir` and gives it its final name.
+fn write_clip(clip: Clip, dir: &Path, time: LocalDateTime) -> Result<PathBuf, SaveError> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let started = Instant::now();
+    let fail = |what: &str, e: &dyn std::fmt::Display| {
+        let reason = format!("{what}: {e}");
+        eprintln!("furikaerukoto-daemon: save failed: {reason}");
+        SaveError::Failed(reason)
+    };
+    prepare_clip_dir(dir).map_err(|e| fail(&format!("cannot create {}", dir.display()), &e))?;
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let written = dir.join(format!(".saving-{}-{n}.mp4", std::process::id()));
+    let saved = remux::save_clip(clip, &written).map_err(|e| fail("cannot write clip", &e))?;
+    let path = publish_clip(&written, dir, time).map_err(|e| {
+        let _ = std::fs::remove_file(&written);
+        fail(&format!("cannot name clip in {}", dir.display()), &e)
+    })?;
+    eprintln!(
+        "furikaerukoto-daemon: saved {} ({} kB) in {} ms",
+        path.display(),
+        saved.bytes / 1000,
+        started.elapsed().as_millis()
+    );
+    Ok(path)
+}
+
+/// Runs `f` on its own thread; the future resolves with its result. A
+/// panic becomes a failed save instead of a future that never resolves.
+fn run_blocking(
+    f: impl FnOnce() -> Result<PathBuf, SaveError> + Send + 'static,
+) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
+    type Slot = (Option<Result<PathBuf, SaveError>>, Option<Waker>);
+    let slot: Arc<Mutex<Slot>> = Arc::default();
+    let writer = Arc::clone(&slot);
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(AssertUnwindSafe(f))
+            .unwrap_or_else(|_| Err(SaveError::Failed("the save thread panicked".into())));
+        let mut slot = lock(&writer);
+        slot.0 = Some(result);
+        if let Some(waker) = slot.1.take() {
+            waker.wake();
+        }
+    });
+    poll_fn(move |cx| {
+        let mut slot = lock(&slot);
+        if let Some(result) = slot.0.take() {
+            Poll::Ready(result)
+        } else {
+            slot.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST: VideoSource = VideoSource::Test {
+        width: 320,
+        height: 180,
+        frames: None,
+    };
+    const SCREEN: VideoSource = VideoSource::PipeWire { fd: 3, node: 42 };
+
+    #[test]
+    fn defaults_give_the_spike_setup() {
+        let spec = pipeline_spec(&Config::default(), SCREEN);
+        assert_eq!(
+            spec,
+            PipelineSpec {
+                video: SCREEN,
+                encoder: Encoder::VaH265,
+                fps: 60,
+                gop_frames: 60,
+                bitrate_kbps: 40_000,
+                scale: None,
+                audio: vec![AudioSource::SystemMonitor, AudioSource::Microphone],
+            }
+        );
+    }
+
+    #[test]
+    fn codec_picks_the_encoder() {
+        let mut config = Config::default();
+        config.video.codec = Codec::H264;
+        assert_eq!(pipeline_spec(&config, SCREEN).encoder, Encoder::VaH264);
+        assert_eq!(pipeline_spec(&config, TEST).encoder, Encoder::OpenH264);
+        config.video.codec = Codec::Hevc;
+        assert_eq!(pipeline_spec(&config, TEST).encoder, Encoder::X265);
+    }
+
+    #[test]
+    fn gop_is_one_second_of_frames() {
+        let mut config = Config::default();
+        config.video.framerate = 144;
+        let spec = pipeline_spec(&config, SCREEN);
+        assert_eq!((spec.fps, spec.gop_frames), (144, 144));
+    }
+
+    #[test]
+    fn scaled_resolution_is_passed_on() {
+        let mut config = Config::default();
+        config.video.resolution = Resolution::Scaled {
+            width: 1920,
+            height: 1080,
+        };
+        assert_eq!(pipeline_spec(&config, SCREEN).scale, Some((1920, 1080)));
+    }
+
+    #[test]
+    fn disabled_audio_sources_are_left_out_in_order() {
+        let mut config = Config::default();
+        config.audio.system = false;
+        assert_eq!(
+            pipeline_spec(&config, SCREEN).audio,
+            [AudioSource::Microphone]
+        );
+        config.audio.system = true;
+        config.audio.microphone = false;
+        assert_eq!(
+            pipeline_spec(&config, SCREEN).audio,
+            [AudioSource::SystemMonitor]
+        );
+        config.audio.system = false;
+        assert_eq!(pipeline_spec(&config, SCREEN).audio, []);
+    }
+
+    #[test]
+    fn test_sources_get_tones_in_their_roles() {
+        let audio = pipeline_spec(&Config::default(), TEST).audio;
+        assert_eq!(
+            audio,
+            [
+                AudioSource::Test {
+                    freq: 440,
+                    role: AudioRole::System
+                },
+                AudioSource::Test {
+                    freq: 880,
+                    role: AudioRole::Microphone
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn failures_say_how_to_recover() {
+        assert_eq!(
+            failed("portal cancelled"),
+            Event::Failed(format!("portal cancelled; {RESTART_HINT}"))
+        );
+    }
+
+    #[test]
+    fn panicking_save_fails_instead_of_hanging() {
+        let result = zbus::block_on(run_blocking(|| panic!("boom")));
+        assert_eq!(
+            result,
+            Err(SaveError::Failed("the save thread panicked".into()))
+        );
+    }
+}
