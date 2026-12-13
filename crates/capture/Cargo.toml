@@ -15,7 +15,7 @@ workspace = true
 gstreamer = "0.25.4"
 gstreamer-app = "0.25.2"
 furikaerukoto-core = { path = "../core" }
-
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "screencast"] }
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
