@@ -128,5 +128,13 @@ fn lookup(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, push, evict, lookup);
+fn select(c: &mut Criterion) {
+    let (b, i, _) = full();
+    let now = vpkt(i - 1).end();
+    c.bench_function("select/full_buffer", |bench| {
+        bench.iter(|| black_box(b.select(black_box(now))));
+    });
+}
+
+criterion_group!(benches, push, evict, lookup, select);
 criterion_main!(benches);
