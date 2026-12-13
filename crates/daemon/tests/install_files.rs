@@ -43,7 +43,7 @@ fn unit_is_named_for_the_app_id_and_owns_the_bus_name() {
     let unit = read(&format!("data/systemd/{}", unit_name()));
     assert_eq!(value(&unit, "Type"), "dbus");
     assert_eq!(value(&unit, "BusName"), BUS_NAME);
-    assert_eq!(value(&unit, "ExecStart"), "@bindir@/furikaerukoto-daemon");
+    assert_eq!(value(&unit, "ExecStart"), "\"@bindir@/furikaerukoto-daemon\"");
 }
 
 #[test]
@@ -61,12 +61,12 @@ fn dbus_activation_goes_through_the_unit() {
     let service = read(&format!("data/dbus/{BUS_NAME}.service"));
     assert_eq!(value(&service, "Name"), BUS_NAME);
     assert_eq!(value(&service, "SystemdService"), unit_name());
-    assert_eq!(value(&service, "Exec"), "@bindir@/furikaerukoto-daemon");
+    assert_eq!(value(&service, "Exec"), "\"@bindir@/furikaerukoto-daemon\"");
 }
 
 #[test]
-fn desktop_file_is_named_for_the_app_id() {
-    let desktop = read(&format!("data/{BUS_NAME}.desktop"));
+fn desktop_template_is_named_for_the_app_id() {
+    let desktop = read(&format!("data/{BUS_NAME}.desktop.in"));
     assert_eq!(value(&desktop, "Type"), "Application");
 }
 
@@ -81,7 +81,7 @@ fn install_script_is_valid_shell() {
     );
     let text = std::fs::read_to_string(&script).unwrap();
     for path in [
-        "$REPO/data/$APP_ID.desktop",
+        "$REPO/data/$APP_ID.desktop.in",
         "$REPO/data/systemd/$UNIT",
         "$REPO/data/dbus/$APP_ID.service",
     ] {

@@ -17,7 +17,7 @@ StartLimitBurst=3
 [Service]
 Type=dbus
 BusName=fyi.yoroi.Furikaerukoto
-ExecStart=@bindir@/furikaerukoto-daemon
+ExecStart="@bindir@/furikaerukoto-daemon"
 # Only crashes: a capture failure keeps the daemon running in `error`
 # (ADR 0006), so this never re-opens the picker after a cancel.
 Restart=on-failure

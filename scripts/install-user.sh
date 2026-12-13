@@ -40,7 +40,8 @@ uninstall() {
 
 install_with_bindir() { # src dst
     mkdir -p "$(dirname "$2")"
-    sed "s|@bindir@|$BIN|g" "$1" >"$2.tmp"
+    case $BIN in *'#'*) echo "cannot install under a path with '#': $BIN" >&2; exit 1 ;; esac
+    sed "s#@bindir@#$BIN#g" "$1" >"$2.tmp"
     chmod 644 "$2.tmp"
     mv "$2.tmp" "$2"
     echo "installed $2"
@@ -70,7 +71,7 @@ else
     echo "skipped furikaerukoto-ui (build failed)" >&2
 fi
 
-install_with_bindir "$REPO/data/$APP_ID.desktop" "$DESKTOP_FILE"
+install_with_bindir "$REPO/data/$APP_ID.desktop.in" "$DESKTOP_FILE"
 install_with_bindir "$REPO/data/systemd/$UNIT" "$UNIT_FILE"
 install_with_bindir "$REPO/data/dbus/$APP_ID.service" "$DBUS_FILE"
 

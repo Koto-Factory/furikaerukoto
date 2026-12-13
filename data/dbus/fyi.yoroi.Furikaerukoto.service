@@ -1,4 +1,4 @@
 [D-BUS Service]
 Name=fyi.yoroi.Furikaerukoto
-Exec=@bindir@/furikaerukoto-daemon
+Exec="@bindir@/furikaerukoto-daemon"
 SystemdService=app-fyi.yoroi.Furikaerukoto.service

@@ -103,6 +103,27 @@ The service talks to the recorder through `furikaerukoto_core::recorder::Recorde
 `IdleRecorder` (always `idle`, `Save` fails with `NotRecording`) remains for
 tests.
 
+## Installing
+
+`scripts/install-user.sh` builds release binaries and installs them to
+`~/.local/bin`, plus the `.desktop` file, the systemd user unit
+`app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
+with absolute paths. It enables the unit (the daemon starts with the next
+graphical session) but does not start it. `--uninstall` removes exactly
+those files; config, token and clips stay.
+
+```bash
+scripts/install-user.sh
+systemctl --user start app-fyi.yoroi.Furikaerukoto.service
+journalctl --user -u app-fyi.yoroi.Furikaerukoto.service -f
+```
+
+The unit is `Type=dbus` on the bus name, `Restart=on-failure` (crashes
+only: a capture failure keeps the daemon running in `error`), with at most
+3 starts in 120 s so a crash loop cannot keep showing the screen picker.
+`furikaerukoto save` with no daemon running activates the unit through
+`SystemdService=`.
+
 ## Trying it
 
 The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
