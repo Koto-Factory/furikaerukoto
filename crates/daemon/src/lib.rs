@@ -74,7 +74,8 @@ impl Recorder for IdleRecorder {
 pub struct Service<R: Recorder> {
     recorder: Arc<R>,
     reported: Mutex<RecorderStatus>,
-    /// Desktop notifications (#19); off until the config is read.
+    /// Desktop notifications (#19); off until the daemon turns them on
+    /// (at start, then per `[notifications] enabled`).
     notifications: AtomicBool,
 }
 

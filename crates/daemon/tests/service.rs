@@ -361,10 +361,8 @@ fn saves_and_capture_failure_notify_when_enabled() {
             .unwrap();
 
         save_and_signal::<FakeRecorder>(&server).await.unwrap();
-        assert!(
-            notes.wait_for(1).is_empty(),
-            "notifications are off by default"
-        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(notes.calls().is_empty(), "notifications are off by default");
 
         set_notifications::<FakeRecorder>(&server, true)
             .await
@@ -379,8 +377,12 @@ fn saves_and_capture_failure_notify_when_enabled() {
                 .unwrap()
         });
         refresh::<FakeRecorder>(&server).await.unwrap();
+        // Still in error: no second "stopped".
+        refresh::<FakeRecorder>(&server).await.unwrap();
 
-        let calls = notes.wait_for(3);
+        notes.wait_for(3);
+        std::thread::sleep(Duration::from_millis(300));
+        let calls = notes.calls();
         let texts: Vec<(&str, &str)> = calls.iter().map(|c| (c.2.as_str(), c.3.as_str())).collect();
         assert_eq!(texts.len(), 3, "{texts:?}");
         assert!(texts.contains(&("Clip saved", "/clips/n.mp4")), "{texts:?}");

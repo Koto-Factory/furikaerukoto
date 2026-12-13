@@ -28,11 +28,13 @@ impl Notice {
         }
     }
 
-    /// Failures stay until dismissed; a saved clip is transient.
+    /// Capture stopping is critical (stays until dismissed, once: `error`
+    /// is final). Save results are normal: after capture died every hotkey
+    /// press fails again, and critical ones would pile up.
     fn urgency(&self) -> u8 {
         match self {
-            Self::Saved(_) => 1,
-            Self::SaveFailed(_) | Self::CaptureStopped(_) => 2,
+            Self::Saved(_) | Self::SaveFailed(_) => 1,
+            Self::CaptureStopped(_) => 2,
         }
     }
 }
@@ -43,6 +45,7 @@ impl Notice {
 /// If there is no notification server or it refuses.
 pub async fn send(conn: &Connection, notice: &Notice) -> zbus::Result<u32> {
     let (summary, body) = notice.text();
+    let body = escape(body);
     let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
     hints.insert("desktop-entry", Variant::from("fyi.yoroi.Furikaerukoto"));
     hints.insert("urgency", Variant::from(notice.urgency()));
@@ -57,7 +60,7 @@ pub async fn send(conn: &Connection, notice: &Notice) -> zbus::Result<u32> {
                 0u32,
                 "media-record",
                 summary,
-                body,
+                body.as_str(),
                 Vec::<&str>::new(),
                 hints,
                 -1i32,
@@ -65,6 +68,14 @@ pub async fn send(conn: &Connection, notice: &Notice) -> zbus::Result<u32> {
         )
         .await?;
     reply.body().deserialize::<u32>()
+}
+
+/// Bodies may be read as markup (`body-markup`): a path or reason with
+/// `&` or `<` must show as text.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(test)]
@@ -88,9 +99,14 @@ mod tests {
     }
 
     #[test]
-    fn failures_are_critical_saves_normal() {
+    fn only_capture_stopping_is_critical() {
         assert_eq!(Notice::Saved(String::new()).urgency(), 1);
-        assert_eq!(Notice::SaveFailed(String::new()).urgency(), 2);
+        assert_eq!(Notice::SaveFailed(String::new()).urgency(), 1);
         assert_eq!(Notice::CaptureStopped(String::new()).urgency(), 2);
+    }
+
+    #[test]
+    fn markup_is_escaped() {
+        assert_eq!(escape("/a & b/<x>.mp4"), "/a &amp; b/&lt;x&gt;.mp4");
     }
 }
