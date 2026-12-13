@@ -21,6 +21,7 @@ QtObject {
     readonly property int indicatorSize: Kirigami.Units.iconSizes.small
     readonly property real indicatorRadius: indicatorSize / 2
     readonly property real stateFontSize: Kirigami.Theme.defaultFont.pointSize * 1.25
+    readonly property int stateFontWeight: Font.Bold
 
     // Colours, by meaning
     readonly property color recordingColor: Kirigami.Theme.positiveTextColor

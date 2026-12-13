@@ -24,6 +24,6 @@ RowLayout {
     Controls.Label {
         text: indicator.text
         font.pointSize: Theme.stateFontSize
-        font.bold: true
+        font.weight: Theme.stateFontWeight
     }
 }
