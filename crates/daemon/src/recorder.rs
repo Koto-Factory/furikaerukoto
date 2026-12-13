@@ -24,6 +24,7 @@ use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::{Event, State, Status};
 
 use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
+use crate::token;
 
 /// Appended to every failure: the only way out in v0.1 (ADR 0006).
 pub const RESTART_HINT: &str = "restart furikaerukoto-daemon to try again";
@@ -58,6 +59,9 @@ pub struct Setup {
     pub clip_dir: PathBuf,
     /// Real or test sources.
     pub sources: Sources,
+    /// Where the `ScreenCast` restore token is kept (#14); `None` asks every
+    /// time. Only used with [`Sources::Desktop`].
+    pub token_file: Option<PathBuf>,
 }
 
 /// The pipeline for `config` with `video` as input. A test video source
@@ -184,7 +188,11 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
             None,
         ),
         Sources::Desktop => {
-            let cast = portal::open_screencast(None).map_err(|e| e.to_string())?;
+            let token = setup.token_file.as_deref().and_then(restore_token);
+            let cast = portal::open_screencast(token.as_deref()).map_err(|e| e.to_string())?;
+            if let Some(path) = &setup.token_file {
+                keep_token(path, cast.restore_token.as_deref());
+            }
             let video = VideoSource::PipeWire {
                 fd: cast.fd.as_raw_fd(),
                 node: cast.node,
@@ -202,6 +210,34 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
             }
             Err(e.to_string())
         }
+    }
+}
+
+/// The stored token; a token that can't be read is logged and treated as
+/// none (the portal then asks once and a new one is stored).
+fn restore_token(path: &Path) -> Option<String> {
+    match token::load(path) {
+        Ok(token) => token,
+        Err(e) => {
+            eprintln!(
+                "furikaerukoto-daemon: ignoring restore token {}: {e}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Stores the token the portal returned after a successful start (it may
+/// be a new one every time, ADR 0005). No token keeps the stored one. A
+/// failed write is logged, not fatal: capture runs, the next start asks.
+fn keep_token(path: &Path, token: Option<&str>) {
+    let Some(token) = token else { return };
+    if let Err(e) = token::store(path, token) {
+        eprintln!(
+            "furikaerukoto-daemon: cannot store restore token {}: {e}; the next start will show the screen picker",
+            path.display()
+        );
     }
 }
 
@@ -508,5 +544,28 @@ mod tests {
             result,
             Err(SaveError::Failed("the save thread panicked".into()))
         );
+    }
+
+    #[test]
+    fn returned_token_replaces_the_stored_one() {
+        let dir = std::env::temp_dir().join(format!("furikaerukoto-keep-{}", std::process::id()));
+        let path = dir.join("screencast-token");
+        keep_token(&path, Some("first"));
+        assert_eq!(restore_token(&path).as_deref(), Some("first"));
+        keep_token(&path, Some("second"));
+        assert_eq!(restore_token(&path).as_deref(), Some("second"));
+        // No token returned: keep what we have.
+        keep_token(&path, None);
+        assert_eq!(restore_token(&path).as_deref(), Some("second"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_token_is_treated_as_none() {
+        let dir =
+            std::env::temp_dir().join(format!("furikaerukoto-bad-token-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("screencast-token")).unwrap();
+        assert_eq!(restore_token(&dir.join("screencast-token")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

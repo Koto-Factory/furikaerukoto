@@ -37,6 +37,7 @@ fn started_with(config: Config, clip_dir: &Path, sources: Sources) -> CaptureRec
         config,
         clip_dir: clip_dir.to_owned(),
         sources,
+        token_file: None,
     });
     recorder
 }

@@ -8,6 +8,7 @@
 pub mod clip_files;
 pub mod config;
 pub mod recorder;
+pub mod token;
 
 use std::fmt;
 use std::future::Future;
