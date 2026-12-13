@@ -7,7 +7,7 @@ and is added only after the lead approves it.
 
 | Crate | Used by | Why | License | Approved |
 |---|---|---|---|---|
-| `criterion` 0.8 (dev, `default-features = false`, `cargo_bench_support`) | `crates/core` benchmarks only | Benchmarks for push, eviction and keyframe lookup (#7); de facto standard (95 M downloads / 90 days). Maintenance checked 2026-12-13: last release 2026-02-04, PRs merged up to 2026-11-24, but one active maintainer. | Apache-2.0 OR MIT | 2026-12-13 |
+| `criterion` 0.8 (dev, `default-features = false`, `cargo_bench_support`) | `crates/core`, `crates/capture` benchmarks only | Benchmarks for push, eviction and keyframe lookup (#7) and save latency (#10); de facto standard (95 M downloads / 90 days). Maintenance checked 2026-12-13: last release 2026-02-04, PRs merged up to 2026-11-24, but one active maintainer. | Apache-2.0 OR MIT | 2026-12-13 |
 | `gstreamer` 0.25 | `crates/capture` | Pipelines, clock, segments / running time (ADR 0004) | MIT OR Apache-2.0 | 2026-12-13 |
 | `gstreamer-app` 0.25 | `crates/capture` | `appsink`/`appsrc`: packets into the ring buffer and out to the muxer | MIT OR Apache-2.0 | 2026-12-13 |
 | `ashpd` 0.14 (`default-features = false`, `async-io`, `screencast`) | `crates/capture` | ScreenCast portal, restore token, `Registry.Register` (ADR 0005) | MIT | 2026-12-13 |

@@ -16,3 +16,10 @@ gstreamer = "0.25.4"
 gstreamer-app = "0.25.2"
 furikaerukoto-core = { path = "../core" }
 
+
+[dev-dependencies]
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "remux"
+harness = false
