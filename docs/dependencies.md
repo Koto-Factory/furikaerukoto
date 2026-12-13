@@ -19,11 +19,11 @@ and is added only after the lead approves it.
 
 | Package | Used by | Why | Approved |
 |---|---|---|---|
-| `gstreamer`, `gst-plugins-base-libs` | `capture` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, test sources, `audioconvert` | 2026-12-13 |
-| `gst-plugins-bad-libs` | `capture` (CI, runtime) | `h265parse` | 2026-12-13 |
+| `gstreamer`, `gst-plugins-base-libs` | `capture`, `daemon` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, `videoscale`, test sources, `audioconvert` | 2026-12-13 |
+| `gst-plugins-bad-libs` | `capture` (CI, runtime) | `h265parse`, `h264parse` | 2026-12-13 |
 | `gst-plugins-good` | `capture` (CI, runtime) | `aacparse`, `mp4mux` | 2026-12-13 |
 | `gst-libav` | `capture` (CI, runtime) | `avenc_aac` (AAC encoder, FFmpeg) | 2026-12-13 |
-| `gst-plugins-bad` (with `x265`, GPL-2.0-or-later) | `capture` (CI only) | `x265enc`: software HEVC encoder for tests, no GPU in CI | 2026-12-13 |
-| `gst-plugin-va` | `capture` (runtime) | `vapostproc`, `vah265enc`: zero-copy VA-API encode | 2026-12-13 |
+| `gst-plugins-bad` (with `x265`, GPL-2.0-or-later, and `openh264`, BSD-2-Clause) | `capture` (CI only) | `x265enc` and `openh264enc`: software HEVC and H.264 encoders for tests, no GPU in CI. `openh264` is a hard dependency of Arch's `gst-plugins-bad`, so CI needs no new package (#48, 2026-12-13). | 2026-12-13 |
+| `gst-plugin-va` | `capture` (runtime) | `vapostproc`, `vah265enc`, `vah264enc`: zero-copy VA-API scale and encode | 2026-12-13 |
 | `gst-plugin-pipewire` | `capture` (runtime) | `pipewiresrc` | 2026-12-13 |
 | `dbus` (test only) | `crates/daemon` tests | `dbus-daemon` for a private test bus, so D-Bus tests never touch the real session bus (#41). Installed in CI. | 2026-12-13 |

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=furikaerukoto
+GenericName=Instant replay
+Comment=Save the last minute of your screen as a clip
+Exec=furikaerukoto-ui
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=replay;clip;record;screen;
