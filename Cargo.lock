@@ -201,6 +201,7 @@ name = "furikaerukoto-core"
 version = "0.0.0"
 dependencies = [
  "criterion",
+ "toml",
 ]
 
 [[package]]
