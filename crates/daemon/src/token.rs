@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
 use std::path::{Path, PathBuf};
 
 /// `$XDG_STATE_HOME/furikaerukoto/screencast-token`, falling back to
@@ -44,31 +45,51 @@ pub fn store(path: &Path, token: &str) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "token path has no parent"))?;
-    if !dir.exists() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // A symlinked directory could point anywhere; an existing one may be
+    // looser than 0700. Chmod fails if the directory isn't ours.
+    if fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        return Err(io::Error::other(format!(
+            "{} is a symlink; refusing to store the token there",
+            dir.display()
+        )));
     }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     let temp = dir.join(format!(".screencast-token.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temp)?;
-        // `mode` only applies when the file is created.
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let mut file = create_new(&temp).or_else(|e| {
+            // A leftover of a crashed run with the same pid: remove it (a
+            // symlink is removed, never followed) and try once more.
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+            fs::remove_file(&temp)?;
+            create_new(&temp)
+        })?;
         file.write_all(token.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;
-        fs::rename(&temp, path)
+        fs::rename(&temp, path)?;
+        // Make the rename itself survive a power loss.
+        fs::File::open(dir)?.sync_all()
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// A new file with mode 0600; fails if anything, even a dangling symlink,
+/// has the name (`O_EXCL` never follows symlinks).
+fn create_new(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
 }
 
 #[cfg(test)]
@@ -179,5 +200,47 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["screencast-token"]);
+    }
+
+    #[test]
+    fn existing_loose_dir_and_file_are_tightened() {
+        let dir = TestDir::new();
+        let state = dir.0.join("furikaerukoto");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o775)).unwrap();
+        let path = state.join("screencast-token");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        store(&path, "new").unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&state), 0o700);
+        assert_eq!(mode(&path), 0o600);
+    }
+
+    #[test]
+    fn planted_temp_symlink_is_not_followed() {
+        let dir = TestDir::new();
+        let victim = dir.0.join("victim");
+        fs::write(&victim, "keep me").unwrap();
+        let path = dir.0.join("state/screencast-token");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let temp = path
+            .parent()
+            .unwrap()
+            .join(format!(".screencast-token.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &temp).unwrap();
+        store(&path, "token").unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+        assert_eq!(load(&path).unwrap().as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn symlinked_state_dir_is_refused() {
+        let dir = TestDir::new();
+        let real = dir.0.join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.0.join("link")).unwrap();
+        assert!(store(&dir.0.join("link/screencast-token"), "t").is_err());
+        assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
     }
 }
