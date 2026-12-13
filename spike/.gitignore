@@ -1,0 +1,5 @@
+/target
+/runs/clips
+/runs/*-gst.log
+/runs/*token*
+/runs/trigger

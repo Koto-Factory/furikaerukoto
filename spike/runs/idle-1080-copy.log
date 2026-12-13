@@ -1,0 +1,56 @@
+[11911.693] GStreamer GStreamer 1.28.9
+[11911.693] portal: ScreenCast v6
+[11911.695] portal: restore token on disk: true
+[11911.702] portal: started in 7 ms (dialog shown if long)
+[11911.702] portal: new restore token saved (changed: false)
+[11911.704] portal: node 127 size Some((1920, 1080))
+[11911.704] pipeline: pipewiresrc name=vsrc fd=11 path=127 do-timestamp=true keepalive-time=1000 ! video/x-raw ! videorate skip-to-first=true ! video/x-raw,framerate=60/1 ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12 ! vah265enc name=venc key-int-max=60 b-frames=0 rate-control=cbr bitrate=40000 ! h265parse ! video/x-h265,stream-format=hvc1,alignment=au ! appsink name=vsink sync=false pipewiresrc name=sysaudio do-timestamp=true stream-properties="props,stream.capture.sink=true,media.category=Capture,media.role=Music" ! audio/x-raw ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! avenc_aac bitrate=160000 ! aacparse ! appsink name=asink0 sync=false pipewiresrc name=mic do-timestamp=true stream-properties="props,media.category=Capture,media.role=Communication" ! audio/x-raw ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! avenc_aac bitrate=160000 ! aacparse ! appsink name=asink1 sync=false
+[11911.704] portal: GlobalShortcuts v2
+[11911.715] portal: shortcut 'save-replay' bound to 'Ctrl+Shift+F9'
+[11912.655] stats 1,17.3,44.9,1.2,0.0,121,19,38,1.1,0.8
+[11913.655] stats 2,19.0,38.0,0.0,1.0,125,16,48,4.3,1.8
+[11914.655] negotiated caps:
+  vsrc.src: video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)0/1, max-framerate=(fraction)165001
+  videorate0.src: video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)16500
+  vapostproc0.src: video/x-raw(memory:VAMemory), interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)165001/10
+  venc.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)byte-stream, pixel-aspect-
+  h265parse0.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)hvc1, pixel-aspect-ratio=(
+  sysaudio.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  queue0.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  audioconvert0.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  audioresample0.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  avenc_aac0.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  aacparse0.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  mic.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  queue1.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  audioconvert1.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  audioresample1.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  avenc_aac1.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  aacparse1.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  capsfilter0.src: video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)0/1, max-framerate=(fraction)165001
+  capsfilter1.src: video/x-raw, format=(string)BGRA, interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)16500
+  capsfilter2.src: video/x-raw(memory:VAMemory), interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)165001/10
+  capsfilter3.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)hvc1, pixel-aspect-ratio=(
+  capsfilter4.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  capsfilter5.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  capsfilter6.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  capsfilter7.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+[11914.656] stats 3,17.0,48.0,0.0,0.0,132,17,50,9.3,2.8
+[11915.655] stats 4,18.0,48.0,1.0,1.0,135,17,50,14.3,3.8
+[11916.655] stats 5,17.0,39.0,0.0,1.0,140,17,48,19.3,4.8
+[11917.655] stats 6,18.0,34.0,1.0,0.0,146,16,50,24.5,5.8
+[11918.655] stats 7,20.0,38.0,0.0,1.0,150,14,48,29.1,6.8
+[11919.656] stats 8,18.0,42.0,0.0,0.0,156,15,50,34.3,7.8
+[11920.656] stats 9,17.0,42.0,1.0,0.0,161,14,49,39.3,8.8
+[11921.655] stats 10,14.0,28.0,1.0,0.0,166,15,49,44.3,9.8
+[11922.656] stats 11,16.0,33.0,0.0,0.0,171,15,49,49.3,10.8
+[11923.655] stats 12,13.0,11.0,0.0,0.0,174,17,34,52.8,11.5
+[11924.656] stats 13,9.0,9.0,0.0,0.0,176,3,13,54.1,11.8
+[11925.656] stats 14,20.0,8.0,2.0,0.0,181,7,50,59.2,12.8
+[11926.656] stats 15,12.0,9.0,0.0,1.0,182,3,17,60.8,13.2
+[11927.656] stats 16,36.0,13.0,1.0,0.0,193,13,75,70.9,15.2
+[11928.655] stats 17,28.0,29.0,1.0,0.0,201,18,48,79.3,16.8
+[11929.655] stats 18,10.0,8.0,0.0,1.0,205,11,36,83.3,17.6
+[11930.655] stats 19,4.0,11.0,0.0,0.0,205,7,2,83.5,17.7
+[11931.655] stats 20,12.0,7.0,0.0,0.0,210,12,36,88.5,18.7
+[11931.659] bye

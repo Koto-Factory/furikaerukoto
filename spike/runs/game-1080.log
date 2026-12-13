@@ -1,0 +1,201 @@
+[12167.870] GStreamer GStreamer 1.28.9
+[12167.871] portal: ScreenCast v6
+[12167.873] portal: restore token on disk: true
+[12167.878] portal: started in 6 ms (dialog shown if long)
+[12167.878] portal: new restore token saved (changed: false)
+[12167.880] portal: node 112 size Some((1920, 1080))
+[12167.880] pipeline: pipewiresrc name=vsrc fd=11 path=112 do-timestamp=true keepalive-time=1000 ! video/x-raw(memory:DMABuf) ! videorate skip-to-first=true ! video/x-raw(memory:DMABuf),framerate=60/1 ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12 ! vah265enc name=venc key-int-max=60 b-frames=0 rate-control=cbr bitrate=40000 ! h265parse ! video/x-h265,stream-format=hvc1,alignment=au ! appsink name=vsink sync=false pipewiresrc name=sysaudio do-timestamp=true stream-properties="props,stream.capture.sink=true,media.category=Capture,media.role=Music" ! audio/x-raw ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! avenc_aac bitrate=160000 ! aacparse ! appsink name=asink0 sync=false pipewiresrc name=mic do-timestamp=true stream-properties="props,media.category=Capture,media.role=Communication" ! audio/x-raw ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! avenc_aac bitrate=160000 ! aacparse ! appsink name=asink1 sync=false
+[12167.880] portal: GlobalShortcuts v2
+[12167.884] portal: shortcut 'save-replay' bound to 'Ctrl+Shift+F9'
+[12169.655] ring video n=100 first=Some(0:00:00.005262900) last=Some(0:00:01.655262900) | n=78 first=Some(0:00:00.001362830) last=Some(0:00:01.644019944) | n=77 first=Some(0:00:00.028799757) last=Some(0:00:01.659776956)
+[12169.655] stats 2,7.7,9.5,0.6,0.0,129,39,46,8.6,1.6
+[12170.655] ring video n=160 first=Some(0:00:00.005262900) last=Some(0:00:02.655262900) | n=125 first=Some(0:00:00.001362830) last=Some(0:00:02.646699436) | n=124 first=Some(0:00:00.028799757) last=Some(0:00:02.662711215)
+[12170.655] stats 3,8.0,12.0,1.0,0.0,135,39,66,13.5,2.6
+[12171.655] negotiated caps:
+  vsrc.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  videorate0.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  vapostproc0.src: video/x-raw(memory:VAMemory), interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)165001/10
+  venc.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)byte-stream, pixel-aspect-
+  h265parse0.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)hvc1, pixel-aspect-ratio=(
+  sysaudio.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  queue0.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  audioconvert0.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  audioresample0.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  avenc_aac0.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  aacparse0.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  mic.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  queue1.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  audioconvert1.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  audioresample1.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  avenc_aac1.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  aacparse1.src: audio/mpeg, channels=(int)2, rate=(int)48000, mpegversion=(int)4, base-profile=(string)lc, channel-mask=(bitmask)0x0000000000000003, stream-format=(string)raw, 
+  capsfilter0.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  capsfilter1.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  capsfilter2.src: video/x-raw(memory:VAMemory), interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)165001/10
+  capsfilter3.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)hvc1, pixel-aspect-ratio=(
+  capsfilter4.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  capsfilter5.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+  capsfilter6.src: audio/x-raw, layout=(string)interleaved, format=(string)F32LE, rate=(int)48000, channels=(int)2
+  capsfilter7.src: audio/x-raw, rate=(int)48000, format=(string)F32LE, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x0000000000000003
+[12171.655] ring video n=220 first=Some(0:00:00.005262900) last=Some(0:00:03.655262900) | n=171 first=Some(0:00:00.001362830) last=Some(0:00:03.628036468) | n=170 first=Some(0:00:00.028799757) last=Some(0:00:03.643695382)
+[12171.655] stats 4,7.0,11.0,0.0,0.0,138,45,65,16.7,3.6
+[12172.655] ring video n=280 first=Some(0:00:00.005262900) last=Some(0:00:04.655262900) | n=218 first=Some(0:00:00.001362830) last=Some(0:00:04.630677996) | n=217 first=Some(0:00:00.028799757) last=Some(0:00:04.646920922)
+[12172.656] stats 5,7.0,11.0,1.0,0.0,140,52,64,18.9,4.7
+[12173.655] ring video n=340 first=Some(0:00:00.005262900) last=Some(0:00:05.655262900) | n=265 first=Some(0:00:00.001362830) last=Some(0:00:05.633342720) | n=264 first=Some(0:00:00.028799757) last=Some(0:00:05.649826992)
+[12173.655] stats 6,10.0,15.0,1.0,0.0,146,53,66,25.0,5.7
+[12174.298] hotkey: 'save-replay' activated, event timestamp 0 ms, our monotonic 12174297 ms
+[12174.314] save[hotkey]: runs/clips/replay_2026-12-13_10-28-59.mp4 (28.2 MB, 6.30 s) snapshot 0.03 ms, trigger->file 16.2 ms
+[12174.655] ring video n=400 first=Some(0:00:00.005262900) last=Some(0:00:06.655262900) | n=312 first=Some(0:00:00.001362830) last=Some(0:00:06.636029895) | n=311 first=Some(0:00:00.028799757) last=Some(0:00:06.652396488)
+[12174.655] stats 7,10.0,15.0,1.0,0.0,153,51,66,29.3,6.7
+[12175.655] ring video n=460 first=Some(0:00:00.005262900) last=Some(0:00:07.655262900) | n=359 first=Some(0:00:00.001362830) last=Some(0:00:07.638687250) | n=358 first=Some(0:00:00.028799757) last=Some(0:00:07.654786672)
+[12175.655] stats 8,8.0,14.0,0.0,0.0,158,40,64,33.6,7.7
+[12176.656] ring video n=521 first=Some(0:00:00.005262900) last=Some(0:00:08.671929566) | n=406 first=Some(0:00:00.001362830) last=Some(0:00:08.641364509) | n=405 first=Some(0:00:00.028799757) last=Some(0:00:08.657084194)
+[12176.656] stats 9,7.0,7.0,1.0,1.0,163,97,66,38.7,8.7
+[12177.655] ring video n=580 first=Some(0:00:00.005262900) last=Some(0:00:09.655262900) | n=453 first=Some(0:00:00.001362830) last=Some(0:00:09.644042321) | n=452 first=Some(0:00:00.028799757) last=Some(0:00:09.659420068)
+[12177.655] stats 10,7.0,6.0,1.0,0.0,168,100,66,43.7,9.7
+[12178.655] ring video n=640 first=Some(0:00:00.005262900) last=Some(0:00:10.655262900) | n=500 first=Some(0:00:00.001362830) last=Some(0:00:10.646697195) | n=499 first=Some(0:00:00.028799757) last=Some(0:00:10.661920610)
+[12178.655] stats 11,7.0,5.0,0.0,0.0,174,100,66,48.7,10.7
+[12179.655] ring video n=700 first=Some(0:00:00.005262900) last=Some(0:00:11.655262900) | n=546 first=Some(0:00:00.001362830) last=Some(0:00:11.628045875) | n=545 first=Some(0:00:00.028799757) last=Some(0:00:11.643075323)
+[12179.655] stats 12,7.0,6.0,1.0,0.0,179,100,66,54.3,11.7
+[12180.655] ring video n=760 first=Some(0:00:00.005262900) last=Some(0:00:12.655262900) | n=593 first=Some(0:00:00.001362830) last=Some(0:00:12.630720990) | n=592 first=Some(0:00:00.028799757) last=Some(0:00:12.645594774)
+[12180.655] stats 13,8.0,5.0,1.0,0.0,185,91,67,59.3,12.7
+[12181.655] ring video n=820 first=Some(0:00:00.005262900) last=Some(0:00:13.655262900) | n=640 first=Some(0:00:00.001362830) last=Some(0:00:13.633353881) | n=639 first=Some(0:00:00.028799757) last=Some(0:00:13.648194427)
+[12181.655] stats 14,7.0,7.0,0.0,0.0,192,99,61,65.5,13.7
+[12182.655] ring video n=880 first=Some(0:00:00.005262900) last=Some(0:00:14.655262900) | n=687 first=Some(0:00:00.001362830) last=Some(0:00:14.636007548) | n=686 first=Some(0:00:00.028799757) last=Some(0:00:14.650795461)
+[12182.655] stats 15,8.0,7.0,2.0,0.0,197,100,66,70.8,14.7
+[12183.655] ring video n=940 first=Some(0:00:00.005262900) last=Some(0:00:15.655262900) | n=734 first=Some(0:00:00.001362830) last=Some(0:00:15.638684807) | n=733 first=Some(0:00:00.028799757) last=Some(0:00:15.653407341)
+[12183.655] stats 16,8.0,10.0,0.0,0.0,203,100,66,76.1,15.7
+[12184.655] ring video n=1000 first=Some(0:00:00.005262900) last=Some(0:00:16.655262900) | n=781 first=Some(0:00:00.001362830) last=Some(0:00:16.641388720) | n=780 first=Some(0:00:00.028799757) last=Some(0:00:16.656052286)
+[12184.655] stats 17,7.0,10.0,0.0,0.0,208,100,65,81.2,16.6
+[12185.655] ring video n=1060 first=Some(0:00:00.005262900) last=Some(0:00:17.655262900) | n=828 first=Some(0:00:00.001362830) last=Some(0:00:17.644044941) | n=827 first=Some(0:00:00.028799757) last=Some(0:00:17.658697924)
+[12185.655] stats 18,8.0,13.0,1.0,0.0,214,100,64,86.3,17.6
+[12186.655] ring video n=1120 first=Some(0:00:00.005262900) last=Some(0:00:18.655262900) | n=875 first=Some(0:00:00.001362830) last=Some(0:00:18.646680422) | n=874 first=Some(0:00:00.028799757) last=Some(0:00:18.661343203)
+[12186.656] stats 19,8.0,8.0,1.0,0.0,219,100,66,91.5,18.6
+[12187.656] ring video n=1180 first=Some(0:00:00.005262900) last=Some(0:00:19.655262900) | n=921 first=Some(0:00:00.001362830) last=Some(0:00:19.628046777) | n=921 first=Some(0:00:00.028799757) last=Some(0:00:19.663988434)
+[12187.656] stats 20,8.0,7.0,1.0,0.0,224,100,65,96.7,19.6
+[12188.655] ring video n=1240 first=Some(0:00:00.005262900) last=Some(0:00:20.655262900) | n=968 first=Some(0:00:00.001362830) last=Some(0:00:20.630712635) | n=967 first=Some(0:00:00.028799757) last=Some(0:00:20.645300409)
+[12188.655] stats 21,7.0,9.0,0.0,1.0,230,100,64,101.8,20.6
+[12189.655] ring video n=1300 first=Some(0:00:00.005262900) last=Some(0:00:21.655262900) | n=1015 first=Some(0:00:00.001362830) last=Some(0:00:21.633380580) | n=1014 first=Some(0:00:00.028799757) last=Some(0:00:21.647934465)
+[12189.655] stats 22,8.0,10.0,0.0,0.0,235,100,67,107.1,21.6
+[12190.655] ring video n=1360 first=Some(0:00:00.005262900) last=Some(0:00:22.655262900) | n=1062 first=Some(0:00:00.001362830) last=Some(0:00:22.636056833) | n=1061 first=Some(0:00:00.028799757) last=Some(0:00:22.650557747)
+[12190.655] stats 23,8.0,6.0,2.0,0.0,241,100,66,112.4,22.6
+[12191.655] ring video n=1420 first=Some(0:00:00.005262900) last=Some(0:00:23.655262900) | n=1109 first=Some(0:00:00.001362830) last=Some(0:00:23.638712498) | n=1108 first=Some(0:00:00.028799757) last=Some(0:00:23.653180677)
+[12191.655] stats 24,8.0,7.0,0.0,0.0,246,100,65,117.5,23.6
+[12192.655] ring video n=1480 first=Some(0:00:00.005262900) last=Some(0:00:24.655262900) | n=1156 first=Some(0:00:00.001362830) last=Some(0:00:24.641358826) | n=1155 first=Some(0:00:00.028799757) last=Some(0:00:24.655792192)
+[12192.655] stats 25,7.0,8.0,1.0,0.0,252,100,67,122.8,24.6
+[12193.655] ring video n=1540 first=Some(0:00:00.005262900) last=Some(0:00:25.655262900) | n=1203 first=Some(0:00:00.001362830) last=Some(0:00:25.644037976) | n=1202 first=Some(0:00:00.028799757) last=Some(0:00:25.658414508)
+[12193.656] stats 26,8.0,8.0,1.0,0.0,257,100,65,127.9,25.6
+[12194.655] ring video n=1600 first=Some(0:00:00.005262900) last=Some(0:00:26.655262900) | n=1250 first=Some(0:00:00.001362830) last=Some(0:00:26.646738640) | n=1249 first=Some(0:00:00.028799757) last=Some(0:00:26.661048659)
+[12194.655] stats 27,8.0,7.0,1.0,0.0,263,100,66,133.2,26.6
+[12195.656] ring video n=1661 first=Some(0:00:00.005262900) last=Some(0:00:27.671929566) | n=1296 first=Some(0:00:00.001362830) last=Some(0:00:27.628050288) | n=1296 first=Some(0:00:00.028799757) last=Some(0:00:27.663683366)
+[12195.656] stats 28,7.0,8.0,0.0,0.0,269,100,66,138.5,27.7
+[12196.655] ring video n=1720 first=Some(0:00:00.005262900) last=Some(0:00:28.655262900) | n=1343 first=Some(0:00:00.001362830) last=Some(0:00:28.630725952) | n=1342 first=Some(0:00:00.028799757) last=Some(0:00:28.644995453)
+[12196.655] stats 29,8.0,5.0,1.0,0.0,274,100,65,143.7,28.6
+[12197.655] ring video n=1780 first=Some(0:00:00.005262900) last=Some(0:00:29.655262900) | n=1390 first=Some(0:00:00.001362830) last=Some(0:00:29.633390371) | n=1389 first=Some(0:00:00.028799757) last=Some(0:00:29.647641079)
+[12197.655] stats 30,7.0,8.0,0.0,0.0,280,100,66,148.6,29.6
+[12198.655] ring video n=1840 first=Some(0:00:00.005262900) last=Some(0:00:30.655262900) | n=1437 first=Some(0:00:00.001362830) last=Some(0:00:30.636034978) | n=1436 first=Some(0:00:00.028799757) last=Some(0:00:30.650297247)
+[12198.656] stats 31,7.0,6.0,1.0,0.0,285,100,65,153.7,30.6
+[12199.655] ring video n=1900 first=Some(0:00:00.005262900) last=Some(0:00:31.655262900) | n=1484 first=Some(0:00:00.001362830) last=Some(0:00:31.638704640) | n=1483 first=Some(0:00:00.028799757) last=Some(0:00:31.652953420)
+[12199.655] stats 32,7.0,7.0,1.0,0.0,291,100,65,159.0,31.6
+[12200.655] ring video n=1960 first=Some(0:00:00.005262900) last=Some(0:00:32.655262900) | n=1531 first=Some(0:00:00.001362830) last=Some(0:00:32.641416673) | n=1530 first=Some(0:00:00.028799757) last=Some(0:00:32.655598791)
+[12200.655] stats 33,7.0,6.0,0.0,0.0,296,100,65,164.1,32.6
+[12201.656] ring video n=2020 first=Some(0:00:00.005262900) last=Some(0:00:33.655262900) | n=1578 first=Some(0:00:00.001362830) last=Some(0:00:33.644073785) | n=1577 first=Some(0:00:00.028799757) last=Some(0:00:33.658255019)
+[12201.656] stats 34,7.0,8.0,1.0,0.0,302,100,66,169.3,33.6
+[12202.655] ring video n=2080 first=Some(0:00:00.005262900) last=Some(0:00:34.655262900) | n=1625 first=Some(0:00:00.001362830) last=Some(0:00:34.646722505) | n=1624 first=Some(0:00:00.028799757) last=Some(0:00:34.660900480)
+[12202.655] stats 35,8.0,7.0,1.0,0.0,307,99,66,174.6,34.6
+[12203.655] ring video n=2141 first=Some(0:00:00.005262900) last=Some(0:00:35.671929566) | n=1671 first=Some(0:00:00.001362830) last=Some(0:00:35.628047718) | n=1671 first=Some(0:00:00.028799757) last=Some(0:00:35.663535368)
+[12203.655] stats 36,8.0,8.0,1.0,0.0,313,100,66,180.0,35.7
+[12204.655] ring video n=2200 first=Some(0:00:00.005262900) last=Some(0:00:36.655262900) | n=1718 first=Some(0:00:00.001362830) last=Some(0:00:36.630705043) | n=1717 first=Some(0:00:00.028799757) last=Some(0:00:36.644847589)
+[12204.655] stats 37,7.0,7.0,1.0,0.0,319,100,65,185.2,36.6
+[12205.655] ring video n=2260 first=Some(0:00:00.005262900) last=Some(0:00:37.655262900) | n=1765 first=Some(0:00:00.001362830) last=Some(0:00:37.633385356) | n=1764 first=Some(0:00:00.028799757) last=Some(0:00:37.647482149)
+[12205.656] stats 38,8.0,8.0,1.0,0.0,324,100,65,190.3,37.6
+[12206.656] ring video n=2320 first=Some(0:00:00.005262900) last=Some(0:00:38.655262900) | n=1812 first=Some(0:00:00.001362830) last=Some(0:00:38.636077342) | n=1811 first=Some(0:00:00.028799757) last=Some(0:00:38.650127307)
+[12206.656] stats 39,6.0,9.0,0.0,0.0,329,100,65,195.6,38.6
+[12207.655] ring video n=2380 first=Some(0:00:00.005262900) last=Some(0:00:39.655262900) | n=1859 first=Some(0:00:00.001362830) last=Some(0:00:39.638743079) | n=1858 first=Some(0:00:00.028799757) last=Some(0:00:39.652783501)
+[12207.656] stats 40,8.0,6.0,1.0,0.0,335,100,66,200.8,39.6
+[12208.655] ring video n=2440 first=Some(0:00:00.005262900) last=Some(0:00:40.655262900) | n=1906 first=Some(0:00:00.001362830) last=Some(0:00:40.641423532) | n=1905 first=Some(0:00:00.028799757) last=Some(0:00:40.655439558)
+[12208.655] stats 41,7.0,6.0,1.0,0.0,341,100,65,206.2,40.6
+[12209.655] ring video n=2500 first=Some(0:00:00.005262900) last=Some(0:00:41.655262900) | n=1953 first=Some(0:00:00.001362830) last=Some(0:00:41.644067365) | n=1952 first=Some(0:00:00.028799757) last=Some(0:00:41.658106225)
+[12209.656] stats 42,8.0,7.0,0.0,0.0,346,100,67,211.3,41.6
+[12210.655] ring video n=2560 first=Some(0:00:00.005262900) last=Some(0:00:42.655262900) | n=2000 first=Some(0:00:00.001362830) last=Some(0:00:42.646712878) | n=1999 first=Some(0:00:00.028799757) last=Some(0:00:42.660772891)
+[12210.655] stats 43,7.0,7.0,1.0,0.0,352,100,65,216.5,42.6
+[12211.655] ring video n=2620 first=Some(0:00:00.005262900) last=Some(0:00:43.655262900) | n=2046 first=Some(0:00:00.001362830) last=Some(0:00:43.628058586) | n=2046 first=Some(0:00:00.028799757) last=Some(0:00:43.663439558)
+[12211.655] stats 44,8.0,7.0,0.0,0.0,358,100,66,221.6,43.6
+[12212.655] ring video n=2681 first=Some(0:00:00.005262900) last=Some(0:00:44.671929566) | n=2093 first=Some(0:00:00.001362830) last=Some(0:00:44.630748871) | n=2092 first=Some(0:00:00.028799757) last=Some(0:00:44.644772891)
+[12212.655] stats 45,7.0,7.0,2.0,0.0,363,100,65,226.9,44.7
+[12213.655] ring video n=2740 first=Some(0:00:00.005262900) last=Some(0:00:45.655262900) | n=2140 first=Some(0:00:00.001362830) last=Some(0:00:45.633416377) | n=2139 first=Some(0:00:00.028799757) last=Some(0:00:45.647439558)
+[12213.656] stats 46,8.0,5.0,0.0,0.0,368,100,65,232.1,45.6
+[12214.655] ring video n=2800 first=Some(0:00:00.005262900) last=Some(0:00:46.655262900) | n=2187 first=Some(0:00:00.001362830) last=Some(0:00:46.636096177) | n=2186 first=Some(0:00:00.028799757) last=Some(0:00:46.650116736)
+[12214.655] stats 47,7.0,6.0,1.0,0.0,373,100,65,237.2,46.6
+[12215.655] ring video n=2860 first=Some(0:00:00.005262900) last=Some(0:00:47.655262900) | n=2234 first=Some(0:00:00.001362830) last=Some(0:00:47.638729030) | n=2233 first=Some(0:00:00.028799757) last=Some(0:00:47.652783402)
+[12215.656] stats 48,8.0,5.0,1.0,0.0,379,100,66,242.5,47.6
+[12216.655] ring video n=2921 first=Some(0:00:00.005262900) last=Some(0:00:48.671929566) | n=2281 first=Some(0:00:00.001362830) last=Some(0:00:48.641384838) | n=2280 first=Some(0:00:00.028799757) last=Some(0:00:48.655460500)
+[12216.656] stats 49,7.0,5.0,0.0,0.0,385,100,65,247.8,48.7
+[12217.655] ring video n=2981 first=Some(0:00:00.005262900) last=Some(0:00:49.671929566) | n=2328 first=Some(0:00:00.001362830) last=Some(0:00:49.644085174) | n=2327 first=Some(0:00:00.028799757) last=Some(0:00:49.658127166)
+[12217.656] stats 50,8.0,7.0,1.0,0.0,390,100,66,252.9,49.7
+[12218.655] ring video n=3040 first=Some(0:00:00.005262900) last=Some(0:00:50.655262900) | n=2375 first=Some(0:00:00.001362830) last=Some(0:00:50.646764680) | n=2374 first=Some(0:00:00.028799757) last=Some(0:00:50.660804264)
+[12218.655] stats 51,7.0,8.0,1.0,0.0,395,100,65,257.9,50.6
+[12219.655] ring video n=3100 first=Some(0:00:00.005262900) last=Some(0:00:51.655262900) | n=2421 first=Some(0:00:00.001362830) last=Some(0:00:51.628066038) | n=2421 first=Some(0:00:00.028799757) last=Some(0:00:51.663470931)
+[12219.655] stats 52,8.0,8.0,1.0,0.0,401,100,65,263.1,51.6
+[12220.655] ring video n=3160 first=Some(0:00:00.005262900) last=Some(0:00:52.655262900) | n=2468 first=Some(0:00:00.001362830) last=Some(0:00:52.630732853) | n=2467 first=Some(0:00:00.028799757) last=Some(0:00:52.644804264)
+[12220.655] stats 53,7.0,7.0,0.0,0.0,407,100,65,268.4,52.6
+[12221.655] ring video n=3220 first=Some(0:00:00.005262900) last=Some(0:00:53.655262900) | n=2515 first=Some(0:00:00.001362830) last=Some(0:00:53.633399999) | n=2514 first=Some(0:00:00.028799757) last=Some(0:00:53.647470931)
+[12221.656] stats 54,7.0,7.0,1.0,0.0,413,100,66,273.7,53.6
+[12222.656] ring video n=3280 first=Some(0:00:00.005262900) last=Some(0:00:54.655262900) | n=2562 first=Some(0:00:00.001362830) last=Some(0:00:54.636101703) | n=2561 first=Some(0:00:00.028799757) last=Some(0:00:54.650148057)
+[12222.656] stats 55,7.0,7.0,1.0,0.0,418,100,66,278.8,54.6
+[12223.655] ring video n=3340 first=Some(0:00:00.005262900) last=Some(0:00:55.655262900) | n=2609 first=Some(0:00:00.001362830) last=Some(0:00:55.638757083) | n=2608 first=Some(0:00:00.028799757) last=Some(0:00:55.652814724)
+[12223.655] stats 56,9.0,9.0,0.0,0.0,423,100,65,283.8,55.6
+[12224.655] ring video n=3400 first=Some(0:00:00.005262900) last=Some(0:00:56.655262900) | n=2656 first=Some(0:00:00.001362830) last=Some(0:00:56.641426694) | n=2655 first=Some(0:00:00.028799757) last=Some(0:00:56.655481390)
+[12224.655] stats 57,7.0,11.0,1.0,1.0,427,66,67,288.4,56.6
+[12225.655] ring video n=3460 first=Some(0:00:00.005262900) last=Some(0:00:57.655262900) | n=2703 first=Some(0:00:00.001362830) last=Some(0:00:57.644070695) | n=2702 first=Some(0:00:00.028799757) last=Some(0:00:57.658148057)
+[12225.655] stats 58,7.0,8.0,1.0,0.0,432,50,66,293.0,57.6
+[12226.655] ring video n=3520 first=Some(0:00:00.005262900) last=Some(0:00:58.655262900) | n=2750 first=Some(0:00:00.001362830) last=Some(0:00:58.646738709) | n=2749 first=Some(0:00:00.028799757) last=Some(0:00:58.660814724)
+[12226.655] stats 59,7.0,9.0,0.0,0.0,437,50,66,297.6,58.6
+[12227.655] ring video n=3580 first=Some(0:00:00.005262900) last=Some(0:00:59.655262900) | n=2796 first=Some(0:00:00.001362830) last=Some(0:00:59.628109398) | n=2796 first=Some(0:00:00.028799757) last=Some(0:00:59.663481390)
+[12227.655] stats 60,6.0,7.0,1.0,0.0,442,50,66,302.1,59.6
+[12228.655] ring video n=3640 first=Some(0:00:00.005262900) last=Some(0:01:00.655262900) | n=2842 first=Some(0:00:00.022696163) last=Some(0:01:00.630765067) | n=2842 first=Some(0:00:00.028799757) last=Some(0:01:00.644814724)
+[12228.655] stats 61,6.0,8.0,1.0,0.0,447,50,67,306.7,60.6
+[12229.655] ring video n=3640 first=Some(0:00:01.005262900) last=Some(0:01:01.655262900) | n=2842 first=Some(0:00:01.025340103) last=Some(0:01:01.633431345) | n=2843 first=Some(0:00:01.017768938) last=Some(0:01:01.647481390)
+[12229.655] stats 62,6.0,10.0,0.0,0.0,449,50,67,306.4,60.6
+[12230.656] ring video n=3641 first=Some(0:00:02.005262900) last=Some(0:01:02.671929566) | n=2843 first=Some(0:00:02.006664264) last=Some(0:01:02.636108650) | n=2843 first=Some(0:00:02.022828797) last=Some(0:01:02.650148057)
+[12230.656] stats 63,7.0,9.0,1.0,0.0,449,50,66,306.0,60.7
+[12231.655] ring video n=3641 first=Some(0:00:03.005262900) last=Some(0:01:03.671929566) | n=2843 first=Some(0:00:03.009343717) last=Some(0:01:03.638773851) | n=2843 first=Some(0:00:03.025139678) last=Some(0:01:03.652814724)
+[12231.655] stats 64,7.0,8.0,0.0,0.0,450,50,67,305.6,60.7
+[12232.655] ring video n=3640 first=Some(0:00:04.005262900) last=Some(0:01:04.655262900) | n=2843 first=Some(0:00:04.012036468) last=Some(0:01:04.641442118) | n=2844 first=Some(0:00:04.006578421) last=Some(0:01:04.655481390)
+[12232.655] stats 65,6.0,9.0,1.0,0.0,450,56,66,308.0,60.6
+[12233.655] ring video n=3640 first=Some(0:00:05.005262900) last=Some(0:01:05.655262900) | n=2843 first=Some(0:00:05.014688657) last=Some(0:01:05.644098428) | n=2844 first=Some(0:00:05.009705993) last=Some(0:01:05.658148057)
+[12233.655] stats 66,8.0,10.0,1.0,0.0,452,60,66,308.9,60.6
+[12234.655] ring video n=3641 first=Some(0:00:06.005262900) last=Some(0:01:06.671929566) | n=2843 first=Some(0:00:06.017342720) last=Some(0:01:06.646744702) | n=2844 first=Some(0:00:06.012493659) last=Some(0:01:06.660814724)
+[12234.655] stats 67,5.0,9.0,0.0,1.0,453,53,67,307.7,60.7
+[12235.656] ring video n=3641 first=Some(0:00:07.005262900) last=Some(0:01:07.671929566) | n=2842 first=Some(0:00:07.020007580) last=Some(0:01:07.628111132) | n=2844 first=Some(0:00:07.014980213) last=Some(0:01:07.663481390)
+[12235.656] stats 68,7.0,7.0,1.0,0.0,453,50,66,308.7,60.7
+[12236.655] ring video n=3639 first=Some(0:00:08.005262900) last=Some(0:01:08.638596233) | n=2842 first=Some(0:00:08.022686462) last=Some(0:01:08.630780094) | n=2843 first=Some(0:00:08.017325156) last=Some(0:01:08.644814724)
+[12236.655] stats 69,7.0,14.0,1.0,1.0,453,49,66,308.2,60.6
+[12237.655] ring video n=3641 first=Some(0:00:09.005262900) last=Some(0:01:09.671929566) | n=2842 first=Some(0:00:09.025352269) last=Some(0:01:09.633402178) | n=2843 first=Some(0:00:09.019607278) last=Some(0:01:09.647470909)
+[12237.656] stats 70,7.0,7.0,1.0,0.0,453,100,66,308.4,60.7
+[12238.655] ring video n=3641 first=Some(0:00:10.005262900) last=Some(0:01:10.671929566) | n=2843 first=Some(0:00:10.006696547) last=Some(0:01:10.636116872) | n=2843 first=Some(0:00:10.022010815) last=Some(0:01:10.650137575)
+[12238.656] stats 71,7.0,6.0,0.0,0.0,454,100,66,308.5,60.7
+[12238.772] save[timer]: runs/clips/replay_2026-12-13_10-30-03.mp4 (308.4 MB, 60.65 s) snapshot 0.28 ms, trigger->file 117.0 ms
+[12239.655] ring video n=3640 first=Some(0:00:11.005262900) last=Some(0:01:11.655262900) | n=2843 first=Some(0:00:11.009351883) last=Some(0:01:11.638783250) | n=2843 first=Some(0:00:11.024517300) last=Some(0:01:11.652804242)
+[12239.655] stats 72,21.0,8.0,0.0,0.0,459,100,65,308.4,60.6
+[12240.655] ring video n=3640 first=Some(0:00:12.005262900) last=Some(0:01:12.655262900) | n=2843 first=Some(0:00:12.012021817) last=Some(0:01:12.641427713) | n=2844 first=Some(0:00:12.005681802) last=Some(0:01:12.655460454)
+[12240.655] stats 73,8.0,8.0,2.0,0.0,459,100,66,308.4,60.6
+[12241.655] ring video n=3640 first=Some(0:00:13.005262900) last=Some(0:01:13.655262900) | n=2843 first=Some(0:00:13.014709878) last=Some(0:01:13.644080801) | n=2844 first=Some(0:00:13.008227434) last=Some(0:01:13.658127121)
+[12241.656] stats 74,7.0,8.0,0.0,0.0,459,100,65,307.4,60.6
+[12242.213] hotkey: 'save-replay' activated, event timestamp 0 ms, our monotonic 12242212 ms
+[12242.350] save[hotkey]: runs/clips/replay_2026-12-13_10-30-07.mp4 (304.7 MB, 60.22 s) snapshot 0.09 ms, trigger->file 137.0 ms
+[12242.655] ring video n=3640 first=Some(0:00:14.005262900) last=Some(0:01:14.655262900) | n=2843 first=Some(0:00:14.017386984) last=Some(0:01:14.646748811) | n=2844 first=Some(0:00:14.010838644) last=Some(0:01:14.660783317)
+[12242.655] stats 75,24.0,6.0,1.0,0.0,459,100,65,306.6,60.6
+[12243.655] ring video n=3640 first=Some(0:00:15.005262900) last=Some(0:01:15.655262900) | n=2842 first=Some(0:00:15.020052812) last=Some(0:01:15.628093606) | n=2844 first=Some(0:00:15.013440037) last=Some(0:01:15.663449984)
+[12243.655] stats 76,7.0,9.0,0.0,0.0,459,100,65,306.4,60.6
+[12244.655] ring video n=3640 first=Some(0:00:16.005262900) last=Some(0:01:16.655262900) | n=2842 first=Some(0:00:16.022686568) last=Some(0:01:16.630795001) | n=2843 first=Some(0:00:16.016063053) last=Some(0:01:16.644772807)
+[12244.655] stats 77,8.0,6.0,1.0,0.0,459,100,65,306.2,60.6
+[12245.655] ring video n=3640 first=Some(0:00:17.005262900) last=Some(0:01:17.655262900) | n=2842 first=Some(0:00:17.025354019) last=Some(0:01:17.633462285) | n=2843 first=Some(0:00:17.018708514) last=Some(0:01:17.647429026)
+[12245.655] stats 78,7.0,7.0,1.0,0.0,459,100,67,306.6,60.6
+[12246.655] ring video n=3640 first=Some(0:00:18.005262900) last=Some(0:01:18.655262900) | n=2843 first=Some(0:00:18.006723158) last=Some(0:01:18.636084765) | n=2843 first=Some(0:00:18.021353905) last=Some(0:01:18.650095693)
+[12246.655] stats 79,7.0,7.0,1.0,0.0,459,100,65,306.7,60.6
+[12247.655] ring video n=3640 first=Some(0:00:19.005262900) last=Some(0:01:19.655262900) | n=2843 first=Some(0:00:19.009380136) last=Some(0:01:19.638784174) | n=2843 first=Some(0:00:19.023999248) last=Some(0:01:19.652751859)
+[12247.655] stats 80,7.0,7.0,1.0,0.0,459,100,66,306.8,60.6
+[12248.655] ring video n=3641 first=Some(0:00:20.005262900) last=Some(0:01:20.671929566) | n=2843 first=Some(0:00:20.012023360) last=Some(0:01:20.641471867) | n=2844 first=Some(0:00:20.005311081) last=Some(0:01:20.655408030)
+[12248.655] stats 81,8.0,5.0,0.0,0.0,459,100,65,307.0,60.7
+[12248.661] bye

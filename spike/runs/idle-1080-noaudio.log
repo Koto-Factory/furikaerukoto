@@ -1,0 +1,40 @@
+[11891.711] GStreamer GStreamer 1.28.9
+[11891.712] portal: ScreenCast v6
+[11891.714] portal: restore token on disk: true
+[11891.724] portal: started in 9 ms (dialog shown if long)
+[11891.724] portal: new restore token saved (changed: false)
+[11891.727] portal: node 127 size Some((1920, 1080))
+[11891.727] pipeline: pipewiresrc name=vsrc fd=11 path=127 do-timestamp=true keepalive-time=1000 ! video/x-raw(memory:DMABuf) ! videorate skip-to-first=true ! video/x-raw(memory:DMABuf),framerate=60/1 ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12 ! vah265enc name=venc key-int-max=60 b-frames=0 rate-control=cbr bitrate=40000 ! h265parse ! video/x-h265,stream-format=hvc1,alignment=au ! appsink name=vsink sync=false
+[11891.727] portal: GlobalShortcuts v2
+[11891.735] portal: shortcut 'save-replay' bound to 'Ctrl+Shift+F9'
+[11892.656] stats 1,4.5,9.0,1.1,0.0,76,9,37,0.8,0.8
+[11893.656] stats 2,4.0,4.0,0.0,0.0,80,6,48,4.3,1.9
+[11894.655] negotiated caps:
+  vsrc.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  videorate0.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  vapostproc0.src: video/x-raw(memory:VAMemory), interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)165001/10
+  venc.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)byte-stream, pixel-aspect-
+  h265parse0.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)hvc1, pixel-aspect-ratio=(
+  capsfilter0.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  capsfilter1.src: video/x-raw(memory:DMABuf), drm-format=(string)AR24:0x0200000018601b04, format=(string)DMA_DRM, interlace-mode=(string)progressive, width=(int)1920, height=(int
+  capsfilter2.src: video/x-raw(memory:VAMemory), interlace-mode=(string)progressive, width=(int)1920, height=(int)1080, framerate=(fraction)60/1, max-framerate=(fraction)165001/10
+  capsfilter3.src: video/x-h265, profile=(string)main, level=(string)4.1, width=(int)1920, height=(int)1080, alignment=(string)au, stream-format=(string)hvc1, pixel-aspect-ratio=(
+[11894.656] stats 3,4.0,6.0,0.0,0.0,85,6,48,9.3,2.9
+[11895.656] stats 4,5.0,4.0,0.0,0.0,90,6,48,14.3,3.9
+[11896.656] stats 5,4.0,6.0,1.0,1.0,95,6,49,19.3,4.8
+[11897.655] stats 6,4.0,9.0,1.0,0.0,100,6,49,24.4,5.9
+[11898.655] stats 7,5.0,16.0,0.0,0.0,105,8,49,29.4,6.9
+[11899.655] stats 8,4.0,15.0,2.0,3.0,110,11,48,34.4,7.9
+[11900.655] stats 9,4.0,11.0,0.0,0.0,115,8,48,39.4,8.9
+[11901.656] stats 10,5.0,18.0,2.0,0.0,120,9,49,44.3,9.8
+[11902.656] stats 11,4.0,11.0,1.0,0.0,125,10,48,49.3,10.8
+[11903.655] stats 12,3.0,17.0,0.0,0.0,131,16,49,54.4,11.9
+[11904.656] stats 13,5.0,22.0,1.0,2.0,136,16,49,59.7,12.9
+[11905.656] stats 14,4.0,24.0,2.0,0.0,140,13,48,64.3,13.8
+[11906.656] stats 15,4.0,17.0,0.0,0.0,145,7,48,69.3,14.8
+[11907.655] stats 16,4.0,23.0,0.0,0.0,150,9,49,74.4,15.9
+[11908.655] stats 17,4.0,19.0,0.0,0.0,155,8,48,79.3,16.9
+[11909.655] stats 18,5.0,16.0,0.0,1.0,161,8,49,84.4,17.9
+[11910.657] stats 19,4.0,20.0,0.0,1.0,166,8,47,89.3,18.9
+[11911.656] stats 20,6.0,31.0,0.0,4.0,171,12,50,94.4,19.9
+[11911.665] bye
