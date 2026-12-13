@@ -18,7 +18,7 @@ use furikaerukoto_daemon::clip_files::resolve_clip_dir;
 use furikaerukoto_daemon::config::{config_path, load};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 use furikaerukoto_daemon::token::token_path;
-use furikaerukoto_daemon::{refresh, save_and_signal, serve};
+use furikaerukoto_daemon::{refresh, save_and_signal, serve, set_notifications};
 use zbus::connection::Builder;
 
 /// How often recorder snapshots are turned into `PropertiesChanged`.
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     // while this one keeps the properties current.
     let shortcut_conn = conn.clone();
     std::thread::spawn(move || {
-        start(&recorder);
+        start(&recorder, &shortcut_conn);
         if recorder.status().status.state() == State::Recording
             && let Some(registered) = recorder.registered()
         {
@@ -77,8 +77,18 @@ fn save_shortcut(registered: Registered, conn: &zbus::Connection) {
     }
 }
 
+/// Turns desktop notifications on or off (#19); a failure is logged.
+fn set_notify(conn: &zbus::Connection, enabled: bool) {
+    if let Err(e) = zbus::block_on(set_notifications::<CaptureRecorder>(conn, enabled)) {
+        eprintln!("furikaerukoto-daemon: {e}");
+    }
+}
+
 /// Loads the config, resolves the clip directory and starts capture.
-fn start(recorder: &CaptureRecorder) {
+fn start(recorder: &CaptureRecorder, conn: &zbus::Connection) {
+    // On by default, so a config or capture failure is seen too; the
+    // config can switch them off below.
+    set_notify(conn, true);
     let Some(path) = config_path(
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
@@ -90,6 +100,7 @@ fn start(recorder: &CaptureRecorder) {
         Ok(config) => config,
         Err(e) => return recorder.fail_start(&e.to_string()),
     };
+    set_notify(conn, config.notifications.enabled);
     let clip_dir = match resolve_clip_dir(config.clips.directory.as_deref()) {
         Ok(dir) => dir,
         Err(e) => return recorder.fail_start(&format!("cannot find the clip directory: {e}")),

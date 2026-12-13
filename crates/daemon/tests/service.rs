@@ -11,8 +11,9 @@ use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::Event;
 use furikaerukoto_daemon::{
     BUS_NAME, IdleRecorder, OBJECT_PATH, Service, refresh, save_and_signal, serve,
+    set_notifications,
 };
-use support::{PrivateBus, next, run};
+use support::{FakeNotifications, PrivateBus, next, run};
 use zbus::connection::Builder;
 use zbus::proxy::CacheProperties;
 use zbus::{Connection, fdo};
@@ -340,5 +341,58 @@ fn failed_save_from_inside_the_daemon_emits_save_failed() {
         assert_eq!(err, "recording is not running");
         let signal = next(&mut failed).await.expect("SaveFailed");
         assert_eq!(signal.args().unwrap().reason, "recording is not running");
+    });
+}
+
+/// #19: with notifications on, every save and a drop into `error` notify;
+/// with them off (the default until the config says so), nothing does.
+#[test]
+fn saves_and_capture_failure_notify_when_enabled() {
+    run(|| async {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("dbus-daemon not found: skipping");
+            return;
+        };
+        let notes = FakeNotifications::serve(&bus).await;
+        let rec = Arc::new(FakeRecorder::recording(5.0, 1));
+        rec.will_save(Ok(PathBuf::from("/clips/n.mp4")));
+        let server = serve(Builder::address(bus.address()), Arc::clone(&rec))
+            .await
+            .unwrap();
+
+        save_and_signal::<FakeRecorder>(&server).await.unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(notes.calls().is_empty(), "notifications are off by default");
+
+        set_notifications::<FakeRecorder>(&server, true)
+            .await
+            .unwrap();
+        save_and_signal::<FakeRecorder>(&server).await.unwrap();
+        rec.will_save(Err(SaveError::Failed("disk full".into())));
+        let _ = save_and_signal::<FakeRecorder>(&server).await;
+        rec.update(|s| {
+            s.status
+                .apply(Event::Failed("stream ended".into()))
+                .map(|_| ())
+                .unwrap()
+        });
+        refresh::<FakeRecorder>(&server).await.unwrap();
+        // Still in error: no second "stopped".
+        refresh::<FakeRecorder>(&server).await.unwrap();
+
+        notes.wait_for(3);
+        std::thread::sleep(Duration::from_millis(300));
+        let calls = notes.calls();
+        let texts: Vec<(&str, &str)> = calls.iter().map(|c| (c.2.as_str(), c.3.as_str())).collect();
+        assert_eq!(texts.len(), 3, "{texts:?}");
+        assert!(texts.contains(&("Clip saved", "/clips/n.mp4")), "{texts:?}");
+        assert!(
+            texts.contains(&("Saving the clip failed", "disk full")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.contains(&("Replay recording stopped", "stream ended")),
+            "{texts:?}"
+        );
     });
 }

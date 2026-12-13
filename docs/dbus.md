@@ -170,6 +170,15 @@ headset profile while the microphone is recorded (set `microphone = false`
 to avoid that). A stream moved by hand (pavucontrol, Plasma) is remembered
 by WirePlumber and stays on that device instead of following the default.
 
+## Notifications
+
+The daemon shows a desktop notification (`org.freedesktop.Notifications`,
+#19) when a clip is saved (from the hotkey, the CLI or the UI), when a save
+fails, and when capture stops (`State` → `error`). Capture stopping is critical,
+so it stays until dismissed; save results are normal. `[notifications] enabled = false` in
+`config.toml` turns them off. Without a notification server the daemon
+logs the failure and carries on; notifications never delay a save.
+
 ## Trying it
 
 The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
