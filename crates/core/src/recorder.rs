@@ -1,0 +1,139 @@
+//! The interface between the daemon's D-Bus service and the recorder
+//! (capture #9, save #10). Defined here so the crates that implement it do
+//! not depend on the daemon.
+
+use std::fmt;
+use std::future::Future;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::status::{Changes, Status};
+
+/// A snapshot of what the recorder reports on D-Bus.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RecorderStatus {
+    /// `State` and `LastError`.
+    pub status: Status,
+    /// Span of the buffer (`BufferedSeconds`).
+    pub buffered: Duration,
+    /// Bytes held by the buffer (`BufferedBytes`).
+    pub buffered_bytes: u64,
+}
+
+impl RecorderStatus {
+    /// Which reported values differ between `self` and `newer`.
+    #[must_use]
+    pub fn changes(&self, newer: &Self) -> Changes {
+        Changes {
+            state: self.status.state() != newer.status.state(),
+            last_error: self.status.last_error() != newer.status.last_error(),
+            buffered_seconds: self.buffered != newer.buffered,
+            buffered_bytes: self.buffered_bytes != newer.buffered_bytes,
+        }
+    }
+}
+
+/// Why a save failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// Nothing is being recorded, so there is nothing to save.
+    NotRecording,
+    /// The recorder tried and failed, with the reason.
+    Failed(String),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRecording => f.write_str("recording is not running"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+/// What the D-Bus service needs from the recorder.
+pub trait Recorder: Send + Sync + 'static {
+    /// The current snapshot. Cheap; called about once a second.
+    fn status(&self) -> RecorderStatus;
+
+    /// Saves the current buffer as a clip and returns its path once the file
+    /// is in place.
+    fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::Event;
+
+    #[test]
+    fn identical_snapshots_have_no_changes() {
+        let a = RecorderStatus::default();
+        assert_eq!(a.changes(&a.clone()), Changes::default());
+    }
+
+    #[test]
+    fn each_field_is_reported_on_its_own() {
+        let a = RecorderStatus::default();
+
+        let mut b = a.clone();
+        b.buffered = Duration::from_millis(1500);
+        assert_eq!(
+            a.changes(&b),
+            Changes {
+                buffered_seconds: true,
+                ..Changes::default()
+            }
+        );
+
+        let mut b = a.clone();
+        b.buffered_bytes = 42;
+        assert_eq!(
+            a.changes(&b),
+            Changes {
+                buffered_bytes: true,
+                ..Changes::default()
+            }
+        );
+
+        let mut b = a.clone();
+        b.status.apply(Event::StartRequested).unwrap();
+        assert_eq!(
+            a.changes(&b),
+            Changes {
+                state: true,
+                ..Changes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn state_and_error_change_together_on_failure() {
+        let mut a = RecorderStatus::default();
+        a.status.apply(Event::StartRequested).unwrap();
+        let mut b = a.clone();
+        b.status.apply(Event::Failed("boom".into())).unwrap();
+        assert_eq!(
+            a.changes(&b),
+            Changes {
+                state: true,
+                last_error: true,
+                ..Changes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn save_error_messages() {
+        assert_eq!(
+            SaveError::NotRecording.to_string(),
+            "recording is not running"
+        );
+        assert_eq!(
+            SaveError::Failed("disk full".into()).to_string(),
+            "disk full"
+        );
+    }
+}

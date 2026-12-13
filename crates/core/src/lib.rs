@@ -10,6 +10,7 @@
 
 pub mod clip;
 pub mod packet;
+pub mod recorder;
 pub mod replay;
 pub mod status;
 pub mod stream;
