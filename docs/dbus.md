@@ -2,7 +2,7 @@
 
 The daemon (`furikaerukoto-daemon`) is the only process that captures. The CLI
 and the UI control it over the session bus through this interface
-(ADR 0001, amended by ADR 0005).
+(ADR 0001, amended by ADRs 0005 and 0006).
 
 | | |
 |---|---|
@@ -26,7 +26,8 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Signal | `ClipSaved` | `(s path)` | A clip was saved and is in place at `path`. |
 | Signal | `SaveFailed` | `(s reason)` | A save failed. |
 
-`Start` and `Stop` are not part of the interface yet (#12).
+`Start` and `Stop` are not part of the interface in v0.1: capture starts when
+the daemon launches (ADR 0006).
 
 ### Properties
 
