@@ -3,6 +3,7 @@
 #![warn(clippy::pedantic)]
 
 mod config;
+mod dbus;
 mod model;
 
 fn main() {}
