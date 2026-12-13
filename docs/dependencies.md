@@ -19,7 +19,7 @@ and is added only after the lead approves it.
 
 | Package | Used by | Why | Approved |
 |---|---|---|---|
-| `gstreamer`, `gst-plugins-base-libs` | `capture`, `daemon` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, `videoscale`, test sources, `audioconvert` | 2026-12-13 |
+| `gstreamer`, `gst-plugins-base-libs` | `capture`, `daemon` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, `videoscale`, `audiorate`, test sources, `audioconvert` | 2026-12-13 |
 | `gst-plugins-bad-libs` | `capture` (CI, runtime) | `h265parse`, `h264parse` | 2026-12-13 |
 | `gst-plugins-good` | `capture` (CI, runtime) | `aacparse`, `mp4mux` | 2026-12-13 |
 | `gst-libav` | `capture` (CI, runtime) | `avenc_aac` (AAC encoder, FFmpeg) | 2026-12-13 |

@@ -201,14 +201,24 @@ pub fn describe(spec: &PipelineSpec) -> String {
                  media.category=Capture,media.role=Communication\""
             ),
         };
-        d += &format!(
-            " {source} ! queue ! audioconvert ! audioresample \
-             ! audio/x-raw,rate=48000,channels=2 ! avenc_aac name=aenc{i} bitrate={AAC_BITRATE} \
-             ! aacparse ! appsink name={} sync=false",
-            audio_sink(i)
-        );
+        d += &format!(" {source} ! queue ! {}", audio_encode_chain(i));
     }
     d
+}
+
+/// Raw audio of track `i` to its `appsink`: 48 kHz stereo, gaps filled
+/// with silence, AAC. A gap (default device switched, source stalled)
+/// would otherwise become a hole in the AAC timestamps, and MP4 players
+/// play AAC samples back to back, so everything after it would be out of
+/// sync (#13). Jitter under 40 ms (`audiorate`'s tolerance) is left alone.
+#[must_use]
+pub fn audio_encode_chain(i: usize) -> String {
+    format!(
+        "audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 \
+         ! audiorate skip-to-first=true ! avenc_aac name=aenc{i} bitrate={AAC_BITRATE} \
+         ! aacparse ! appsink name={} sync=false",
+        audio_sink(i)
+    )
 }
 
 #[cfg(test)]
@@ -449,5 +459,23 @@ mod tests {
         build(&spec);
         assert!(describe(&spec).contains("videotestsrc name=vsrc num-buffers=30 "));
         assert!(!describe(&test_spec()).contains("num-buffers"));
+    }
+
+    #[test]
+    fn audio_gaps_are_filled_before_the_encoder() {
+        let chain = audio_encode_chain(0);
+        let rate = chain
+            .find("audiorate skip-to-first=true")
+            .expect("audiorate");
+        assert!(rate < chain.find("avenc_aac").unwrap());
+        assert!(describe(&test_spec()).contains(&audio_encode_chain(1)));
+    }
+
+    #[test]
+    fn audio_sources_follow_the_default_device() {
+        // No target: the session manager moves the stream when the default
+        // sink or source changes (#13).
+        let d = describe(&production_spec());
+        assert!(!d.contains("target-object"), "{d}");
     }
 }

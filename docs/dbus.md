@@ -103,6 +103,19 @@ The service talks to the recorder through `furikaerukoto_core::recorder::Recorde
 `IdleRecorder` (always `idle`, `Save` fails with `NotRecording`) remains for
 tests.
 
+## Audio tracks
+
+Clips carry up to two AAC tracks after the video, in this order and with
+these titles: **System** (the default output's monitor) and **Microphone**
+(the default input). `[audio] system` / `microphone` in `config.toml`
+switch them off; a track that is off, or silent for the whole clip, is
+left out, and the titles say which is which (ADR 0007).
+
+Neither source is pinned to a device, so when the default output or input
+changes (a headset is plugged in), PipeWire's session manager moves the
+stream to the new default. The short gap during the switch is filled with
+silence (`audiorate`), so the audio after it stays in sync.
+
 ## Trying it
 
 The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
