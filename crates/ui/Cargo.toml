@@ -14,3 +14,6 @@ workspace = true
 
 [dependencies]
 zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy"] }
+
+[dev-dependencies]
+zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy", "service"] }

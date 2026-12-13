@@ -5,5 +5,6 @@
 mod config;
 mod dbus;
 mod model;
+mod watch;
 
 fn main() {}

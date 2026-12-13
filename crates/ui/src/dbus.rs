@@ -17,8 +17,10 @@ pub const OBJECT_PATH: &str = "/fyi/yoroi/Furikaerukoto";
 pub const INTERFACE: &str = "fyi.yoroi.Furikaerukoto1";
 
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
-const BUS: &str = "org.freedesktop.DBus";
-const BUS_PATH: &str = "/org/freedesktop/DBus";
+/// The message bus itself.
+pub const BUS: &str = "org.freedesktop.DBus";
+/// The message bus's object path.
+pub const BUS_PATH: &str = "/org/freedesktop/DBus";
 
 /// A signal the window cares about.
 #[derive(Debug, Clone, PartialEq)]
