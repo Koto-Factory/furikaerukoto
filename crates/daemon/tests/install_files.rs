@@ -43,7 +43,10 @@ fn unit_is_named_for_the_app_id_and_owns_the_bus_name() {
     let unit = read(&format!("data/systemd/{}", unit_name()));
     assert_eq!(value(&unit, "Type"), "dbus");
     assert_eq!(value(&unit, "BusName"), BUS_NAME);
-    assert_eq!(value(&unit, "ExecStart"), "\"@bindir@/furikaerukoto-daemon\"");
+    assert_eq!(
+        value(&unit, "ExecStart"),
+        "\"@bindir@/furikaerukoto-daemon\""
+    );
 }
 
 #[test]
