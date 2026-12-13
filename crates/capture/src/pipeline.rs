@@ -22,27 +22,64 @@ pub enum VideoSource {
     },
 }
 
-/// HEVC encoder.
+/// Video encoder. VA-API in production; software encoders for tests and CI
+/// without a GPU. None emits B-frames (ADR 0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoder {
-    /// VA-API (`vah265enc`), production.
+    /// VA-API HEVC (`vah265enc`), production default.
     VaH265,
-    /// Software (`x265enc`), tests and CI without a GPU.
+    /// VA-API H.264 (`vah264enc`), production.
+    VaH264,
+    /// Software HEVC (`x265enc`), tests and CI.
     X265,
+    /// Software H.264 (`openh264enc`), tests and CI.
+    OpenH264,
+}
+
+impl Encoder {
+    /// Whether the encoder produces H.264 (else HEVC).
+    #[must_use]
+    pub fn is_h264(self) -> bool {
+        matches!(self, Self::VaH264 | Self::OpenH264)
+    }
+}
+
+/// What an audio track holds; decides its place and title in the clip
+/// (ADR 0003: track 2 "System", track 3 "Microphone").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioRole {
+    /// What you hear.
+    System,
+    /// Your voice.
+    Microphone,
 }
 
 /// Where an audio track comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioSource {
-    /// `audiotestsrc` sine at the given frequency.
+    /// `audiotestsrc` sine at the given frequency, standing in for `role`.
     Test {
         /// Frequency in Hz.
         freq: u32,
+        /// The track it stands in for.
+        role: AudioRole,
     },
     /// Monitor of the default output (what you hear).
     SystemMonitor,
     /// Default input (microphone).
     Microphone,
+}
+
+impl AudioSource {
+    /// The track this source feeds.
+    #[must_use]
+    pub fn role(self) -> AudioRole {
+        match self {
+            Self::Test { role, .. } => role,
+            Self::SystemMonitor => AudioRole::System,
+            Self::Microphone => AudioRole::Microphone,
+        }
+    }
 }
 
 /// Everything needed to build the pipeline.
@@ -58,6 +95,9 @@ pub struct PipelineSpec {
     pub gop_frames: u32,
     /// Video bitrate in kbit/s.
     pub bitrate_kbps: u32,
+    /// Output size; `None` keeps the captured size. Scaling keeps the
+    /// aspect ratio and adds black borders if needed.
+    pub scale: Option<(u32, u32)>,
     /// Audio tracks in clip order (ADR 0003: system, microphone).
     pub audio: Vec<AudioSource>,
 }
@@ -92,26 +132,56 @@ pub fn describe(spec: &PipelineSpec) -> String {
         VideoSource::Test { .. } => format!("video/x-raw,framerate={fps}/1"),
         VideoSource::PipeWire { .. } => format!("video/x-raw(memory:DMABuf),framerate={fps}/1"),
     };
+    let size = spec.scale.map_or(String::new(), |(w, h)| {
+        format!(",width={w},height={h},pixel-aspect-ratio=1/1")
+    });
+    let borders = if spec.scale.is_some() {
+        " add-borders=true"
+    } else {
+        ""
+    };
+    let (gop, kbps) = (spec.gop_frames, spec.bitrate_kbps);
     let encode = match spec.encoder {
-        Encoder::VaH265 => format!(
-            "vapostproc ! video/x-raw(memory:VAMemory),format=NV12 \
-             ! vah265enc name=venc rate-control=cbr bitrate={} b-frames=0 key-int-max={}",
-            spec.bitrate_kbps, spec.gop_frames
+        Encoder::VaH265 | Encoder::VaH264 => format!(
+            "vapostproc{borders} ! video/x-raw(memory:VAMemory),format=NV12{size} \
+             ! {} name=venc rate-control=cbr bitrate={kbps} b-frames=0 key-int-max={gop}",
+            if spec.encoder == Encoder::VaH264 {
+                "vah264enc"
+            } else {
+                "vah265enc"
+            }
         ),
-        Encoder::X265 => format!(
-            "x265enc name=venc speed-preset=ultrafast tune=zerolatency bitrate={} key-int-max={} \
-             option-string=bframes=0",
-            spec.bitrate_kbps, spec.gop_frames
-        ),
+        Encoder::X265 | Encoder::OpenH264 => {
+            let scale = if spec.scale.is_some() {
+                format!("videoscale{borders} ! video/x-raw{size} ! ")
+            } else {
+                String::new()
+            };
+            if spec.encoder == Encoder::OpenH264 {
+                format!(
+                    "{scale}openh264enc name=venc rate-control=bitrate bitrate={} gop-size={gop}",
+                    u64::from(kbps) * 1000
+                )
+            } else {
+                format!(
+                    "{scale}x265enc name=venc speed-preset=ultrafast tune=zerolatency \
+                     bitrate={kbps} key-int-max={gop} option-string=bframes=0"
+                )
+            }
+        }
+    };
+    let parse = if spec.encoder.is_h264() {
+        "h264parse ! video/x-h264,stream-format=avc,alignment=au"
+    } else {
+        "h265parse ! video/x-h265,stream-format=hvc1,alignment=au"
     };
     let mut d = format!(
         "{source} ! videorate name=vrate skip-to-first=true ! {rate} ! {encode} \
-         ! h265parse ! video/x-h265,stream-format=hvc1,alignment=au \
-         ! appsink name={VIDEO_SINK} sync=false"
+         ! {parse} ! appsink name={VIDEO_SINK} sync=false"
     );
     for (i, audio) in spec.audio.iter().enumerate() {
         let source = match audio {
-            AudioSource::Test { freq } => {
+            AudioSource::Test { freq, .. } => {
                 format!("audiotestsrc name=asrc{i} is-live=true wave=sine freq={freq}")
             }
             AudioSource::SystemMonitor => format!(
@@ -149,9 +219,16 @@ mod tests {
             fps: 60,
             gop_frames: 60,
             bitrate_kbps: 2000,
+            scale: None,
             audio: vec![
-                AudioSource::Test { freq: 440 },
-                AudioSource::Test { freq: 880 },
+                AudioSource::Test {
+                    freq: 440,
+                    role: AudioRole::System,
+                },
+                AudioSource::Test {
+                    freq: 880,
+                    role: AudioRole::Microphone,
+                },
             ],
         }
     }
@@ -163,6 +240,7 @@ mod tests {
             fps: 60,
             gop_frames: 60,
             bitrate_kbps: 40_000,
+            scale: None,
             audio: vec![AudioSource::SystemMonitor, AudioSource::Microphone],
         }
     }
@@ -252,5 +330,100 @@ mod tests {
         let mic = d.find("media.role=Communication").expect("mic source");
         assert!(monitor < mic, "system audio must be track 0");
         assert!(d.contains("appsink name=audio1 sync=false"));
+    }
+
+    #[test]
+    fn software_h264_test_encoder() {
+        let spec = PipelineSpec {
+            encoder: Encoder::OpenH264,
+            ..test_spec()
+        };
+        let p = build(&spec);
+        let enc = p.by_name("venc").unwrap();
+        assert_eq!(enc.factory().unwrap().name(), "openh264enc");
+        assert_eq!(enc.property::<u32>("bitrate"), 2_000_000);
+        assert_eq!(enc.property::<u32>("gop-size"), 60);
+        let d = describe(&spec);
+        assert!(
+            d.contains("h264parse ! video/x-h264,stream-format=avc,alignment=au"),
+            "{d}"
+        );
+        assert!(!d.contains("h265"), "{d}");
+    }
+
+    #[test]
+    fn production_h264_is_vaapi_without_b_frames() {
+        let spec = PipelineSpec {
+            encoder: Encoder::VaH264,
+            ..production_spec()
+        };
+        let d = describe(&spec);
+        assert!(
+            d.contains(
+                "vah264enc name=venc rate-control=cbr bitrate=40000 b-frames=0 key-int-max=60"
+            ),
+            "{d}"
+        );
+        assert!(d.contains("video/x-raw(memory:VAMemory),format=NV12"));
+        assert!(d.contains("h264parse ! video/x-h264,stream-format=avc,alignment=au"));
+    }
+
+    #[test]
+    fn encoder_codecs() {
+        assert!(Encoder::VaH264.is_h264());
+        assert!(Encoder::OpenH264.is_h264());
+        assert!(!Encoder::VaH265.is_h264());
+        assert!(!Encoder::X265.is_h264());
+    }
+
+    #[test]
+    fn test_video_is_scaled_in_software() {
+        let spec = PipelineSpec {
+            scale: Some((160, 90)),
+            ..test_spec()
+        };
+        build(&spec);
+        let d = describe(&spec);
+        assert!(
+            d.contains("videoscale add-borders=true ! video/x-raw,width=160,height=90,pixel-aspect-ratio=1/1"),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn production_video_is_scaled_on_the_gpu() {
+        let spec = PipelineSpec {
+            scale: Some((2560, 1440)),
+            ..production_spec()
+        };
+        let d = describe(&spec);
+        assert!(
+            d.contains(
+                "vapostproc add-borders=true ! video/x-raw(memory:VAMemory),format=NV12,\
+                 width=2560,height=1440,pixel-aspect-ratio=1/1"
+            ),
+            "{d}"
+        );
+        assert!(!d.contains("videoscale"), "{d}");
+    }
+
+    #[test]
+    fn native_size_is_not_scaled() {
+        assert!(!describe(&test_spec()).contains("videoscale"));
+        assert!(!describe(&production_spec()).contains("width="));
+    }
+
+    #[test]
+    fn audio_roles() {
+        assert_eq!(AudioSource::SystemMonitor.role(), AudioRole::System);
+        assert_eq!(AudioSource::Microphone.role(), AudioRole::Microphone);
+        assert_eq!(
+            AudioSource::Test {
+                freq: 1,
+                role: AudioRole::Microphone
+            }
+            .role(),
+            AudioRole::Microphone
+        );
     }
 }

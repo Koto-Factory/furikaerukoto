@@ -243,7 +243,7 @@ mod tests {
     use furikaerukoto_core::packet::SECOND;
 
     use super::*;
-    use crate::pipeline::{AudioSource, Encoder, VideoSource};
+    use crate::pipeline::{AudioRole, AudioSource, Encoder, VideoSource};
 
     fn spec(audio: usize) -> PipelineSpec {
         PipelineSpec {
@@ -255,9 +255,14 @@ mod tests {
             fps: 60,
             gop_frames: 60,
             bitrate_kbps: 1000,
-            audio: (0..audio)
-                .map(|i| AudioSource::Test {
+            scale: None,
+            audio: [AudioRole::System, AudioRole::Microphone]
+                .into_iter()
+                .take(audio)
+                .enumerate()
+                .map(|(i, role)| AudioSource::Test {
                     freq: 440 * (u32::try_from(i).unwrap() + 1),
+                    role,
                 })
                 .collect(),
         }
