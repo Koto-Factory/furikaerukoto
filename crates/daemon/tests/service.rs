@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::Event;
-use furikaerukoto_daemon::{BUS_NAME, IdleRecorder, OBJECT_PATH, Service, refresh, serve};
+use furikaerukoto_daemon::{
+    BUS_NAME, IdleRecorder, OBJECT_PATH, Service, refresh, save_and_signal, serve,
+};
 use support::{PrivateBus, next, run};
 use zbus::connection::Builder;
 use zbus::proxy::CacheProperties;
@@ -304,5 +306,39 @@ fn refresh_emits_properties_changed_for_changed_values_only() {
         let p = f.proxy().await;
         assert_eq!(p.state().await.unwrap(), "error");
         assert_eq!(p.last_error().await.unwrap(), "pipewire gone");
+    });
+}
+
+/// The hotkey (#11) saves from inside the daemon: clients see the same
+/// `ClipSaved` / `SaveFailed` signals as for a `Save` call.
+#[test]
+fn save_from_inside_the_daemon_emits_clip_saved() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(5.0, 1));
+        rec.will_save(Ok(PathBuf::from("/clips/hotkey.mp4")));
+        let f = Fixture::new(rec).await;
+        let p = f.proxy().await;
+        let mut saved = p.receive_clip_saved().await.unwrap();
+
+        let path = save_and_signal::<FakeRecorder>(&f.server).await.unwrap();
+        assert_eq!(path, "/clips/hotkey.mp4");
+        let signal = next(&mut saved).await.expect("ClipSaved");
+        assert_eq!(signal.args().unwrap().path, "/clips/hotkey.mp4");
+    });
+}
+
+#[test]
+fn failed_save_from_inside_the_daemon_emits_save_failed() {
+    run(|| async {
+        let f = Fixture::new(Arc::new(IdleRecorder)).await;
+        let p = f.proxy().await;
+        let mut failed = p.receive_save_failed().await.unwrap();
+
+        let err = save_and_signal::<IdleRecorder>(&f.server)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "recording is not running");
+        let signal = next(&mut failed).await.expect("SaveFailed");
+        assert_eq!(signal.args().unwrap().reason, "recording is not running");
     });
 }

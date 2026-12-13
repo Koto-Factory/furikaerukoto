@@ -1,0 +1,431 @@
+//! What the window shows, derived from what the daemon reported. No Qt and no
+//! D-Bus here: the bridge feeds [`Event`]s in and copies the [`View`] out.
+
+/// The daemon's properties (`docs/dbus.md`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Status {
+    /// `State`: `idle`, `starting`, `recording` or `error`.
+    pub state: String,
+    /// `BufferedSeconds`
+    pub buffered_seconds: f64,
+    /// `BufferedBytes`
+    pub buffered_bytes: u64,
+    /// `LastError`
+    pub last_error: String,
+}
+
+/// The properties a `PropertiesChanged` signal carried; `None` for those it
+/// did not.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PropertyUpdate {
+    /// `State`
+    pub state: Option<String>,
+    /// `BufferedSeconds`
+    pub buffered_seconds: Option<f64>,
+    /// `BufferedBytes`
+    pub buffered_bytes: Option<u64>,
+    /// `LastError`
+    pub last_error: Option<String>,
+}
+
+impl Status {
+    /// Takes the values the update carries and keeps the others.
+    pub fn apply(&mut self, update: PropertyUpdate) {
+        if let Some(state) = update.state {
+            self.state = state;
+        }
+        if let Some(seconds) = update.buffered_seconds {
+            self.buffered_seconds = seconds;
+        }
+        if let Some(bytes) = update.buffered_bytes {
+            self.buffered_bytes = bytes;
+        }
+        if let Some(error) = update.last_error {
+            self.last_error = error;
+        }
+    }
+}
+
+/// What the window knows about the daemon.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Daemon {
+    /// Nothing read yet.
+    #[default]
+    Connecting,
+    /// Nobody owns the bus name.
+    NotRunning,
+    /// The bus or the daemon could not be read; the reason.
+    Unreachable(String),
+    /// The daemon's last known properties.
+    Running(Status),
+}
+
+/// The outcome of the last save, from any client.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SaveOutcome {
+    /// The clip's path.
+    Saved(String),
+    /// Why it failed.
+    Failed(String),
+}
+
+/// Something that changes what the window shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// All properties, read with `GetAll`.
+    Snapshot(Status),
+    /// A `PropertiesChanged` signal.
+    Changed(PropertyUpdate),
+    /// The daemon is not on the bus (or just left it).
+    DaemonGone,
+    /// The bus or the daemon could not be read.
+    Unreachable(String),
+    /// A `ClipSaved` signal.
+    ClipSaved(String),
+    /// A `SaveFailed` signal.
+    SaveFailed(String),
+    /// The user pressed "Save clip".
+    SaveStarted,
+    /// The window's own `Save` call returned.
+    SaveReturned(Result<String, String>),
+}
+
+/// Everything the window holds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UiState {
+    /// What we know about the daemon.
+    pub daemon: Daemon,
+    /// A `Save` call from this window is in flight.
+    pub saving: bool,
+    /// The last save's outcome, if any was seen.
+    pub outcome: Option<SaveOutcome>,
+}
+
+impl UiState {
+    /// Applies one event.
+    pub fn apply(&mut self, event: Event) {
+        match event {
+            Event::Snapshot(status) => self.daemon = Daemon::Running(status),
+            Event::Changed(update) => {
+                // Without a snapshot there is nothing to merge into; the
+                // snapshot that follows the daemon's start brings it all.
+                if let Daemon::Running(status) = &mut self.daemon {
+                    status.apply(update);
+                }
+            }
+            Event::DaemonGone => self.daemon = Daemon::NotRunning,
+            Event::Unreachable(reason) => self.daemon = Daemon::Unreachable(reason),
+            Event::ClipSaved(path) => self.outcome = Some(SaveOutcome::Saved(path)),
+            Event::SaveFailed(reason) => self.outcome = Some(SaveOutcome::Failed(reason)),
+            Event::SaveStarted => self.saving = true,
+            Event::SaveReturned(result) => {
+                self.saving = false;
+                self.outcome = Some(match result {
+                    Ok(path) => SaveOutcome::Saved(path),
+                    Err(reason) => SaveOutcome::Failed(reason),
+                });
+            }
+        }
+    }
+}
+
+/// Texts and flags the QML binds to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct View {
+    /// Short key the theme maps to a colour: `connecting`, `not-running`,
+    /// `unreachable`, `idle`, `starting`, `recording`, `error` or `unknown`.
+    pub state_kind: &'static str,
+    /// The state for people.
+    pub state_text: String,
+    /// Buffer length (`30.0 s`); empty when the daemon is not running.
+    pub buffered_time: String,
+    /// Buffer memory (`412.3 MiB`); empty when the daemon is not running.
+    pub buffered_size: String,
+    /// `LastError`, or why the daemon could not be read; empty otherwise.
+    pub error_text: String,
+    /// A save from this window is in flight.
+    pub saving: bool,
+    /// The last saved clip's path; empty if none or the last save failed.
+    pub last_clip: String,
+    /// Why the last save failed; empty if none or the last save worked.
+    pub last_failure: String,
+}
+
+/// The view for a state.
+#[must_use]
+pub fn view(state: &UiState) -> View {
+    let mut view = View {
+        saving: state.saving,
+        ..View::default()
+    };
+    match &state.daemon {
+        Daemon::Connecting => {
+            view.state_kind = "connecting";
+            view.state_text = "Connecting…".into();
+        }
+        Daemon::NotRunning => {
+            view.state_kind = "not-running";
+            view.state_text = "Daemon not running".into();
+        }
+        Daemon::Unreachable(reason) => {
+            view.state_kind = "unreachable";
+            view.state_text = "Cannot read the daemon's status".into();
+            view.error_text.clone_from(reason);
+        }
+        Daemon::Running(status) => {
+            (view.state_kind, view.state_text) = match status.state.as_str() {
+                "idle" => ("idle", "Idle (not recording)".into()),
+                "starting" => ("starting", "Starting…".into()),
+                "recording" => ("recording", "Recording".into()),
+                "error" => ("error", "Error".into()),
+                other => ("unknown", format!("Unknown state “{other}”")),
+            };
+            view.buffered_time = format_seconds(status.buffered_seconds);
+            view.buffered_size = format_bytes(status.buffered_bytes);
+            view.error_text.clone_from(&status.last_error);
+        }
+    }
+    match &state.outcome {
+        Some(SaveOutcome::Saved(path)) => view.last_clip.clone_from(path),
+        Some(SaveOutcome::Failed(reason)) => view.last_failure.clone_from(reason),
+        None => {}
+    }
+    view
+}
+
+/// Seconds with one decimal (`30.0 s`).
+#[must_use]
+pub fn format_seconds(seconds: f64) -> String {
+    format!("{seconds:.1} s")
+}
+
+/// Bytes in binary units with one decimal (`412.3 MiB`); plain bytes below
+/// 1 KiB. Same format as the CLI's `status`.
+#[must_use]
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    // Display only: the precision lost above 2^53 bytes doesn't show.
+    #[allow(clippy::cast_precision_loss)]
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recording() -> Status {
+        Status {
+            state: "recording".into(),
+            buffered_seconds: 30.04,
+            buffered_bytes: 432_340_000,
+            last_error: String::new(),
+        }
+    }
+
+    fn after(events: impl IntoIterator<Item = Event>) -> UiState {
+        let mut state = UiState::default();
+        for event in events {
+            state.apply(event);
+        }
+        state
+    }
+
+    #[test]
+    fn formats_seconds_with_one_decimal() {
+        assert_eq!(format_seconds(0.0), "0.0 s");
+        assert_eq!(format_seconds(30.04), "30.0 s");
+        assert_eq!(format_seconds(119.96), "120.0 s");
+    }
+
+    #[test]
+    fn formats_bytes_in_binary_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+        assert_eq!(format_bytes(432_340_000), "412.3 MiB");
+        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024 / 2), "1.5 GiB");
+        assert_eq!(format_bytes(u64::MAX), "16.0 EiB");
+    }
+
+    #[test]
+    fn an_update_changes_only_what_it_carries() {
+        let mut status = recording();
+        status.apply(PropertyUpdate {
+            buffered_seconds: Some(31.0),
+            ..PropertyUpdate::default()
+        });
+        assert_eq!(status.buffered_seconds, 31.0);
+        assert_eq!(status.state, "recording");
+        assert_eq!(status.buffered_bytes, 432_340_000);
+
+        status.apply(PropertyUpdate {
+            state: Some("error".into()),
+            buffered_bytes: Some(0),
+            last_error: Some("portal refused".into()),
+            ..PropertyUpdate::default()
+        });
+        assert_eq!(status.state, "error");
+        assert_eq!(status.buffered_bytes, 0);
+        assert_eq!(status.last_error, "portal refused");
+        assert_eq!(status.buffered_seconds, 31.0);
+    }
+
+    #[test]
+    fn starts_out_connecting() {
+        let view = view(&UiState::default());
+        assert_eq!(view.state_kind, "connecting");
+        assert_eq!(view.state_text, "Connecting…");
+        assert_eq!(view.buffered_time, "");
+        assert!(!view.saving);
+    }
+
+    #[test]
+    fn shows_a_recording_daemon() {
+        let view = view(&after([Event::Snapshot(recording())]));
+        assert_eq!(view.state_kind, "recording");
+        assert_eq!(view.state_text, "Recording");
+        assert_eq!(view.buffered_time, "30.0 s");
+        assert_eq!(view.buffered_size, "412.3 MiB");
+        assert_eq!(view.error_text, "");
+    }
+
+    #[test]
+    fn names_every_daemon_state() {
+        for (state, kind, text) in [
+            ("idle", "idle", "Idle (not recording)"),
+            ("starting", "starting", "Starting…"),
+            ("recording", "recording", "Recording"),
+            ("error", "error", "Error"),
+            ("paused", "unknown", "Unknown state “paused”"),
+        ] {
+            let status = Status {
+                state: state.into(),
+                ..Status::default()
+            };
+            let view = view(&after([Event::Snapshot(status)]));
+            assert_eq!(view.state_kind, kind, "{state}");
+            assert_eq!(view.state_text, text, "{state}");
+        }
+    }
+
+    #[test]
+    fn shows_last_error_of_a_failed_daemon() {
+        let status = Status {
+            state: "error".into(),
+            last_error: "portal refused".into(),
+            ..Status::default()
+        };
+        let view = view(&after([Event::Snapshot(status)]));
+        assert_eq!(view.error_text, "portal refused");
+    }
+
+    #[test]
+    fn a_missing_daemon_is_not_running_and_shows_no_buffer() {
+        let view = view(&after([Event::Snapshot(recording()), Event::DaemonGone]));
+        assert_eq!(view.state_kind, "not-running");
+        assert_eq!(view.state_text, "Daemon not running");
+        assert_eq!(view.buffered_time, "");
+        assert_eq!(view.buffered_size, "");
+        assert_eq!(view.error_text, "");
+    }
+
+    #[test]
+    fn an_unreachable_bus_shows_why() {
+        let view = view(&after([Event::Unreachable("no session bus".into())]));
+        assert_eq!(view.state_kind, "unreachable");
+        assert_eq!(view.state_text, "Cannot read the daemon's status");
+        assert_eq!(view.error_text, "no session bus");
+    }
+
+    #[test]
+    fn property_changes_update_a_running_daemon() {
+        let state = after([
+            Event::Snapshot(recording()),
+            Event::Changed(PropertyUpdate {
+                buffered_seconds: Some(45.0),
+                ..PropertyUpdate::default()
+            }),
+        ]);
+        assert_eq!(view(&state).buffered_time, "45.0 s");
+        assert_eq!(view(&state).state_text, "Recording");
+    }
+
+    #[test]
+    fn property_changes_without_a_snapshot_are_ignored() {
+        let state = after([
+            Event::DaemonGone,
+            Event::Changed(PropertyUpdate {
+                state: Some("recording".into()),
+                ..PropertyUpdate::default()
+            }),
+        ]);
+        assert_eq!(state.daemon, Daemon::NotRunning);
+    }
+
+    #[test]
+    fn a_save_in_flight_is_shown_until_it_returns() {
+        let state = after([Event::Snapshot(recording()), Event::SaveStarted]);
+        assert!(view(&state).saving);
+
+        let state = after([
+            Event::Snapshot(recording()),
+            Event::SaveStarted,
+            Event::SaveReturned(Ok("/clips/a.mp4".into())),
+        ]);
+        let view = view(&state);
+        assert!(!view.saving);
+        assert_eq!(view.last_clip, "/clips/a.mp4");
+        assert_eq!(view.last_failure, "");
+    }
+
+    #[test]
+    fn a_failed_save_replaces_the_last_clip() {
+        let state = after([
+            Event::ClipSaved("/clips/a.mp4".into()),
+            Event::SaveStarted,
+            Event::SaveReturned(Err("recording is not running".into())),
+        ]);
+        let view = view(&state);
+        assert!(!view.saving);
+        assert_eq!(view.last_clip, "");
+        assert_eq!(view.last_failure, "recording is not running");
+    }
+
+    #[test]
+    fn saves_from_other_clients_are_shown() {
+        let state = after([Event::SaveFailed("disk full".into())]);
+        assert_eq!(view(&state).last_failure, "disk full");
+
+        let state = after([
+            Event::SaveFailed("disk full".into()),
+            Event::ClipSaved("/clips/b.mp4".into()),
+        ]);
+        assert_eq!(view(&state).last_clip, "/clips/b.mp4");
+        assert_eq!(view(&state).last_failure, "");
+    }
+
+    #[test]
+    fn signals_do_not_end_a_save_in_flight() {
+        // Another client's save finishing must not re-enable our button early.
+        let state = after([
+            Event::SaveStarted,
+            Event::ClipSaved("/clips/other.mp4".into()),
+        ]);
+        assert!(view(&state).saving);
+    }
+
+    #[test]
+    fn the_daemon_leaving_keeps_the_last_save() {
+        let state = after([Event::ClipSaved("/clips/a.mp4".into()), Event::DaemonGone]);
+        assert_eq!(view(&state).last_clip, "/clips/a.mp4");
+    }
+}

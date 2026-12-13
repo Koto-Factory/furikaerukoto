@@ -103,6 +103,49 @@ The service talks to the recorder through `furikaerukoto_core::recorder::Recorde
 `IdleRecorder` (always `idle`, `Save` fails with `NotRecording`) remains for
 tests.
 
+## Installing
+
+`scripts/install-user.sh` builds release binaries and installs them to
+`~/.local/bin`, plus the `.desktop` file, the systemd user unit
+`app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
+with absolute paths. It enables the unit (the daemon starts with the next
+graphical session) but does not start it. `--uninstall` removes exactly
+those files; config, token and clips stay. It also removes the `.desktop` file, so a
+development `cargo run` fails `Register` until it is installed again.
+
+```bash
+scripts/install-user.sh
+systemctl --user start app-fyi.yoroi.Furikaerukoto.service
+journalctl --user -u app-fyi.yoroi.Furikaerukoto.service -f
+```
+
+The unit is `Type=dbus` on the bus name, `Restart=on-failure` (crashes
+only: a capture failure keeps the daemon running in `error`), with at most
+3 starts in 120 s so a crash loop cannot keep showing the screen picker.
+`furikaerukoto save` with no daemon running activates the unit through
+`SystemdService=`.
+## Global shortcut
+
+Once capture runs, the daemon binds one shortcut through the
+GlobalShortcuts portal (#11): id `save-clip`, suggested key
+**Ctrl+Shift+F9**. KDE asks once to confirm it and lists it under System
+Settings → Shortcuts → furikaerukoto, where the key can be changed. A press
+saves exactly like `Save`, including the `ClipSaved` / `SaveFailed`
+signals; the result is logged. Presses within 0.5 s count as one.
+If the confirmation dialog is cancelled, or the portal later closes the
+shortcut session, the daemon logs it and keeps recording; restarting it
+binds the shortcut again.
+
+Without the portal (other desktops, older portals) the daemon logs
+
+```text
+furikaerukoto-daemon: global shortcut portal unavailable (…); bind `furikaerukoto save` to a key in your desktop's shortcut settings instead
+```
+
+and keeps running. The fallback is a custom shortcut in the compositor
+that runs `furikaerukoto save` (KDE: System Settings → Shortcuts → Add New
+→ Command; Hyprland: `bind = CTRL SHIFT, F9, exec, furikaerukoto save`;
+Sway: `bindsym Ctrl+Shift+F9 exec furikaerukoto save`).
 ## Audio tracks
 
 Clips carry up to two AAC tracks after the video, in this order and with
@@ -140,8 +183,11 @@ sed "s#@bindir@#$PWD/target/release#" data/fyi.yoroi.Furikaerukoto.desktop.in \
 target/release/furikaerukoto-daemon
 ```
 
-Without a stored restore token (#14) it shows the screen picker at every
-start.
+The first start shows the screen picker. The portal's restore token is then
+kept in `$XDG_STATE_HOME/furikaerukoto/screencast-token` (`~/.local/state/…`,
+mode 0600) and offered on every later start, so the picker stays away until
+the permission is revoked (#14). To be asked again, delete that file. A token
+that can't be read or written is logged; capture still runs.
 
 
 With the daemon running, the CLI (#12) covers `Save` and the properties:
@@ -159,11 +205,11 @@ activation, so once the activation file is installed (#18), `save` starts a
 missing daemon; that first save fails with `NotRecording` because the buffer
 is still empty.
 
-Or with `busctl`:
+Or with `busctl` (`--auto-start=no` on reads, or they start the daemon once the activation file is installed; only `Save` should, ADR 0006):
 
 ```bash
-busctl --user introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
-busctl --user get-property fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 State
+busctl --user --auto-start=no introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
+busctl --user --auto-start=no get-property fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 State
 busctl --user call fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 Save
 busctl --user monitor fyi.yoroi.Furikaerukoto
 ```
