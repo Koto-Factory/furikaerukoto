@@ -103,6 +103,28 @@ The service talks to the recorder through `furikaerukoto_core::recorder::Recorde
 `IdleRecorder` (always `idle`, `Save` fails with `NotRecording`) remains for
 tests.
 
+## Installing
+
+`scripts/install-user.sh` builds release binaries and installs them to
+`~/.local/bin`, plus the `.desktop` file, the systemd user unit
+`app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
+with absolute paths. It enables the unit (the daemon starts with the next
+graphical session) but does not start it. `--uninstall` removes exactly
+those files; config, token and clips stay. It also removes the `.desktop` file, so a
+development `cargo run` fails `Register` until it is installed again.
+
+```bash
+scripts/install-user.sh
+systemctl --user start app-fyi.yoroi.Furikaerukoto.service
+journalctl --user -u app-fyi.yoroi.Furikaerukoto.service -f
+```
+
+The unit is `Type=dbus` on the bus name, `Restart=on-failure` (crashes
+only: a capture failure keeps the daemon running in `error`), with at most
+3 starts in 120 s so a crash loop cannot keep showing the screen picker.
+`furikaerukoto save` with no daemon running activates the unit through
+`SystemdService=`.
+
 ## Trying it
 
 The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
@@ -139,11 +161,11 @@ activation, so once the activation file is installed (#18), `save` starts a
 missing daemon; that first save fails with `NotRecording` because the buffer
 is still empty.
 
-Or with `busctl`:
+Or with `busctl` (`--auto-start=no` on reads, or they start the daemon once the activation file is installed; only `Save` should, ADR 0006):
 
 ```bash
-busctl --user introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
-busctl --user get-property fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 State
+busctl --user --auto-start=no introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
+busctl --user --auto-start=no get-property fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 State
 busctl --user call fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 Save
 busctl --user monitor fyi.yoroi.Furikaerukoto
 ```
