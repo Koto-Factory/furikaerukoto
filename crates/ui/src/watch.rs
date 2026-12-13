@@ -3,22 +3,21 @@
 //! Reads never start the daemon: `GetAll` goes out with `NO_AUTO_START`
 //! (ADR 0006), and a missing daemon becomes [`Event::DaemonGone`]. Changes
 //! arrive as signals; the only re-reads are after the daemon (re)appears on
-//! the bus or invalidates a property.
+//! the bus, invalidates a property, or changes one while the window has no
+//! snapshot. [`Follower`] decides; this module only does the I/O.
 
-use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
 
 use zbus::export::futures_core::Stream;
 use zbus::message::Type;
-use zbus::proxy::{CacheProperties, MethodFlags};
-use zbus::{Connection, MatchRule, Message, MessageStream, OwnedVariant, fdo, proxy};
+use zbus::proxy::CacheProperties;
+use zbus::{Connection, MatchRule, MessageStream, fdo, proxy};
 
 use crate::dbus::{
-    BUS, BUS_NAME, BUS_PATH, INTERFACE, Incoming, OBJECT_PATH, classify, describe,
-    describe_save_error, is_not_running, status_from_all,
+    BUS, BUS_NAME, BUS_PATH, OBJECT_PATH, SAVE_TIMEOUT, describe_save_error, get_all_call,
 };
+use crate::follow::{Action, Follower};
 use crate::model::Event;
 
 #[proxy(
@@ -30,8 +29,23 @@ trait Furikaerukoto {
     fn save(&self) -> zbus::Result<String>;
 }
 
-/// Calls `Save` and returns the clip's path. Unlike the reads, this call may
-/// start the daemon through D-Bus activation, as `furikaerukoto save` does.
+/// Calls `Save` on the session bus and returns the clip's path. Unlike the
+/// reads, this call may start the daemon through D-Bus activation, as
+/// `furikaerukoto save` does. It fails after [`SAVE_TIMEOUT`].
+///
+/// # Errors
+///
+/// A message for the user.
+pub async fn save_on_session_bus() -> Result<String, String> {
+    let conn = zbus::connection::Builder::session()
+        .method_timeout(SAVE_TIMEOUT)
+        .build()
+        .await
+        .map_err(|e| format!("cannot connect to the session bus: {e}"))?;
+    save(&conn).await
+}
+
+/// Calls `Save` on `conn`; see [`save_on_session_bus`].
 ///
 /// # Errors
 ///
@@ -45,41 +59,19 @@ pub async fn save(conn: &Connection) -> Result<String, String> {
     proxy.save().await.map_err(|e| describe_save_error(&e))
 }
 
-/// Reads all properties with one `GetAll`, without starting the daemon.
-pub async fn read_all(conn: &Connection) -> Event {
-    match get_all(conn).await {
-        Ok(Some(all)) => match status_from_all(all) {
-            Ok(status) => Event::Snapshot(status),
-            Err(reason) => Event::Unreachable(reason),
-        },
-        Ok(None) => Event::Unreachable("the daemon sent no properties".into()),
-        Err(e) if is_not_running(&e) => Event::DaemonGone,
-        Err(e) => Event::Unreachable(describe(&e)),
-    }
-}
-
-async fn get_all(conn: &Connection) -> zbus::Result<Option<HashMap<String, OwnedVariant>>> {
-    let props = fdo::PropertiesProxy::builder(conn)
-        .destination(BUS_NAME)
-        .path(OBJECT_PATH)
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await?;
-    props
-        .inner()
-        .call_with_flags("GetAll", MethodFlags::NO_AUTO_START, &(INTERFACE,))
-        .await
-}
-
 /// Follows the daemon until `send` returns `false` (the window is gone) or
 /// the connection closes. Every change is passed to `send` as an [`Event`].
 ///
+/// `GetAll` is sent as a plain message and its reply read from the same
+/// stream as the signals, so [`Follower`] sees them in the order the bus
+/// delivered them.
+///
 /// # Errors
 ///
-/// If the match rules cannot be added.
+/// If the match rules cannot be added or `GetAll` cannot be sent.
 pub async fn watch(conn: &Connection, mut send: impl FnMut(Event) -> bool) -> zbus::Result<()> {
-    // The stream exists before the rules, so no signal is missed between
-    // adding them and the first read.
+    // The stream exists before the rules and the first read, so nothing is
+    // missed in between.
     let mut stream = MessageStream::from(conn);
     let dbus = fdo::DBusProxy::new(conn).await?;
     dbus.add_match_rule(
@@ -93,8 +85,9 @@ pub async fn watch(conn: &Connection, mut send: impl FnMut(Event) -> bool) -> zb
             .build()?,
     )
     .await?;
-    // `sender` with the well-known name: the bus delivers only what its
-    // current owner sends, so no other client can fake the daemon's signals.
+    // `sender` with the well-known name: the bus routes broadcasts from the
+    // name's current owner only. Signals sent straight to the window bypass
+    // match rules; `classify` ignores those.
     dbus.add_match_rule(
         MatchRule::builder()
             .msg_type(Type::Signal)
@@ -104,70 +97,28 @@ pub async fn watch(conn: &Connection, mut send: impl FnMut(Event) -> bool) -> zb
     )
     .await?;
 
-    for event in resync(conn, &mut stream).await {
-        if !send(event) {
-            return Ok(());
-        }
-    }
+    let mut follower = Follower::default();
+    read(conn, &mut follower).await?;
     while let Some(message) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
         let Ok(message) = message else { continue };
-        let events = match classify(&message) {
-            None => continue,
-            Some(
-                Incoming::OwnerChanged { running: true }
-                | Incoming::PropertiesChanged {
-                    invalidated: true, ..
-                },
-            ) => resync(conn, &mut stream).await,
-            Some(Incoming::OwnerChanged { running: false }) => vec![Event::DaemonGone],
-            Some(Incoming::PropertiesChanged { update, .. }) => vec![Event::Changed(update)],
-            Some(Incoming::ClipSaved(path)) => vec![Event::ClipSaved(path)],
-            Some(Incoming::SaveFailed(reason)) => vec![Event::SaveFailed(reason)],
-        };
-        for event in events {
-            if !send(event) {
-                return Ok(());
+        match follower.handle(&message) {
+            None => {}
+            Some(Action::Emit(event)) => {
+                if !send(event) {
+                    return Ok(());
+                }
             }
+            Some(Action::Read) => read(conn, &mut follower).await?,
         }
     }
     Ok(())
 }
 
-/// Reads all properties, then handles what arrived meanwhile. Property
-/// changes queued before the reply are older than the snapshot and dropped;
-/// save signals are kept; an owner change means reading again.
-///
-/// zbus's reader hands messages over in the order they arrived, so every
-/// signal sent before the `GetAll` reply is already queued in `stream` when
-/// the reply is in.
-async fn resync(conn: &Connection, stream: &mut MessageStream) -> Vec<Event> {
-    loop {
-        let mut events = vec![read_all(conn).await];
-        let mut again = false;
-        for message in drain(stream) {
-            match classify(&message) {
-                Some(Incoming::OwnerChanged { .. }) => again = true,
-                Some(Incoming::ClipSaved(path)) => events.push(Event::ClipSaved(path)),
-                Some(Incoming::SaveFailed(reason)) => events.push(Event::SaveFailed(reason)),
-                Some(Incoming::PropertiesChanged { .. }) | None => {}
-            }
-        }
-        if !again {
-            return events;
-        }
-    }
-}
-
-/// Messages already queued in `stream`, without waiting for more.
-fn drain(stream: &mut MessageStream) -> Vec<Message> {
-    let mut cx = Context::from_waker(Waker::noop());
-    let mut messages = Vec::new();
-    while let Poll::Ready(Some(message)) = Pin::new(&mut *stream).poll_next(&mut cx) {
-        if let Ok(message) = message {
-            messages.push(message);
-        }
-    }
-    messages
+/// Sends a `GetAll` (with `NO_AUTO_START`) and tells `follower` its serial.
+async fn read(conn: &Connection, follower: &mut Follower) -> zbus::Result<()> {
+    let call = get_all_call()?;
+    follower.reading(call.primary_header().serial_num());
+    conn.send(&call).await
 }
 
 #[cfg(test)]
@@ -185,6 +136,7 @@ mod tests {
     use zbus::object_server::SignalEmitter;
 
     use super::*;
+    use crate::dbus::INTERFACE;
     use crate::model::{PropertyUpdate, Status};
 
     const TIMEOUT: Duration = Duration::from_secs(10);
@@ -351,7 +303,15 @@ mod tests {
             return;
         };
         let conn = bus.connect();
-        assert_eq!(zbus::block_on(read_all(&conn)), Event::DaemonGone);
+        let watcher = conn.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = zbus::block_on(watch(&watcher, |event| tx.send(event).is_ok()));
+        });
+        assert_eq!(
+            rx.recv_timeout(TIMEOUT).expect("an event"),
+            Event::DaemonGone
+        );
         std::thread::sleep(Duration::from_millis(300));
         assert!(!bus.activated().exists(), "GetAll activated the daemon");
 

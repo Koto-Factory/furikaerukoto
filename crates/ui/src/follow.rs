@@ -1,0 +1,304 @@
+//! Following the daemon on one ordered message stream: the window sends
+//! `GetAll` itself and reads its reply from the same stream as the signals,
+//! so it knows exactly which property changes the snapshot already holds.
+//!
+//! D-Bus delivers one sender's messages in order. A `PropertiesChanged`
+//! before the `GetAll` reply is older than the snapshot and dropped; one
+//! after it is newer and applied.
+
+use std::num::NonZeroU32;
+
+use zbus::Message;
+use zbus::message::Type;
+
+use crate::dbus::{Incoming, classify, describe, is_not_running, status_from_all};
+use crate::model::Event;
+
+/// What the watcher has to do for a message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Pass this to the window.
+    Emit(Event),
+    /// Send a new `GetAll` and tell [`Follower::reading`] its serial.
+    Read,
+}
+
+/// Keeps track of the outstanding `GetAll` and whether the window has a
+/// snapshot to apply changes to.
+#[derive(Debug, Default)]
+pub struct Follower {
+    pending: Option<NonZeroU32>,
+    have_snapshot: bool,
+}
+
+impl Follower {
+    /// A `GetAll` with this serial was sent. A reply to an earlier one is
+    /// ignored from now on.
+    pub fn reading(&mut self, serial: NonZeroU32) {
+        self.pending = Some(serial);
+    }
+
+    /// What to do for `message`; `None` if it doesn't matter.
+    pub fn handle(&mut self, message: &Message) -> Option<Action> {
+        match message.message_type() {
+            Type::MethodReturn | Type::Error => return self.reply(message),
+            Type::Signal => {}
+            Type::MethodCall => return None,
+        }
+        match classify(message)? {
+            Incoming::OwnerChanged { running: true } => Some(Action::Read),
+            Incoming::OwnerChanged { running: false } => {
+                // A reply still on its way came from the daemon that left.
+                self.pending = None;
+                self.have_snapshot = false;
+                Some(Action::Emit(Event::DaemonGone))
+            }
+            Incoming::PropertiesChanged { .. } if self.pending.is_some() => None,
+            Incoming::PropertiesChanged {
+                update,
+                invalidated,
+            } => {
+                if invalidated || !self.have_snapshot {
+                    Some(Action::Read)
+                } else {
+                    Some(Action::Emit(Event::Changed(update)))
+                }
+            }
+            Incoming::ClipSaved(path) => Some(Action::Emit(Event::ClipSaved(path))),
+            Incoming::SaveFailed(reason) => Some(Action::Emit(Event::SaveFailed(reason))),
+        }
+    }
+
+    fn reply(&mut self, message: &Message) -> Option<Action> {
+        let serial = message.header().reply_serial()?;
+        if self.pending != Some(serial) {
+            return None;
+        }
+        self.pending = None;
+        let event = if message.message_type() == Type::Error {
+            let e = zbus::Error::from(message.clone());
+            if is_not_running(&e) {
+                Event::DaemonGone
+            } else {
+                Event::Unreachable(describe(&e))
+            }
+        } else {
+            match message.body().deserialize() {
+                Ok((all,)) => match status_from_all(all) {
+                    Ok(status) => Event::Snapshot(status),
+                    Err(reason) => Event::Unreachable(reason),
+                },
+                Err(e) => Event::Unreachable(format!("the daemon sent unreadable properties: {e}")),
+            }
+        };
+        self.have_snapshot = matches!(event, Event::Snapshot(_));
+        Some(Action::Emit(event))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use zbus::{OwnedVariant, Variant};
+
+    use super::*;
+    use crate::dbus::{BUS, BUS_NAME, BUS_PATH, INTERFACE, OBJECT_PATH, get_all_call};
+    use crate::model::{PropertyUpdate, Status};
+
+    const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+
+    fn value<'a>(v: impl Into<Variant<'a>>) -> OwnedVariant {
+        OwnedVariant::try_from(v.into()).unwrap()
+    }
+
+    fn status(state: &str) -> Status {
+        Status {
+            state: state.into(),
+            buffered_seconds: 1.0,
+            buffered_bytes: 10,
+            last_error: String::new(),
+        }
+    }
+
+    fn all(state: &str) -> HashMap<String, OwnedVariant> {
+        HashMap::from([
+            ("State".to_owned(), value(state)),
+            ("BufferedSeconds".to_owned(), value(1.0_f64)),
+            ("BufferedBytes".to_owned(), value(10_u64)),
+            ("LastError".to_owned(), value("")),
+        ])
+    }
+
+    fn changed(state: &str) -> Message {
+        let changed = HashMap::from([("State".to_owned(), value(state))]);
+        Message::signal(OBJECT_PATH, PROPERTIES, "PropertiesChanged")
+            .build(&(INTERFACE, changed, Vec::<String>::new()))
+            .unwrap()
+    }
+
+    fn state_update(state: &str) -> Event {
+        Event::Changed(PropertyUpdate {
+            state: Some(state.into()),
+            ..PropertyUpdate::default()
+        })
+    }
+
+    fn owner(new: &str) -> Message {
+        Message::signal(BUS_PATH, BUS, "NameOwnerChanged")
+            .build(&(BUS_NAME, "", new))
+            .unwrap()
+    }
+
+    fn clip_saved(path: &str) -> Message {
+        Message::signal(OBJECT_PATH, INTERFACE, "ClipSaved")
+            .build(&(path,))
+            .unwrap()
+    }
+
+    /// Sends a `GetAll` and returns the call.
+    fn read(follower: &mut Follower) -> Message {
+        let call = get_all_call().unwrap();
+        follower.reading(call.primary_header().serial_num());
+        call
+    }
+
+    fn reply(call: &Message, state: &str) -> Message {
+        Message::method_return(&call.header())
+            .build(&(all(state),))
+            .unwrap()
+    }
+
+    fn error_reply(call: &Message, name: &str) -> Message {
+        Message::error(&call.header(), name)
+            .build(&("no",))
+            .unwrap()
+    }
+
+    #[test]
+    fn drops_changes_before_the_reply_and_applies_those_after() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        assert_eq!(f.handle(&changed("starting")), None);
+        assert_eq!(
+            f.handle(&reply(&call, "starting")),
+            Some(Action::Emit(Event::Snapshot(status("starting"))))
+        );
+        assert_eq!(
+            f.handle(&changed("recording")),
+            Some(Action::Emit(state_update("recording")))
+        );
+    }
+
+    #[test]
+    fn keeps_save_signals_while_reading() {
+        let mut f = Follower::default();
+        let _call = read(&mut f);
+        assert_eq!(
+            f.handle(&clip_saved("/clips/a.mp4")),
+            Some(Action::Emit(Event::ClipSaved("/clips/a.mp4".into())))
+        );
+    }
+
+    #[test]
+    fn a_missing_daemon_is_not_running() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        assert_eq!(
+            f.handle(&error_reply(
+                &call,
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+            )),
+            Some(Action::Emit(Event::DaemonGone))
+        );
+    }
+
+    #[test]
+    fn other_read_errors_are_shown() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        assert_eq!(
+            f.handle(&error_reply(
+                &call,
+                "org.freedesktop.DBus.Error.AccessDenied"
+            )),
+            Some(Action::Emit(Event::Unreachable(
+                "org.freedesktop.DBus.Error.AccessDenied: no".into()
+            )))
+        );
+    }
+
+    #[test]
+    fn the_daemon_appearing_means_reading_again() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        assert_eq!(
+            f.handle(&error_reply(
+                &call,
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+            )),
+            Some(Action::Emit(Event::DaemonGone))
+        );
+        assert_eq!(f.handle(&owner(":1.42")), Some(Action::Read));
+    }
+
+    #[test]
+    fn the_daemon_leaving_is_not_running_and_drops_a_pending_reply() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        assert_eq!(f.handle(&owner("")), Some(Action::Emit(Event::DaemonGone)));
+        assert_eq!(f.handle(&reply(&call, "recording")), None);
+    }
+
+    #[test]
+    fn only_the_latest_read_counts() {
+        let mut f = Follower::default();
+        let first = read(&mut f);
+        let second = read(&mut f);
+        assert_eq!(f.handle(&reply(&first, "starting")), None);
+        assert_eq!(
+            f.handle(&reply(&second, "recording")),
+            Some(Action::Emit(Event::Snapshot(status("recording"))))
+        );
+    }
+
+    #[test]
+    fn changes_without_a_snapshot_mean_reading_again() {
+        // After a failed read (or before any), a change shows the daemon is
+        // there: read again instead of staying stale.
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        assert_eq!(
+            f.handle(&error_reply(&call, "org.freedesktop.DBus.Error.NoReply")),
+            Some(Action::Emit(Event::Unreachable(
+                "org.freedesktop.DBus.Error.NoReply: no".into()
+            )))
+        );
+        assert_eq!(f.handle(&changed("recording")), Some(Action::Read));
+    }
+
+    #[test]
+    fn invalidated_properties_mean_reading_again() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        f.handle(&reply(&call, "recording"));
+        let invalidated = Message::signal(OBJECT_PATH, PROPERTIES, "PropertiesChanged")
+            .build(&(
+                INTERFACE,
+                HashMap::<String, OwnedVariant>::new(),
+                vec!["State".to_owned()],
+            ))
+            .unwrap();
+        assert_eq!(f.handle(&invalidated), Some(Action::Read));
+    }
+
+    #[test]
+    fn replies_to_other_calls_are_ignored() {
+        let mut f = Follower::default();
+        let _call = read(&mut f);
+        let other = Message::method_call(OBJECT_PATH, "Save")
+            .build(&())
+            .unwrap();
+        assert_eq!(f.handle(&reply(&other, "recording")), None);
+    }
+}

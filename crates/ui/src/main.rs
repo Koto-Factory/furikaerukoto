@@ -6,6 +6,7 @@
 mod bridge;
 mod config;
 mod dbus;
+mod follow;
 mod model;
 mod watch;
 

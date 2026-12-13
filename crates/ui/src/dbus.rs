@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use zbus::message::Type;
+use std::time::Duration;
+
+use zbus::message::{Flags, Type};
 use zbus::names::ErrorName;
 use zbus::{Message, OwnedVariant, fdo};
 
@@ -15,6 +17,9 @@ pub const BUS_NAME: &str = "fyi.yoroi.Furikaerukoto";
 pub const OBJECT_PATH: &str = "/fyi/yoroi/Furikaerukoto";
 /// Interface name, major version included.
 pub const INTERFACE: &str = "fyi.yoroi.Furikaerukoto1";
+
+/// How long `Save` may take before the window reports it as failed.
+pub const SAVE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// The message bus itself.
@@ -85,13 +90,32 @@ pub fn update_from_changed(changed: HashMap<String, OwnedVariant>) -> PropertyUp
     update
 }
 
+/// The `GetAll` call for the daemon's properties, with `NO_AUTO_START` so a
+/// read never starts the daemon (ADR 0006).
+///
+/// # Errors
+///
+/// Never in practice: the names are constants.
+pub fn get_all_call() -> zbus::Result<Message> {
+    Message::method_call(OBJECT_PATH, "GetAll")
+        .destination(BUS_NAME)
+        .interface(PROPERTIES)
+        .with_flags(Flags::NO_AUTO_START)
+        .build(&(INTERFACE,))
+}
+
 /// What a message means to the window; `None` for everything else.
+///
+/// Signals with a destination are ignored: any client can send a signal
+/// straight to the window, past its match rules. The daemon's signals and
+/// `NameOwnerChanged` are broadcast, and the bus delivers broadcasts only
+/// through the window's match rules, which name the sender.
 #[must_use]
 pub fn classify(message: &Message) -> Option<Incoming> {
-    if message.message_type() != Type::Signal {
+    let header = message.header();
+    if message.message_type() != Type::Signal || header.destination().is_some() {
         return None;
     }
-    let header = message.header();
     let path = header.path()?.as_str();
     let interface = header.interface()?.as_str();
     let member = header.member()?.as_str();
@@ -161,6 +185,12 @@ pub fn describe(e: &zbus::Error) -> String {
 pub fn describe_save_error(e: &zbus::Error) -> String {
     if is_not_running(e) {
         return "the daemon is not running and could not be started".to_owned();
+    }
+    if matches!(e, zbus::Error::InputOutput(io) if io.kind() == std::io::ErrorKind::TimedOut) {
+        return format!(
+            "the daemon did not answer within {} s",
+            SAVE_TIMEOUT.as_secs()
+        );
     }
     own_message(e)
 }
@@ -360,6 +390,51 @@ mod tests {
 
         let msg = signal(OBJECT_PATH, INTERFACE, "ClipSaved", &(7_u32,));
         assert_eq!(classify(&msg), None);
+    }
+
+    #[test]
+    fn ignores_signals_sent_straight_to_the_window() {
+        let directed = Message::signal(OBJECT_PATH, INTERFACE, "ClipSaved")
+            .destination(":1.5")
+            .build(&("/clips/fake.mp4",))
+            .unwrap();
+        assert_eq!(classify(&directed), None);
+
+        let directed = Message::signal(BUS_PATH, BUS, "NameOwnerChanged")
+            .destination(":1.5")
+            .build(&(BUS_NAME, ":1.42", ""))
+            .unwrap();
+        assert_eq!(classify(&directed), None);
+    }
+
+    #[test]
+    fn get_all_never_starts_the_daemon() {
+        let call = get_all_call().unwrap();
+        let header = call.header();
+        assert!(
+            header
+                .primary()
+                .flags()
+                .contains(zbus::message::Flags::NO_AUTO_START)
+        );
+        assert_eq!(header.destination().unwrap().as_str(), BUS_NAME);
+        assert_eq!(header.path().unwrap().as_str(), OBJECT_PATH);
+        assert_eq!(header.interface().unwrap().as_str(), PROPERTIES);
+        assert_eq!(header.member().unwrap().as_str(), "GetAll");
+        let (interface,): (String,) = call.body().deserialize().unwrap();
+        assert_eq!(interface, INTERFACE);
+    }
+
+    #[test]
+    fn a_save_that_times_out_says_so() {
+        let e = zbus::Error::from(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timed out",
+        ));
+        assert_eq!(
+            describe_save_error(&e),
+            "the daemon did not answer within 60 s"
+        );
     }
 
     #[test]

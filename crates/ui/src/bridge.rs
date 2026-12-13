@@ -139,12 +139,7 @@ impl qobject::DaemonStatus {
         self.as_mut().apply(Event::SaveStarted);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let result = zbus::block_on(async {
-                let conn = zbus::Connection::session()
-                    .await
-                    .map_err(|e| format!("cannot connect to the session bus: {e}"))?;
-                watch::save(&conn).await
-            });
+            let result = zbus::block_on(watch::save_on_session_bus());
             let _ = thread.queue(move |obj| obj.apply(Event::SaveReturned(result)));
         });
     }
