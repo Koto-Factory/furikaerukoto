@@ -194,21 +194,36 @@ pub fn describe(spec: &PipelineSpec) -> String {
             }
             AudioSource::SystemMonitor => format!(
                 "pipewiresrc name=asrc{i} do-timestamp=true stream-properties=\"props,\
-                 stream.capture.sink=true,media.category=Capture,media.role=Music\""
+                 stream.capture.sink=true,media.category=Capture,media.role=Music,\
+                 node.dont-reconnect=false\""
             ),
             AudioSource::Microphone => format!(
                 "pipewiresrc name=asrc{i} do-timestamp=true stream-properties=\"props,\
-                 media.category=Capture,media.role=Communication\""
+                 media.category=Capture,node.dont-reconnect=false\""
             ),
         };
-        d += &format!(
-            " {source} ! queue ! audioconvert ! audioresample \
-             ! audio/x-raw,rate=48000,channels=2 ! avenc_aac name=aenc{i} bitrate={AAC_BITRATE} \
-             ! aacparse ! appsink name={} sync=false",
-            audio_sink(i)
-        );
+        d += &format!(" {source} ! queue ! {}", audio_encode_chain(i));
     }
     d
+}
+
+/// Raw audio of track `i` to its `appsink`: 48 kHz stereo, gaps filled
+/// with silence, AAC. A gap (default device switched, source stalled)
+/// would otherwise become a hole in the AAC timestamps, and MP4 players
+/// play AAC samples back to back, so everything after it would be out of
+/// sync (#13). Drift between timestamps and sample count is corrected once
+/// it reaches 10 ms, under one AAC frame (ADR 0002); `PipeWire`'s
+/// timestamps stayed within 0.05 ms of the sample count over 20 s here, so
+/// jitter doesn't trigger it; clock drift does, every few minutes at tens
+/// of ppm, by 10 ms each time.
+#[must_use]
+pub fn audio_encode_chain(i: usize) -> String {
+    format!(
+        "audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 \
+         ! audiorate tolerance=10000000 skip-to-first=true ! avenc_aac name=aenc{i} bitrate={AAC_BITRATE} \
+         ! aacparse ! appsink name={} sync=false",
+        audio_sink(i)
+    )
 }
 
 #[cfg(test)]
@@ -336,7 +351,11 @@ mod tests {
     fn production_audio_uses_monitor_then_mic() {
         let d = describe(&production_spec());
         let monitor = d.find("stream.capture.sink=true").expect("monitor source");
-        let mic = d.find("media.role=Communication").expect("mic source");
+        let mic = d.find("pipewiresrc name=asrc1").expect("mic source");
+        assert!(
+            !d.contains("media.role=Communication"),
+            "may prefer a Bluetooth HFP node"
+        );
         assert!(monitor < mic, "system audio must be track 0");
         assert!(d.contains("appsink name=audio1 sync=false"));
     }
@@ -449,5 +468,30 @@ mod tests {
         build(&spec);
         assert!(describe(&spec).contains("videotestsrc name=vsrc num-buffers=30 "));
         assert!(!describe(&test_spec()).contains("num-buffers"));
+    }
+
+    #[test]
+    fn audio_gaps_are_filled_before_the_encoder() {
+        let chain = audio_encode_chain(0);
+        let rate = chain.find("audiorate ").expect("audiorate");
+        assert!(rate < chain.find("avenc_aac").unwrap());
+        assert!(describe(&test_spec()).contains(&audio_encode_chain(1)));
+    }
+
+    #[test]
+    fn audio_sources_follow_the_default_device() {
+        // pipewiresrc connects with DONT_RECONNECT, so WirePlumber would
+        // leave the stream on the old device and destroy it when that
+        // device goes away (#13). Both sources opt back in.
+        let d = describe(&production_spec());
+        assert!(!d.contains("target-object"), "{d}");
+        assert_eq!(d.matches("node.dont-reconnect=false").count(), 2, "{d}");
+    }
+
+    #[test]
+    fn audio_drift_is_corrected_below_one_aac_frame() {
+        // ADR 0002: drift < 1 AAC frame (21.3 ms); audiorate's default
+        // tolerance of 40 ms would let it reach 40 ms.
+        assert!(audio_encode_chain(0).contains("audiorate tolerance=10000000 skip-to-first=true"));
     }
 }
