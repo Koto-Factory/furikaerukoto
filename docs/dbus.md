@@ -110,7 +110,8 @@ tests.
 `app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
 with absolute paths. It enables the unit (the daemon starts with the next
 graphical session) but does not start it. `--uninstall` removes exactly
-those files; config, token and clips stay.
+those files; config, token and clips stay. It also removes the `.desktop` file, so a
+development `cargo run` fails `Register` until it is installed again.
 
 ```bash
 scripts/install-user.sh
@@ -157,11 +158,11 @@ activation, so once the activation file is installed (#18), `save` starts a
 missing daemon; that first save fails with `NotRecording` because the buffer
 is still empty.
 
-Or with `busctl`:
+Or with `busctl` (`--auto-start=no` on reads, or they start the daemon once the activation file is installed; only `Save` should, ADR 0006):
 
 ```bash
-busctl --user introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
-busctl --user get-property fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 State
+busctl --user --auto-start=no introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
+busctl --user --auto-start=no get-property fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 State
 busctl --user call fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto fyi.yoroi.Furikaerukoto1 Save
 busctl --user monitor fyi.yoroi.Furikaerukoto
 ```

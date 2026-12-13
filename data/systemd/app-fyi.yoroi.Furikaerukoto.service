@@ -8,6 +8,9 @@ Description=furikaerukoto instant-replay daemon
 Documentation=https://github.com/Daniel-Fuerst/furikaerukoto
 # Capture needs the Wayland session, PipeWire and the portal.
 PartOf=graphical-session.target
+# Activation without a session (SSH, TTY) must fail, not leave a daemon
+# stuck in `error` that the later login won't restart.
+Requisite=graphical-session.target
 After=graphical-session.target pipewire.service xdg-desktop-portal.service
 Wants=pipewire.service
 # A crash loop would show the portal picker again and again.

@@ -55,6 +55,9 @@ fn unit_restarts_on_failure_and_starts_with_the_session() {
     assert_eq!(value(&unit, "Restart"), "on-failure");
     assert_eq!(value(&unit, "WantedBy"), "graphical-session.target");
     assert_eq!(value(&unit, "PartOf"), "graphical-session.target");
+    // D-Bus activation without a session must fail, not start a daemon
+    // that sits in `error` (ADR 0006).
+    assert_eq!(value(&unit, "Requisite"), "graphical-session.target");
     let burst: u32 = value(&unit, "StartLimitBurst").parse().unwrap();
     assert!(burst <= 5, "a crash loop must stop early");
 }

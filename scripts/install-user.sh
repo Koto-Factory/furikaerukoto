@@ -24,7 +24,8 @@ UNIT=app-$APP_ID.service
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 case $DATA in /*) ;; *) DATA=$HOME/.local/share ;; esac
 BIN=$HOME/.local/bin
-REPO=$(cd "$(dirname "$0")/.." && pwd)
+REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+TARGET=$REPO/target
 
 DESKTOP_FILE=$DATA/applications/$APP_ID.desktop
 UNIT_FILE=$DATA/systemd/user/$UNIT
@@ -40,12 +41,20 @@ uninstall() {
 
 install_with_bindir() { # src dst
     mkdir -p "$(dirname "$2")"
-    case $BIN in *'#'*) echo "cannot install under a path with '#': $BIN" >&2; exit 1 ;; esac
     sed "s#@bindir@#$BIN#g" "$1" >"$2.tmp"
     chmod 644 "$2.tmp"
     mv "$2.tmp" "$2"
     echo "installed $2"
 }
+
+# The path goes into sed, a systemd unit (% and $ are special), a D-Bus
+# service file and a quoted .desktop Exec: allow only plain characters.
+case $BIN in
+    *[!A-Za-z0-9/._\ -]*)
+        echo "unsupported characters in $BIN; use a path of letters, digits, / . _ - and spaces" >&2
+        exit 1
+        ;;
+esac
 
 if [ "${1:-}" = --uninstall ]; then
     uninstall
@@ -55,20 +64,25 @@ elif [ $# -ne 0 ]; then
     exit 2
 fi
 
-cargo build --release --locked --manifest-path "$REPO/Cargo.toml" \
+# An explicit target dir: CARGO_TARGET_DIR would otherwise build elsewhere
+# and old binaries in target/release could be installed.
+cargo build --release --locked --manifest-path "$REPO/Cargo.toml" --target-dir "$TARGET" \
     -p furikaerukoto-daemon -p furikaerukoto-cli
 mkdir -p "$BIN"
 for exe in furikaerukoto-daemon furikaerukoto; do
-    install -m 755 "$REPO/target/release/$exe" "$BIN/$exe"
+    install -m 755 "$TARGET/release/$exe" "$BIN/$exe"
     echo "installed $BIN/$exe"
 done
 # The UI is optional: it needs Qt 6 and Kirigami to build (#17).
-if cargo build --release --locked --manifest-path "$REPO/Cargo.toml" -p furikaerukoto-ui \
-    && [ -x "$REPO/target/release/furikaerukoto-ui" ]; then
-    install -m 755 "$REPO/target/release/furikaerukoto-ui" "$BIN/furikaerukoto-ui"
+if cargo build --release --locked --manifest-path "$REPO/Cargo.toml" --target-dir "$TARGET" \
+    -p furikaerukoto-ui \
+    && [ -x "$TARGET/release/furikaerukoto-ui" ]; then
+    install -m 755 "$TARGET/release/furikaerukoto-ui" "$BIN/furikaerukoto-ui"
     echo "installed $BIN/furikaerukoto-ui"
 else
-    echo "skipped furikaerukoto-ui (build failed)" >&2
+    # Never leave an old UI that may speak an outdated D-Bus API.
+    rm -f "$BIN/furikaerukoto-ui"
+    echo "skipped furikaerukoto-ui (build failed; needs Qt 6 and Kirigami)" >&2
 fi
 
 install_with_bindir "$REPO/data/$APP_ID.desktop.in" "$DESKTOP_FILE"
@@ -78,5 +92,10 @@ install_with_bindir "$REPO/data/dbus/$APP_ID.service" "$DBUS_FILE"
 systemctl --user daemon-reload
 systemctl --user enable "$UNIT"
 echo
+if systemctl --user is-active --quiet "$UNIT"; then
+    echo "The daemon is running the old build. Restart it to use the new one:"
+    echo "  systemctl --user restart $UNIT"
+    exit 0
+fi
 echo "The daemon starts at your next login. To start it now:"
 echo "  systemctl --user start $UNIT"
