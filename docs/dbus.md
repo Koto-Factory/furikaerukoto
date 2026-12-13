@@ -147,6 +147,15 @@ that runs `furikaerukoto save` (KDE: System Settings → Shortcuts → Add New
 → Command; Hyprland: `bind = CTRL SHIFT, F9, exec, furikaerukoto save`;
 Sway: `bindsym Ctrl+Shift+F9 exec furikaerukoto save`).
 
+## Notifications
+
+The daemon shows a desktop notification (`org.freedesktop.Notifications`,
+#19) when a clip is saved (from the hotkey, the CLI or the UI), when a save
+fails, and when capture stops (`State` → `error`). Failures are critical,
+so they stay until dismissed. `[notifications] enabled = false` in
+`config.toml` turns them off. Without a notification server the daemon
+logs the failure and carries on; notifications never delay a save.
+
 ## Trying it
 
 The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or

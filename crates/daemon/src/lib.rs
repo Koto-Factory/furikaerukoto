@@ -14,9 +14,12 @@ pub mod token;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::status::State;
+use notify::Notice;
 use zbus::connection::Builder;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
@@ -71,13 +74,19 @@ impl Recorder for IdleRecorder {
 pub struct Service<R: Recorder> {
     recorder: Arc<R>,
     reported: Mutex<RecorderStatus>,
+    /// Desktop notifications (#19); off until the config is read.
+    notifications: AtomicBool,
 }
 
 impl<R: Recorder> Service<R> {
     /// Wraps `recorder`, taking its first snapshot.
     pub fn new(recorder: Arc<R>) -> Self {
         let reported = Mutex::new(recorder.status());
-        Self { recorder, reported }
+        Self {
+            recorder,
+            reported,
+            notifications: AtomicBool::new(false),
+        }
     }
 
     fn reported(&self) -> RecorderStatus {
@@ -93,25 +102,47 @@ impl<R: Recorder> Service<R> {
         match result {
             Ok(path) => {
                 let path = path.to_string_lossy().into_owned();
+                self.notify(emitter, Notice::Saved(path.clone()));
                 Self::clip_saved(emitter, &path).await?;
                 Ok(path)
             }
             Err(e) => {
+                self.notify(emitter, Notice::SaveFailed(e.to_string()));
                 Self::save_failed(emitter, &e.to_string()).await?;
                 Err(e.into())
             }
         }
     }
 
+    /// Sends `notice` if notifications are on, on a thread of its own: a
+    /// slow or missing notification server never delays a save or a
+    /// property update. Failures are logged.
+    fn notify(&self, emitter: &SignalEmitter<'_>, notice: Notice) {
+        if !self.notifications.load(Ordering::Relaxed) {
+            return;
+        }
+        let conn = emitter.connection().clone();
+        std::thread::spawn(move || {
+            if let Err(e) = zbus::block_on(notify::send(&conn, &notice)) {
+                eprintln!("furikaerukoto-daemon: cannot show a notification: {e}");
+            }
+        });
+    }
+
     /// Takes a new snapshot and emits `PropertiesChanged` for what changed.
     async fn update(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
         let newer = self.recorder.status();
-        let changes = {
+        let (changes, stopped) = {
             let mut reported = self.reported.lock().expect("snapshot lock");
             let changes = reported.changes(&newer);
+            let stopped = changes.state && newer.status.state() == State::Error;
+            let reason = newer.status.last_error().to_owned();
             *reported = newer;
-            changes
+            (changes, stopped.then_some(reason))
         };
+        if let Some(reason) = stopped {
+            self.notify(emitter, Notice::CaptureStopped(reason));
+        }
         if changes.state {
             self.state_changed(emitter).await?;
         }
@@ -255,4 +286,21 @@ pub async fn save_and_signal<R: Recorder>(conn: &Connection) -> Result<String, S
             ServiceError::NotRecording(m) | ServiceError::SaveFailed(m) => m,
             ServiceError::ZBus(e) => e.to_string(),
         })
+}
+
+/// Turns desktop notifications on or off (`[notifications] enabled`, #19).
+///
+/// # Errors
+/// If the service is not served on `conn`.
+pub async fn set_notifications<R: Recorder>(conn: &Connection, enabled: bool) -> zbus::Result<()> {
+    let iface = conn
+        .object_server()
+        .interface::<_, Service<R>>(OBJECT_PATH)
+        .await?;
+    iface
+        .get()
+        .await
+        .notifications
+        .store(enabled, Ordering::Relaxed);
+    Ok(())
 }
