@@ -11,6 +11,7 @@ and is added only after the lead approves it.
 | `gstreamer` 0.25 | `crates/capture` | Pipelines, clock, segments / running time (ADR 0004) | MIT OR Apache-2.0 | 2026-12-13 |
 | `gstreamer-app` 0.25 | `crates/capture` | `appsink`/`appsrc`: packets into the ring buffer and out to the muxer | MIT OR Apache-2.0 | 2026-12-13 |
 | `ashpd` 0.14 (`default-features = false`, `async-io`, `screencast`) | `crates/capture` | ScreenCast portal, restore token, `Registry.Register` (ADR 0005) | MIT | 2026-12-13 |
+| `jiff` 1.1 (default features) | `crates/daemon` (`clip_files::local_now`) | Local wall-clock time for clip names (#15), with the system tz database (`/etc/localtime`, `/usr/share/zoneinfo`); std has no time zones and `libc::localtime_r` would need `unsafe`. Maintenance checked 2026-12-13: 1.1.1 released 2026-12-09, PRs merged up to 2026-12-12 (BurntSushi); 359 M downloads, 170 M in 90 days. On Linux it builds only `jiff` and `jiff-core`; the other lockfile entries are platform-specific or optional. | Unlicense OR MIT | 2026-12-13 (delegated, lead session) |
 
 ## System packages
 

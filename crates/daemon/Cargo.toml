@@ -10,3 +10,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+furikaerukoto-core = { path = "../core" }
+jiff = "1.1.1"
