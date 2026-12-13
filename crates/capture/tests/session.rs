@@ -141,7 +141,7 @@ fn audio_with_gaps_comes_out_contiguous() {
 
     let total: u64 = ends.iter().map(|e| e.1).sum();
     assert!(
-        total >= 990_000_000,
+        total >= 1_990_000_000,
         "only {total} ns of audio: the hole stayed"
     );
     for w in ends.windows(2) {

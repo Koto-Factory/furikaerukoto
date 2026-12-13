@@ -88,6 +88,7 @@ impl Capture {
             caps: Mutex::new(vec![None; tracks + 1]),
             dropped: AtomicU64::new(0),
             error: Mutex::new(None),
+            audio_errors: Mutex::new(Vec::new()),
             last_video: Mutex::new(None),
             started: Mutex::new(Instant::now()),
         });
@@ -135,6 +136,12 @@ impl Capture {
             }
         };
         stalled.then(|| STREAM_STALLED.to_owned())
+    }
+
+    /// Audio sources that failed (each loses its track; capture goes on).
+    #[must_use]
+    pub fn audio_errors(&self) -> Vec<String> {
+        lock(&self.shared.audio_errors).clone()
     }
 
     /// How long without a video packet counts as a stall (default
@@ -251,6 +258,8 @@ struct Shared {
     caps: Mutex<Vec<Option<gst::Caps>>>,
     dropped: AtomicU64,
     error: Mutex<Option<String>>,
+    /// Failures of single audio sources; not fatal.
+    audio_errors: Mutex<Vec<String>>,
     /// When the last video packet was stored.
     last_video: Mutex<Option<Instant>>,
     /// When the pipeline was (re)started.
@@ -288,7 +297,25 @@ fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, Cap
         let reason = match message.view() {
             gst::MessageView::Error(e) => {
                 let debug = e.debug().map(|d| format!(" ({d})")).unwrap_or_default();
-                Some(format!("{}{debug}", e.error()))
+                let reason = format!("{}{debug}", e.error());
+                // An audio source that fails (no microphone, device gone)
+                // loses its track only; video and the other track go on
+                // (ADR 0007: an absent track is left out).
+                let src = message
+                    .src()
+                    .map(|s| s.name().to_string())
+                    .unwrap_or_default();
+                if src.starts_with("asrc") {
+                    eprintln!(
+                        "furikaerukoto: audio source {src} failed, its track stays empty: {reason}"
+                    );
+                    if let Some(shared) = weak.upgrade() {
+                        lock(&shared.audio_errors).push(format!("{src}: {reason}"));
+                    }
+                    None
+                } else {
+                    Some(reason)
+                }
             }
             // A live capture never ends on its own: the stream is gone.
             gst::MessageView::Eos(_) => Some(STREAM_ENDED.to_owned()),
@@ -541,6 +568,26 @@ mod tests {
         let capture = Capture::start(s, config()).unwrap();
         sleep(Duration::from_millis(1500));
         assert_eq!(capture.error().as_deref(), Some(STREAM_ENDED));
+    }
+
+    #[test]
+    fn audio_source_errors_are_not_fatal() {
+        let capture = Capture::start(spec(2), config()).unwrap();
+        sleep(Duration::from_millis(300));
+        let mic = capture.pipeline.by_name("asrc1").unwrap();
+        let error =
+            gst::message::Error::builder(gst::ResourceError::NotFound, "no target node available")
+                .src(&mic)
+                .build();
+        capture.pipeline.bus().unwrap().post(error).unwrap();
+        sleep(Duration::from_millis(300));
+        assert_eq!(capture.error(), None, "video and the other track go on");
+        assert_eq!(capture.audio_errors().len(), 1);
+        assert!(capture.audio_errors()[0].contains("no target node available"));
+        // Video still flows.
+        let before = capture.buffer().lock().unwrap().video().len();
+        sleep(Duration::from_millis(300));
+        assert!(capture.buffer().lock().unwrap().video().len() > before);
     }
 
     /// Dev system only (needs a VA-API GPU): `cargo test -- --ignored`.

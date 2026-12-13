@@ -111,10 +111,20 @@ these titles: **System** (the default output's monitor) and **Microphone**
 switch them off; a track that is off, or silent for the whole clip, is
 left out, and the titles say which is which (ADR 0007).
 
-Neither source is pinned to a device, so when the default output or input
-changes (a headset is plugged in), PipeWire's session manager moves the
-stream to the new default. The short gap during the switch is filled with
-silence (`audiorate`), so the audio after it stays in sync.
+Neither source is pinned to a device, and both set
+`node.dont-reconnect=false` (`pipewiresrc` otherwise connects with
+`DONT_RECONNECT`), so when the default output or input changes (a headset
+is plugged in, or unplugged), WirePlumber moves the stream to the new
+default. The gap during the switch is filled with silence (`audiorate`),
+so the audio after it stays in sync; drift between timestamps and samples
+is corrected at 10 ms, under one AAC frame (ADR 0002).
+
+If an audio source fails while capturing (for example its device is gone
+and nothing replaces it), its track stays empty and is left out of clips;
+video and the other track go on. Known limits (#62): with no microphone at
+all, capture may fail to start; a Bluetooth headset as default input is
+switched to its low-quality headset profile while the microphone is
+recorded (set `microphone = false` to avoid that).
 
 ## Trying it
 
