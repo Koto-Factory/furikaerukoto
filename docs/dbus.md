@@ -162,12 +162,13 @@ default. The gap during the switch is filled with silence (`audiorate`),
 so the audio after it stays in sync; drift between timestamps and samples
 is corrected at 10 ms, under one AAC frame (ADR 0002).
 
-If an audio source fails while capturing (for example its device is gone
-and nothing replaces it), its track stays empty and is left out of clips;
-video and the other track go on. Known limits (#62): with no microphone at
-all, capture may fail to start; a Bluetooth headset as default input is
-switched to its low-quality headset profile while the microphone is
-recorded (set `microphone = false` to avoid that).
+While a device is gone and nothing replaces it, the stream waits for a
+reconnect. Known limits (#62): an audio source that reports an error still
+stops capture (ADR 0006); with no microphone at all, capture may fail to
+start; a Bluetooth headset as default input is switched to its low-quality
+headset profile while the microphone is recorded (set `microphone = false`
+to avoid that). A stream moved by hand (pavucontrol, Plasma) is remembered
+by WirePlumber and stays on that device instead of following the default.
 
 ## Trying it
 

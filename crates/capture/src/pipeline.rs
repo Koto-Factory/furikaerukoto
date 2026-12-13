@@ -213,8 +213,9 @@ pub fn describe(spec: &PipelineSpec) -> String {
 /// play AAC samples back to back, so everything after it would be out of
 /// sync (#13). Drift between timestamps and sample count is corrected once
 /// it reaches 10 ms, under one AAC frame (ADR 0002); `PipeWire`'s
-/// timestamps stay within 0.05 ms of the sample count (measured, 20 s), so
-/// this never churns.
+/// timestamps stayed within 0.05 ms of the sample count over 20 s here, so
+/// jitter doesn't trigger it; clock drift does, every few minutes at tens
+/// of ppm, by 10 ms each time.
 #[must_use]
 pub fn audio_encode_chain(i: usize) -> String {
     format!(
