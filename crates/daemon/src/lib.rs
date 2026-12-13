@@ -4,4 +4,5 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
+pub mod clip_files;
 pub mod config;
