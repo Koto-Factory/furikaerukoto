@@ -8,9 +8,18 @@ and is added only after the lead approves it.
 | Crate | Used by | Why | License | Approved |
 |---|---|---|---|---|
 | `criterion` 0.8 (dev, `default-features = false`, `cargo_bench_support`) | `crates/core` benchmarks only | Benchmarks for push, eviction and keyframe lookup (#7); de facto standard (95 M downloads / 90 days). Maintenance checked 2026-12-13: last release 2026-02-04, PRs merged up to 2026-11-24, but one active maintainer. | Apache-2.0 OR MIT | 2026-12-13 |
+| `gstreamer` 0.25 | `crates/capture` | Pipelines, clock, segments / running time (ADR 0004) | MIT OR Apache-2.0 | 2026-12-13 |
+| `gstreamer-app` 0.25 | `crates/capture` | `appsink`/`appsrc`: packets into the ring buffer and out to the muxer | MIT OR Apache-2.0 | 2026-12-13 |
+| `ashpd` 0.14 (`default-features = false`, `async-io`, `screencast`) | `crates/capture` | ScreenCast portal, restore token, `Registry.Register` (ADR 0005) | MIT | 2026-12-13 |
 
 ## System packages
 
 | Package | Used by | Why | Approved |
 |---|---|---|---|
-| _none yet_ | | | |
+| `gstreamer`, `gst-plugins-base-libs` | `capture` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, test sources, `audioconvert` | 2026-12-13 |
+| `gst-plugins-bad-libs` | `capture` (CI, runtime) | `h265parse` | 2026-12-13 |
+| `gst-plugins-good` | `capture` (CI, runtime) | `aacparse`, `mp4mux` | 2026-12-13 |
+| `gst-libav` | `capture` (CI, runtime) | `avenc_aac` (AAC encoder, FFmpeg) | 2026-12-13 |
+| `gst-plugins-bad` (with `x265`, GPL-2.0-or-later) | `capture` (CI only) | `x265enc`: software HEVC encoder for tests, no GPU in CI | 2026-12-13 |
+| `gst-plugin-va` | `capture` (runtime) | `vapostproc`, `vah265enc`: zero-copy VA-API encode | 2026-12-13 |
+| `gst-plugin-pipewire` | `capture` (runtime) | `pipewiresrc` | 2026-12-13 |
