@@ -87,7 +87,19 @@ fails with `NotRecording`.
 
 ## Trying it
 
-With the daemon running:
+With the daemon running, the CLI (#12) covers `Save` and the properties:
+
+```bash
+furikaerukoto save     # prints the clip path; exit 1 on failure
+furikaerukoto status   # state, buffer length and memory use
+```
+
+Exit status: 0 on success, 1 if the daemon failed or is not running, 2 for a
+usage error. `status` reads all properties with one `GetAll`, so they come
+from one snapshot. Calls allow D-Bus activation, so once the activation file
+is installed (#18), `save` can start the daemon.
+
+Or with `busctl`:
 
 ```bash
 busctl --user introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
