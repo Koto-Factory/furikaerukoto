@@ -1,6 +1,6 @@
 # 0006. Capture starts at launch
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-13
 - **Issue:** #48
 - **Amends:** 0001
