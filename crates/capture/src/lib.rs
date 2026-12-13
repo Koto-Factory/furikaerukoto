@@ -1,7 +1,10 @@
 //! GStreamer pipelines: portal/PipeWire video and audio, VA-API encode, appsink
 //! into the core ring buffer, and remux-to-file on save.
 
+pub mod remux;
+
 pub use gstreamer as gst;
+pub use gstreamer_app as gst_app;
 
 /// Elements the CI test pipelines rely on (no GPU, no portal).
 pub const TEST_ELEMENTS: &[&str] = &[
