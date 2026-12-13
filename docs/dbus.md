@@ -105,6 +105,22 @@ tests.
 
 ## Trying it
 
+The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
+`Registry.Register` fails and it stays in `error` (ADR 0005). Its `Exec`
+must name a program that exists (absolute path), or the portal rejects the
+app ID. For a development build:
+
+```bash
+cargo build --release
+sed "s|@bindir@|$PWD/target/release|" data/fyi.yoroi.Furikaerukoto.desktop.in \
+    > ~/.local/share/applications/fyi.yoroi.Furikaerukoto.desktop
+target/release/furikaerukoto-daemon
+```
+
+Without a stored restore token (#14) it shows the screen picker at every
+start.
+
+
 With the daemon running, the CLI (#12) covers `Save` and the properties:
 
 ```bash
