@@ -1,0 +1,12 @@
+[package]
+name = "furikaerukoto-core"
+description = "Pure replay logic: ring buffer, clip selection, timestamps, config model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
