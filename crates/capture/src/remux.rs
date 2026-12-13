@@ -131,7 +131,7 @@ impl std::error::Error for SaveError {
 /// # Errors
 /// See [`SaveError`]. On error nothing is left at `path` or in its directory.
 pub fn save_clip(clip: Clip, path: &Path) -> Result<SavedClip, SaveError> {
-    let temp = TempFile::new(path);
+    let temp = TempFile::create(path)?;
     mux(clip, temp.path())?;
     let bytes = temp.persist(path)?;
     Ok(SavedClip {
@@ -288,17 +288,23 @@ struct TempFile {
 }
 
 impl TempFile {
-    /// `.<name>.<pid>-<n>.part` in the final path's directory: same
-    /// filesystem, so the rename is atomic; unique per save.
-    fn new(target: &Path) -> Self {
+    /// Creates `.<name>.<pid>-<n>.part` in the final path's directory: same
+    /// filesystem, so the rename is atomic; unique per save. Creating it here
+    /// (not in `filesink`) turns a missing or unwritable directory into a
+    /// plain I/O error before any pipeline exists.
+    fn create(target: &Path) -> Result<Self, SaveError> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let name = target.file_name().unwrap_or_default().to_string_lossy();
         let path = target.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()));
-        Self {
+        std::fs::File::create_new(&path).map_err(|source| SaveError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(Self {
             path,
             persisted: false,
-        }
+        })
     }
 
     fn path(&self) -> &Path {

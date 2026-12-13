@@ -4,7 +4,7 @@ mod common;
 
 use common::{FPS, TempDir, audio, probe, video};
 use furikaerukoto_capture::gst;
-use furikaerukoto_capture::remux::{Clip, GstPacket, Track, save_clip};
+use furikaerukoto_capture::remux::{Clip, GstPacket, SaveError, Track, save_clip};
 use furikaerukoto_core::packet::{Nanos, SECOND};
 
 const MS: Nanos = 1_000_000;
@@ -134,4 +134,72 @@ fn overwrites_raw_buffer_timestamps() {
     assert_eq!(probe.tracks.len(), 1);
     assert_eq!(probe.tracks[0].buffers[0].0, 0);
     assert!(probe.duration < 2 * SECOND);
+}
+
+// ---------------------------------------------------------------- failures
+
+#[test]
+fn missing_directory_is_an_io_error_and_leaves_nothing() {
+    let dir = TempDir::new("missing");
+    let path = dir.path().join("no-such-dir").join("clip.mp4");
+
+    let err = save_clip(clip(), &path).unwrap_err();
+
+    assert!(matches!(err, SaveError::Io { .. }), "{err:?}");
+    assert!(dir.entries().is_empty());
+}
+
+#[test]
+fn unwritable_directory_is_an_io_error_and_leaves_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("readonly");
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::File::create(out.join("probe")).is_ok() {
+        // Root (as in a CI container) ignores directory permissions.
+        eprintln!("skipped: directory permissions are not enforced for this user");
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    let err = save_clip(clip(), &out.join("clip.mp4")).unwrap_err();
+
+    assert!(matches!(err, SaveError::Io { .. }), "{err:?}");
+    assert!(std::fs::read_dir(&out).unwrap().next().is_none());
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn muxer_error_after_the_temp_file_was_opened_leaves_nothing() {
+    // `hvc1` without `codec_data`: mp4mux refuses it once data flows, after
+    // filesink has opened the temp file.
+    let dir = TempDir::new("mux-error");
+    let path = dir.path().join("clip.mp4");
+    let mut clip = clip();
+    clip.video.caps = gst::Caps::builder("video/x-h265")
+        .field("stream-format", "hvc1")
+        .field("alignment", "au")
+        .build();
+
+    let err = save_clip(clip, &path).unwrap_err();
+
+    assert!(matches!(err, SaveError::Pipeline(_)), "{err:?}");
+    assert!(dir.entries().is_empty(), "{:?}", dir.entries());
+}
+
+#[test]
+fn failed_rename_removes_the_temp_file() {
+    // The final path is a non-empty directory: everything is written, then
+    // the rename fails.
+    let dir = TempDir::new("rename");
+    let path = dir.path().join("clip.mp4");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("keep"), b"").unwrap();
+
+    let err = save_clip(clip(), &path).unwrap_err();
+
+    assert!(matches!(err, SaveError::Io { .. }), "{err:?}");
+    assert_eq!(dir.entries(), ["clip.mp4"]);
+    assert!(path.is_dir());
 }
