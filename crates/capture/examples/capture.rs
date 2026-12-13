@@ -52,12 +52,20 @@ fn args() -> Args {
     a
 }
 
-/// CPU time of this process in nanoseconds.
+/// CPU time of the whole process (all threads) in nanoseconds, from
+/// `utime + stime` in `/proc/self/stat` (clock ticks of 10 ms on Linux).
 fn cpu_ns() -> u64 {
-    fs::read_to_string("/proc/self/schedstat")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse().ok())
-        .unwrap_or(0)
+    let stat = fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // Fields after the parenthesised command name; utime and stime are
+    // fields 14 and 15 of the whole line, i.e. 12 and 13 after ") ".
+    let rest = stat.rsplit_once(") ").map_or("", |(_, r)| r);
+    let ticks: u64 = rest
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .filter_map(|v| v.parse::<u64>().ok())
+        .sum();
+    ticks * 10_000_000
 }
 
 fn status_mb(field: &str) -> u64 {
