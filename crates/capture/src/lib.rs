@@ -5,6 +5,7 @@ pub use gstreamer as gst;
 pub use gstreamer_app as gst_app;
 
 pub mod packet;
+pub mod pipeline;
 
 /// Elements the CI test pipelines rely on (no GPU, no portal).
 pub const TEST_ELEMENTS: &[&str] = &[
