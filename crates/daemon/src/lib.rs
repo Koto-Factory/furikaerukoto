@@ -195,8 +195,12 @@ pub async fn serve<R: Recorder>(
     builder: Builder<'_>,
     recorder: Arc<R>,
 ) -> Result<Connection, StartError> {
+    // zbus defaults to ALLOW_REPLACEMENT | REPLACE_EXISTING: a second
+    // instance would silently take the name from the first.
     builder
         .name(BUS_NAME)
+        .allow_name_replacements(false)
+        .replace_existing_names(false)
         .serve_at(OBJECT_PATH, Service::new(recorder))
         .build()
         .await
