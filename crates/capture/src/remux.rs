@@ -131,8 +131,9 @@ impl std::error::Error for SaveError {
 /// # Errors
 /// See [`SaveError`]. On error nothing is left at `path` or in its directory.
 pub fn save_clip(clip: Clip, path: &Path) -> Result<SavedClip, SaveError> {
+    validate(&clip).map_err(SaveError::InvalidClip)?;
     let temp = TempFile::create(path)?;
-    mux(clip, temp.path())?;
+    build(clip, temp.path())?.run()?;
     let bytes = temp.persist(path)?;
     Ok(SavedClip {
         path: path.to_owned(),
@@ -143,39 +144,88 @@ pub fn save_clip(clip: Clip, path: &Path) -> Result<SavedClip, SaveError> {
 /// How long the muxer may take before the save is abandoned.
 const TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(30);
 
-/// Runs `appsrc` ×N → `mp4mux` → `filesink` to EOS.
-fn mux(clip: Clip, out: &Path) -> Result<(), SaveError> {
-    let start = clip.start;
+/// Checks what `mp4mux` would choke on, or what would indicate a selection
+/// bug, before any file is touched.
+fn validate(clip: &Clip) -> Result<(), InvalidClip> {
+    let first = clip.video.packets.first().ok_or(InvalidClip::NoVideo)?;
+    if !first.keyframe {
+        return Err(InvalidClip::FirstVideoNotKeyframe);
+    }
+    let tracks = [
+        ("video", Some(&clip.video)),
+        ("system", clip.system.as_ref()),
+        ("microphone", clip.microphone.as_ref()),
+    ];
+    for (track, packets) in tracks {
+        let Some(packets) = packets.map(|t| &t.packets) else {
+            continue;
+        };
+        let mut previous = clip.start;
+        for (index, packet) in packets.iter().enumerate() {
+            if packet.pts < clip.start {
+                return Err(InvalidClip::BeforeStart { track, index });
+            }
+            if packet.pts < previous {
+                return Err(InvalidClip::OutOfOrder { track, index });
+            }
+            previous = packet.pts;
+        }
+    }
+    Ok(())
+}
+
+/// A built, not yet started remux pipeline. Set to `Null` on drop, so
+/// `filesink` closes the file on every exit path.
+struct Remux {
+    pipeline: gst::Pipeline,
+    start: Nanos,
+    sources: Vec<(gst_app::AppSrc, Option<&'static str>, Vec<GstPacket>)>,
+}
+
+impl Drop for Remux {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+/// `appsrc` per non-empty track (video, system, microphone) → `mp4mux` →
+/// `filesink location=out`.
+fn build(clip: Clip, out: &Path) -> Result<Remux, SaveError> {
     let feeds = [
         ("video_%u", None, Some(clip.video)),
         ("audio_%u", Some("System"), clip.system),
         ("audio_%u", Some("Microphone"), clip.microphone),
     ];
-
-    let pipeline = gst::Pipeline::new();
-    let _null = NullOnDrop(pipeline.clone());
+    let mut remux = Remux {
+        pipeline: gst::Pipeline::new(),
+        start: clip.start,
+        sources: Vec::new(),
+    };
     let mux = make("mp4mux")?;
     let sink = gst::ElementFactory::make("filesink")
         .property("location", out.to_str().ok_or_else(|| non_utf8(out))?)
         .build()
         .map_err(|e| pipeline_error("filesink", e))?;
-    pipeline
+    remux
+        .pipeline
         .add_many([&mux, &sink])
-        .and_then(|()| mux.link(&sink).map_err(Into::into))
+        .and_then(|()| mux.link(&sink))
         .map_err(|e| pipeline_error("mp4mux ! filesink", e))?;
 
-    let mut sources = Vec::new();
     for (template, title, track) in feeds {
         let Some(track) = track.filter(|t| !t.packets.is_empty()) else {
             continue;
         };
-        let src = gst_app::AppSrc::builder()
-            .caps(&track.caps)
-            .format(gst::Format::Time)
-            .is_live(false)
-            .max_bytes(0)
-            .build();
-        pipeline
+        let src = make("appsrc")?
+            .downcast::<gst_app::AppSrc>()
+            .expect("appsrc is an AppSrc");
+        src.set_caps(Some(&track.caps));
+        src.set_format(gst::Format::Time);
+        src.set_is_live(false);
+        // Unbounded: the queued buffers are references to the snapshot.
+        src.set_max_bytes(0);
+        remux
+            .pipeline
             .add(&src)
             .map_err(|e| pipeline_error("appsrc", e))?;
         let pad = mux
@@ -185,54 +235,67 @@ fn mux(clip: Clip, out: &Path) -> Result<(), SaveError> {
             .expect("appsrc has a src pad")
             .link(&pad)
             .map_err(|e| pipeline_error("appsrc ! mp4mux", e))?;
-        sources.push((src, title, track.packets));
+        remux.sources.push((src, title, track.packets));
     }
+    Ok(remux)
+}
 
-    pipeline
-        .set_state(gst::State::Playing)
-        .map_err(|e| pipeline_error("start", e))?;
-    for (src, title, packets) in sources {
-        if let Some(title) = title {
-            let mut tags = gst::TagList::new();
-            tags.get_mut()
-                .expect("new tag list is writable")
-                .add::<gst::tags::Title>(&title, gst::TagMergeMode::Replace);
-            src.send_event(gst::event::Tag::new(tags));
+impl Remux {
+    /// Feeds every packet and waits for EOS (the index is written then).
+    fn run(mut self) -> Result<(), SaveError> {
+        if let Err(e) = self.pipeline.set_state(gst::State::Playing) {
+            return Err(self
+                .bus_error()
+                .unwrap_or_else(|| pipeline_error("start", e)));
         }
-        for packet in packets {
-            src.push_buffer(rebase(packet, start))
-                .map_err(|e| pipeline_error("push", e))?;
-        }
-        src.end_of_stream()
-            .map_err(|e| pipeline_error("end of stream", e))?;
-    }
-
-    let bus = pipeline.bus().expect("pipeline has a bus");
-    let deadline = std::time::Instant::now() + std::time::Duration::from(TIMEOUT);
-    loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let Some(msg) = bus.timed_pop_filtered(
-            gst::ClockTime::try_from(left).unwrap_or(gst::ClockTime::ZERO),
-            &[gst::MessageType::Eos, gst::MessageType::Error],
-        ) else {
-            return Err(SaveError::Timeout);
-        };
-        match msg.view() {
-            gst::MessageView::Eos(..) => break,
-            gst::MessageView::Error(e) => {
-                return Err(SaveError::Pipeline(format!(
-                    "{}: {}",
-                    e.src().map(|s| s.name().to_string()).unwrap_or_default(),
-                    e.error()
-                )));
+        for (src, title, packets) in std::mem::take(&mut self.sources) {
+            if let Some(title) = title {
+                let mut tags = gst::TagList::new();
+                tags.get_mut()
+                    .expect("new tag list is writable")
+                    .add::<gst::tags::Title>(&title, gst::TagMergeMode::Replace);
+                src.send_event(gst::event::Tag::new(tags));
             }
-            _ => {}
+            for packet in packets {
+                if let Err(e) = src.push_buffer(rebase(packet, self.start)) {
+                    return Err(self
+                        .bus_error()
+                        .unwrap_or_else(|| pipeline_error("push", e)));
+                }
+            }
+            src.end_of_stream()
+                .map_err(|e| pipeline_error("end of stream", e))?;
+        }
+
+        let bus = self.pipeline.bus().expect("pipeline has a bus");
+        let msg = bus
+            .timed_pop_filtered(TIMEOUT, &[gst::MessageType::Eos, gst::MessageType::Error])
+            .ok_or(SaveError::Timeout)?;
+        if let gst::MessageView::Error(e) = msg.view() {
+            return Err(error_message(e));
+        }
+        self.pipeline
+            .set_state(gst::State::Null)
+            .map_err(|e| pipeline_error("stop", e))?;
+        Ok(())
+    }
+
+    /// The first error already posted on the bus, if any.
+    fn bus_error(&self) -> Option<SaveError> {
+        let msg = self
+            .pipeline
+            .bus()?
+            .pop_filtered(&[gst::MessageType::Error])?;
+        match msg.view() {
+            gst::MessageView::Error(e) => Some(error_message(e)),
+            _ => None,
         }
     }
-    pipeline
-        .set_state(gst::State::Null)
-        .map_err(|e| pipeline_error("stop", e))?;
-    Ok(())
+}
+
+fn error_message(e: &gst::message::Error) -> SaveError {
+    let src = e.src().map(|s| s.name().to_string()).unwrap_or_default();
+    SaveError::Pipeline(format!("{src}: {}", e.error()))
 }
 
 /// The packet's buffer with PTS = DTS = `pts − start`, its duration and
@@ -268,16 +331,6 @@ fn non_utf8(path: &Path) -> SaveError {
     SaveError::Io {
         path: path.to_owned(),
         source: io::Error::new(io::ErrorKind::InvalidInput, "path is not UTF-8"),
-    }
-}
-
-/// Sets the pipeline to `Null` when dropped, so `filesink` closes the file
-/// on every exit path.
-struct NullOnDrop(gst::Pipeline);
-
-impl Drop for NullOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.set_state(gst::State::Null);
     }
 }
 
@@ -333,5 +386,129 @@ impl Drop for TempFile {
         if !self.persisted {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(pts: Nanos, keyframe: bool) -> GstPacket {
+        GstPacket {
+            pts,
+            duration: 10,
+            keyframe,
+            payload: GstPayload(gst::Buffer::from_slice(vec![0u8; 4])),
+        }
+    }
+
+    fn track(packets: Vec<GstPacket>) -> Track {
+        Track {
+            caps: gst::Caps::new_empty_simple("audio/mpeg"),
+            packets,
+        }
+    }
+
+    fn clip(video: Vec<GstPacket>) -> Clip {
+        Clip {
+            start: 100,
+            video: track(video),
+            system: Some(track(vec![packet(105, true), packet(115, true)])),
+            microphone: None,
+        }
+    }
+
+    fn invalid(clip: &Clip) -> Option<InvalidClip> {
+        validate(clip).err()
+    }
+
+    #[test]
+    fn accepts_a_well_formed_clip() {
+        crate::init().unwrap();
+        assert_eq!(
+            invalid(&clip(vec![packet(100, true), packet(110, false)])),
+            None
+        );
+    }
+
+    #[test]
+    fn rejects_empty_video() {
+        crate::init().unwrap();
+        assert_eq!(invalid(&clip(vec![])), Some(InvalidClip::NoVideo));
+    }
+
+    #[test]
+    fn rejects_video_not_starting_on_a_keyframe() {
+        crate::init().unwrap();
+        assert_eq!(
+            invalid(&clip(vec![packet(100, false), packet(110, true)])),
+            Some(InvalidClip::FirstVideoNotKeyframe)
+        );
+    }
+
+    #[test]
+    fn rejects_packets_before_the_start() {
+        crate::init().unwrap();
+        let mut c = clip(vec![packet(100, true)]);
+        c.system = Some(track(vec![packet(105, true), packet(99, true)]));
+        c.microphone = Some(track(vec![packet(95, true)]));
+        assert_eq!(
+            invalid(&c),
+            Some(InvalidClip::BeforeStart {
+                track: "system",
+                index: 1
+            })
+        );
+        c.system = None;
+        assert_eq!(
+            invalid(&c),
+            Some(InvalidClip::BeforeStart {
+                track: "microphone",
+                index: 0
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_decreasing_pts() {
+        crate::init().unwrap();
+        assert_eq!(
+            invalid(&clip(vec![
+                packet(100, true),
+                packet(120, false),
+                packet(110, false)
+            ])),
+            Some(InvalidClip::OutOfOrder {
+                track: "video",
+                index: 2
+            })
+        );
+    }
+
+    #[test]
+    fn validates_before_touching_the_filesystem() {
+        crate::init().unwrap();
+        let err = save_clip(clip(vec![]), Path::new("/nonexistent/dir/clip.mp4")).unwrap_err();
+        assert!(
+            matches!(err, SaveError::InvalidClip(InvalidClip::NoVideo)),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn pipeline_holds_only_appsrc_mp4mux_and_filesink() {
+        crate::init().unwrap();
+        let mut c = clip(vec![packet(100, true)]);
+        c.microphone = Some(track(vec![]));
+        let remux = build(c, Path::new("/dev/null")).unwrap();
+        let mut factories: Vec<String> = remux
+            .pipeline
+            .iterate_elements()
+            .into_iter()
+            .map(|e| e.unwrap().factory().unwrap().name().to_string())
+            .collect();
+        factories.sort();
+        // Video and system audio; the empty microphone track is skipped.
+        assert_eq!(factories, ["appsrc", "appsrc", "filesink", "mp4mux"]);
     }
 }
