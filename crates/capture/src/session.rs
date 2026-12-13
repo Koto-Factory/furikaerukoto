@@ -236,12 +236,13 @@ pub const STREAM_ENDED: &str = "the capture stream ended";
 /// [`Capture::error`] when video stopped arriving.
 pub const STREAM_STALLED: &str = "no video frames for several seconds";
 
-/// Default stall timeout: three keepalive periods (ADR 0004), and room for
-/// the first frame of a VA-API pipeline.
-pub const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Default stall timeout: ten keepalive periods (ADR 0004). A stall ends
+/// the capture for good (ADR 0006), so a short pause (screen lock, resume
+/// from suspend) must not count; on a 60 s buffer 10 s is cheap.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long the first video frame may take (encoder start-up, slow CI).
-const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// State written by GStreamer threads.
 struct Shared {
@@ -361,9 +362,12 @@ fn connect(
             .eos(move |_| {
                 // The pipeline posts EOS only once every sink has it; the
                 // video stream ending alone already ends the capture.
-                if stream == Stream::Video
-                    && let Some(shared) = ended.upgrade()
-                {
+                if stream != Stream::Video {
+                    // Clips keep working without this track; say so.
+                    eprintln!(
+                        "furikaerukoto: audio stream {stream:?} ended; clips lose that track"
+                    );
+                } else if let Some(shared) = ended.upgrade() {
                     lock(&shared.error).get_or_insert_with(|| STREAM_ENDED.to_owned());
                 }
             })

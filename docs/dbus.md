@@ -112,7 +112,7 @@ app ID. For a development build:
 
 ```bash
 cargo build --release
-sed "s|@bindir@|$PWD/target/release|" data/fyi.yoroi.Furikaerukoto.desktop.in \
+sed "s#@bindir@#$PWD/target/release#" data/fyi.yoroi.Furikaerukoto.desktop.in \
     > ~/.local/share/applications/fyi.yoroi.Furikaerukoto.desktop
 target/release/furikaerukoto-daemon
 ```

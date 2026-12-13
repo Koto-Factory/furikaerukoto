@@ -6,7 +6,7 @@ Comment=Save the last minute of your screen as a clip
 # @bindir@ is replaced with an absolute path at install time: the portal
 # rejects the app ID (Registry.Register: "App info not found") if GLib
 # cannot find Exec's program, and the portal's PATH may not have it.
-Exec=@bindir@/furikaerukoto-daemon
+Exec="@bindir@/furikaerukoto-daemon"
 # Hidden until the window (#17) exists; then Exec becomes the UI.
 NoDisplay=true
 Terminal=false
