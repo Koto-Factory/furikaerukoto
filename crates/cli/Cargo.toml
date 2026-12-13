@@ -1,0 +1,16 @@
+[package]
+name = "furikaerukoto-cli"
+description = "Command-line client for the replay daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "furikaerukoto"
+path = "src/main.rs"
