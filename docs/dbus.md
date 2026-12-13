@@ -146,6 +146,29 @@ and keeps running. The fallback is a custom shortcut in the compositor
 that runs `furikaerukoto save` (KDE: System Settings → Shortcuts → Add New
 → Command; Hyprland: `bind = CTRL SHIFT, F9, exec, furikaerukoto save`;
 Sway: `bindsym Ctrl+Shift+F9 exec furikaerukoto save`).
+## Audio tracks
+
+Clips carry up to two AAC tracks after the video, in this order and with
+these titles: **System** (the default output's monitor) and **Microphone**
+(the default input). `[audio] system` / `microphone` in `config.toml`
+switch them off; a track that is off, or silent for the whole clip, is
+left out, and the titles say which is which (ADR 0007).
+
+Neither source is pinned to a device, and both set
+`node.dont-reconnect=false` (`pipewiresrc` otherwise connects with
+`DONT_RECONNECT`), so when the default output or input changes (a headset
+is plugged in, or unplugged), WirePlumber moves the stream to the new
+default. The gap during the switch is filled with silence (`audiorate`),
+so the audio after it stays in sync; drift between timestamps and samples
+is corrected at 10 ms, under one AAC frame (ADR 0002).
+
+While a device is gone and nothing replaces it, the stream waits for a
+reconnect. Known limits (#62): an audio source that reports an error still
+stops capture (ADR 0006); with no microphone at all, capture may fail to
+start; a Bluetooth headset as default input is switched to its low-quality
+headset profile while the microphone is recorded (set `microphone = false`
+to avoid that). A stream moved by hand (pavucontrol, Plasma) is remembered
+by WirePlumber and stays on that device instead of following the default.
 
 ## Trying it
 
