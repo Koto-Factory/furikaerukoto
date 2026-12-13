@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use furikaerukoto_core::packet::Nanos;
 use furikaerukoto_core::replay::{ReplayBuffer, ReplayConfig};
@@ -71,6 +72,7 @@ pub struct Capture {
     spec: PipelineSpec,
     pipeline: gst::Pipeline,
     shared: Arc<Shared>,
+    stall_timeout: Duration,
 }
 
 impl Capture {
@@ -86,6 +88,8 @@ impl Capture {
             caps: Mutex::new(vec![None; tracks + 1]),
             dropped: AtomicU64::new(0),
             error: Mutex::new(None),
+            last_video: Mutex::new(None),
+            started: Mutex::new(Instant::now()),
         });
         let pipeline = build(&spec, &shared)?;
         play(&pipeline, &shared)?;
@@ -93,6 +97,7 @@ impl Capture {
             spec,
             pipeline,
             shared,
+            stall_timeout: STALL_TIMEOUT,
         })
     }
 
@@ -114,10 +119,28 @@ impl Capture {
         self.shared.dropped.load(Ordering::Relaxed)
     }
 
-    /// The first error the pipeline reported, if any.
+    /// The first error the pipeline reported, if any, or
+    /// [`STREAM_STALLED`] if no video packet arrived for the stall timeout
+    /// (a `PipeWire` stream can stop without any message; `keepalive-time`
+    /// guarantees a frame a second while it is alive, ADR 0004).
     #[must_use]
     pub fn error(&self) -> Option<String> {
-        lock(&self.shared.error).clone()
+        if let Some(e) = lock(&self.shared.error).clone() {
+            return Some(e);
+        }
+        let stalled = match *lock(&self.shared.last_video) {
+            Some(last) => last.elapsed() > self.stall_timeout,
+            None => {
+                lock(&self.shared.started).elapsed() > FIRST_FRAME_TIMEOUT.max(self.stall_timeout)
+            }
+        };
+        stalled.then(|| STREAM_STALLED.to_owned())
+    }
+
+    /// How long without a video packet counts as a stall (default
+    /// [`STALL_TIMEOUT`]).
+    pub fn set_stall_timeout(&mut self, timeout: Duration) {
+        self.stall_timeout = timeout;
     }
 
     /// Current running time of the pipeline ("now" for `core`).
@@ -193,6 +216,8 @@ impl Capture {
         lock(&self.shared.buffer).clear();
         lock(&self.shared.caps).fill(None);
         *lock(&self.shared.error) = None;
+        *lock(&self.shared.last_video) = None;
+        *lock(&self.shared.started) = Instant::now();
         self.pipeline = build(&self.spec, &self.shared)?;
         play(&self.pipeline, &self.shared)
     }
@@ -208,6 +233,16 @@ impl Drop for Capture {
 /// because the screen-cast session was closed.
 pub const STREAM_ENDED: &str = "the capture stream ended";
 
+/// [`Capture::error`] when video stopped arriving.
+pub const STREAM_STALLED: &str = "no video frames for several seconds";
+
+/// Default stall timeout: three keepalive periods (ADR 0004), and room for
+/// the first frame of a VA-API pipeline.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long the first video frame may take (encoder start-up, slow CI).
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// State written by GStreamer threads.
 struct Shared {
     buffer: SharedBuffer,
@@ -215,6 +250,10 @@ struct Shared {
     caps: Mutex<Vec<Option<gst::Caps>>>,
     dropped: AtomicU64,
     error: Mutex<Option<String>>,
+    /// When the last video packet was stored.
+    last_video: Mutex<Option<Instant>>,
+    /// When the pipeline was (re)started.
+    started: Mutex<Instant>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -289,6 +328,7 @@ fn connect(
         .by_name(name)
         .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
         .ok_or_else(|| CaptureError::Build(format!("no appsink named {name}")))?;
+    let ended = Arc::downgrade(shared);
     let shared = Arc::clone(shared);
     let idx = index(stream);
     sink.set_callbacks(
@@ -307,13 +347,25 @@ fn connect(
                     .map_or(packet.end(), gst::ClockTime::nseconds);
                 let mut buffer = lock(&shared.buffer);
                 let pushed = match stream {
-                    Stream::Video => buffer.push_video(packet, now),
+                    Stream::Video => {
+                        *lock(&shared.last_video) = Some(Instant::now());
+                        buffer.push_video(packet, now)
+                    }
                     Stream::Audio(i) => buffer.push_audio(i, packet, now),
                 };
                 if pushed.is_err() {
                     shared.dropped.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(gst::FlowSuccess::Ok)
+            })
+            .eos(move |_| {
+                // The pipeline posts EOS only once every sink has it; the
+                // video stream ending alone already ends the capture.
+                if stream == Stream::Video
+                    && let Some(shared) = ended.upgrade()
+                {
+                    lock(&shared.error).get_or_insert_with(|| STREAM_ENDED.to_owned());
+                }
             })
             .build(),
     );
@@ -323,7 +375,6 @@ fn connect(
 #[cfg(test)]
 mod tests {
     use std::thread::sleep;
-    use std::time::Duration;
 
     use furikaerukoto_core::packet::SECOND;
 
@@ -335,6 +386,7 @@ mod tests {
             video: VideoSource::Test {
                 width: 320,
                 height: 180,
+                frames: None,
             },
             encoder: Encoder::X265,
             fps: 60,
@@ -437,6 +489,7 @@ mod tests {
         s.video = VideoSource::Test {
             width: 0,
             height: 180,
+            frames: None,
         };
         match Capture::start(s, config()) {
             Err(_) => {}
@@ -454,6 +507,35 @@ mod tests {
         assert_eq!(capture.error(), None);
         capture.pipeline.send_event(gst::event::Eos::new());
         sleep(Duration::from_millis(500));
+        assert_eq!(capture.error().as_deref(), Some(STREAM_ENDED));
+    }
+
+    #[test]
+    fn stalled_video_is_reported_as_an_error() {
+        let mut capture = Capture::start(spec(0), config()).unwrap();
+        capture.set_stall_timeout(Duration::from_millis(800));
+        sleep(Duration::from_millis(400));
+        assert_eq!(capture.error(), None);
+        // From now on no frame reaches the encoder, as when a PipeWire
+        // stream stops without an error.
+        let rate = capture.pipeline.by_name("vrate").unwrap();
+        rate.static_pad("sink")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, |_, _| gst::PadProbeReturn::Drop);
+        sleep(Duration::from_millis(1500));
+        assert_eq!(capture.error().as_deref(), Some(STREAM_STALLED));
+    }
+
+    #[test]
+    fn test_source_that_ends_is_reported() {
+        let mut s = spec(0);
+        s.video = VideoSource::Test {
+            width: 320,
+            height: 180,
+            frames: Some(20),
+        };
+        let capture = Capture::start(s, config()).unwrap();
+        sleep(Duration::from_millis(1500));
         assert_eq!(capture.error().as_deref(), Some(STREAM_ENDED));
     }
 

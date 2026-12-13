@@ -11,6 +11,9 @@ pub enum VideoSource {
         width: u32,
         /// Height in pixels.
         height: u32,
+        /// End of stream after this many frames; `None` runs forever.
+        /// Lets tests end a capture the way a closed screen cast does.
+        frames: Option<u32>,
     },
     /// A portal ScreenCast stream: PipeWire remote fd and node id. Frames stay
     /// DMA-BUFs (zero-copy).
@@ -119,9 +122,14 @@ pub fn audio_sink(i: usize) -> String {
 pub fn describe(spec: &PipelineSpec) -> String {
     let fps = spec.fps;
     let source = match spec.video {
-        VideoSource::Test { width, height } => format!(
-            "videotestsrc name=vsrc is-live=true pattern=ball \
-             ! video/x-raw,width={width},height={height} ! videoconvert ! video/x-raw,format=I420"
+        VideoSource::Test {
+            width,
+            height,
+            frames,
+        } => format!(
+            "videotestsrc name=vsrc {}is-live=true pattern=ball \
+             ! video/x-raw,width={width},height={height} ! videoconvert ! video/x-raw,format=I420",
+            frames.map_or(String::new(), |n| format!("num-buffers={n} "))
         ),
         VideoSource::PipeWire { fd, node } => format!(
             "pipewiresrc name=vsrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 \
@@ -214,6 +222,7 @@ mod tests {
             video: VideoSource::Test {
                 width: 320,
                 height: 180,
+                frames: None,
             },
             encoder: Encoder::X265,
             fps: 60,
@@ -425,5 +434,20 @@ mod tests {
             .role(),
             AudioRole::Microphone
         );
+    }
+
+    #[test]
+    fn test_video_can_end_after_n_frames() {
+        let spec = PipelineSpec {
+            video: VideoSource::Test {
+                width: 320,
+                height: 180,
+                frames: Some(30),
+            },
+            ..test_spec()
+        };
+        build(&spec);
+        assert!(describe(&spec).contains("videotestsrc name=vsrc num-buffers=30 "));
+        assert!(!describe(&test_spec()).contains("num-buffers"));
     }
 }

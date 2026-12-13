@@ -18,6 +18,7 @@ fn spec(encoder: Encoder, audio: &[AudioRole]) -> PipelineSpec {
         video: VideoSource::Test {
             width: 320,
             height: 180,
+            frames: None,
         },
         encoder,
         fps: 60,
