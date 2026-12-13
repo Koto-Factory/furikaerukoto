@@ -1,6 +1,6 @@
 # 0001. Process split and IPC
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0005
 - **Date:** 2026-12-13
 - **Issue:** #3
 
