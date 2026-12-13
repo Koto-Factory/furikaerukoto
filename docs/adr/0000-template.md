@@ -1,6 +1,6 @@
 # NNNN. Title
 
-- **Status:** Proposed | Accepted | Superseded by NNNN
+- **Status:** Proposed | Accepted | Amended by NNNN | Superseded by NNNN
 - **Date:** YYYY-MM-DD
 - **Issue:** #N
 
