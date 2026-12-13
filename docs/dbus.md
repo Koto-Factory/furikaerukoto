@@ -177,7 +177,11 @@ The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
 must name a program that exists (absolute path), or the portal rejects the
 app ID. The template's `Exec` is the window (`furikaerukoto-ui`), which
 `cargo build --release` builds too; `scripts/install-user.sh` points it at
-the daemon instead when the UI can't be built. For a development build:
+the daemon instead when the UI can't be built (it needs Qt 6), and hides
+the entry. The dev entry below shows up in the menu and opens the dev
+build's window; if you build without the UI, point `Exec` at
+`furikaerukoto-daemon` and add `NoDisplay=true`, or `Register` fails with
+"App info not found". For a development build:
 
 ```bash
 cargo build --release

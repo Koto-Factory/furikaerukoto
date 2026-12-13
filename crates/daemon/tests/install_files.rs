@@ -96,13 +96,35 @@ fn install_script_is_valid_shell() {
 }
 
 /// Without the UI the entry must still name an installed program, or the
-/// portal rejects the app ID (ADR 0005); it is hidden then.
+/// portal rejects the app ID (ADR 0005); it is hidden then. Runs the same
+/// sed script `install-user.sh` applies.
 #[test]
-fn install_script_falls_back_to_the_daemon_without_ui() {
-    let script = read("scripts/install-user.sh");
-    assert!(
-        script.contains("s#/furikaerukoto-ui\"#/furikaerukoto-daemon\"#"),
-        "{script}"
+fn entry_without_ui_execs_the_daemon_hidden() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let template = read(&format!("data/{BUS_NAME}.desktop.in")).replace("@bindir@", "/my bin");
+    let mut sed = std::process::Command::new("sed")
+        .args(["-f", &format!("{root}/scripts/desktop-without-ui.sed")])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("sed");
+    std::io::Write::write_all(&mut sed.stdin.take().unwrap(), template.as_bytes()).unwrap();
+    let out = sed.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let entry = String::from_utf8(out.stdout).unwrap();
+
+    let lines: Vec<&str> = entry.lines().collect();
+    let exec: Vec<&&str> = lines.iter().filter(|l| l.starts_with("Exec=")).collect();
+    assert_eq!(exec, [&"Exec=\"/my bin/furikaerukoto-daemon\""], "{entry}");
+    assert_eq!(
+        lines.iter().filter(|l| **l == "NoDisplay=true").count(),
+        1,
+        "{entry}"
     );
-    assert!(script.contains("NoDisplay=true"), "{script}");
+    assert_eq!(lines[0], "[Desktop Entry]");
+    assert_eq!(
+        lines[1], "NoDisplay=true",
+        "inside [Desktop Entry]: {entry}"
+    );
+    assert!(!entry.contains("StartupNotify"), "{entry}");
 }
