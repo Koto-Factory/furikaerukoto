@@ -14,6 +14,7 @@ use std::time::Duration;
 use furikaerukoto_daemon::clip_files::resolve_clip_dir;
 use furikaerukoto_daemon::config::{config_path, load};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
+use furikaerukoto_daemon::token::token_path;
 use furikaerukoto_daemon::{refresh, serve};
 use zbus::connection::Builder;
 
@@ -72,5 +73,6 @@ fn start(recorder: &CaptureRecorder) {
         config,
         clip_dir,
         sources: Sources::Desktop,
+        token_file: token_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME")),
     });
 }
