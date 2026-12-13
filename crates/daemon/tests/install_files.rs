@@ -100,6 +100,9 @@ fn install_script_is_valid_shell() {
 #[test]
 fn install_script_falls_back_to_the_daemon_without_ui() {
     let script = read("scripts/install-user.sh");
-    assert!(script.contains("s#/furikaerukoto-ui\"#/furikaerukoto-daemon\"#"), "{script}");
+    assert!(
+        script.contains("s#/furikaerukoto-ui\"#/furikaerukoto-daemon\"#"),
+        "{script}"
+    );
     assert!(script.contains("NoDisplay=true"), "{script}");
 }
