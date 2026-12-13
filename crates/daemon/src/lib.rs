@@ -83,6 +83,25 @@ impl<R: Recorder> Service<R> {
         self.reported.lock().expect("snapshot lock").clone()
     }
 
+    /// Saves, refreshes the properties and emits `ClipSaved` or
+    /// `SaveFailed`. Shared by the `Save` method and the hotkey.
+    async fn save_and_signal(&self, emitter: &SignalEmitter<'_>) -> Result<String, ServiceError> {
+        let result = self.recorder.save().await;
+        // The save may have changed the buffer or the state.
+        self.update(emitter).await?;
+        match result {
+            Ok(path) => {
+                let path = path.to_string_lossy().into_owned();
+                Self::clip_saved(emitter, &path).await?;
+                Ok(path)
+            }
+            Err(e) => {
+                Self::save_failed(emitter, &e.to_string()).await?;
+                Err(e.into())
+            }
+        }
+    }
+
     /// Takes a new snapshot and emits `PropertiesChanged` for what changed.
     async fn update(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
         let newer = self.recorder.status();
@@ -115,20 +134,7 @@ impl<R: Recorder> Service<R> {
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<String, ServiceError> {
-        let result = self.recorder.save().await;
-        // The save may have changed the buffer or the state.
-        self.update(&emitter).await?;
-        match result {
-            Ok(path) => {
-                let path = path.to_string_lossy().into_owned();
-                Self::clip_saved(&emitter, &path).await?;
-                Ok(path)
-            }
-            Err(e) => {
-                Self::save_failed(&emitter, &e.to_string()).await?;
-                Err(e.into())
-            }
-        }
+        self.save_and_signal(&emitter).await
     }
 
     /// `idle`, `starting`, `recording` or `error`.
@@ -227,4 +233,25 @@ pub async fn refresh<R: Recorder>(conn: &Connection) -> zbus::Result<()> {
         .interface::<_, Service<R>>(OBJECT_PATH)
         .await?;
     iface.get().await.update(iface.signal_emitter()).await
+}
+
+/// Saves a clip from inside the daemon (the global shortcut, #11), with
+/// the same signals as a `Save` call, so clients see hotkey saves too.
+///
+/// # Errors
+/// The reason, as `SaveFailed` carries it, or a bus error.
+pub async fn save_and_signal<R: Recorder>(conn: &Connection) -> Result<String, String> {
+    let iface = conn
+        .object_server()
+        .interface::<_, Service<R>>(OBJECT_PATH)
+        .await
+        .map_err(|e| e.to_string())?;
+    let service = iface.get().await;
+    service
+        .save_and_signal(iface.signal_emitter())
+        .await
+        .map_err(|e| match e {
+            ServiceError::NotRecording(m) | ServiceError::SaveFailed(m) => m,
+            ServiceError::ZBus(e) => e.to_string(),
+        })
 }

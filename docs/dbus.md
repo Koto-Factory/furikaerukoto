@@ -124,6 +124,28 @@ only: a capture failure keeps the daemon running in `error`), with at most
 3 starts in 120 s so a crash loop cannot keep showing the screen picker.
 `furikaerukoto save` with no daemon running activates the unit through
 `SystemdService=`.
+## Global shortcut
+
+Once capture runs, the daemon binds one shortcut through the
+GlobalShortcuts portal (#11): id `save-clip`, suggested key
+**Ctrl+Shift+F9**. KDE asks once to confirm it and lists it under System
+Settings → Shortcuts → furikaerukoto, where the key can be changed. A press
+saves exactly like `Save`, including the `ClipSaved` / `SaveFailed`
+signals; the result is logged. Presses within 0.5 s count as one.
+If the confirmation dialog is cancelled, or the portal later closes the
+shortcut session, the daemon logs it and keeps recording; restarting it
+binds the shortcut again.
+
+Without the portal (other desktops, older portals) the daemon logs
+
+```text
+furikaerukoto-daemon: global shortcut portal unavailable (…); bind `furikaerukoto save` to a key in your desktop's shortcut settings instead
+```
+
+and keeps running. The fallback is a custom shortcut in the compositor
+that runs `furikaerukoto save` (KDE: System Settings → Shortcuts → Add New
+→ Command; Hyprland: `bind = CTRL SHIFT, F9, exec, furikaerukoto save`;
+Sway: `bindsym Ctrl+Shift+F9 exec furikaerukoto save`).
 
 ## Trying it
 
