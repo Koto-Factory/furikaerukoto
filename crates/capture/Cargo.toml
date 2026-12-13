@@ -13,3 +13,5 @@ workspace = true
 
 [dependencies]
 gstreamer = "0.25.4"
+furikaerukoto-core = { path = "../core" }
+gstreamer-app = "0.25.2"
