@@ -103,6 +103,26 @@ The service talks to the recorder through `furikaerukoto_core::recorder::Recorde
 `IdleRecorder` (always `idle`, `Save` fails with `NotRecording`) remains for
 tests.
 
+## Global shortcut
+
+Once capture runs, the daemon binds one shortcut through the
+GlobalShortcuts portal (#11): id `save-clip`, suggested key
+**Ctrl+Shift+F9**. KDE asks once to confirm it and lists it under System
+Settings → Shortcuts → furikaerukoto, where the key can be changed. A press
+saves exactly like `Save`, including the `ClipSaved` / `SaveFailed`
+signals; the result is logged.
+
+Without the portal (other desktops, older portals) the daemon logs
+
+```text
+furikaerukoto-daemon: global shortcut portal unavailable (…); bind `furikaerukoto save` to a key in your desktop's shortcut settings instead
+```
+
+and keeps running. The fallback is a custom shortcut in the compositor
+that runs `furikaerukoto save` (KDE: System Settings → Shortcuts → Add New
+→ Command; Hyprland: `bind = CTRL SHIFT, F9, exec, furikaerukoto save`;
+Sway: `bindsym Ctrl+Shift+F9 exec furikaerukoto save`).
+
 ## Trying it
 
 The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or

@@ -11,10 +11,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use furikaerukoto_capture::portal::run_save_shortcut;
+use furikaerukoto_core::recorder::Recorder;
+use furikaerukoto_core::status::State;
 use furikaerukoto_daemon::clip_files::resolve_clip_dir;
 use furikaerukoto_daemon::config::{config_path, load};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
-use furikaerukoto_daemon::{refresh, serve};
+use furikaerukoto_daemon::{refresh, save_and_signal, serve};
 use zbus::connection::Builder;
 
 /// How often recorder snapshots are turned into `PropertiesChanged`.
@@ -32,7 +35,13 @@ fn main() -> ExitCode {
 
     // The portal dialog may stay open for minutes: start on its own thread
     // while this one keeps the properties current.
-    std::thread::spawn(move || start(&recorder));
+    let shortcut_conn = conn.clone();
+    std::thread::spawn(move || {
+        start(&recorder);
+        if recorder.status().status.state() == State::Recording {
+            save_shortcut(&shortcut_conn);
+        }
+    });
 
     // zbus 6 has no public timer: sleep on this thread and run each refresh
     // in its own `block_on`. Between calls, zbus's helper thread keeps
@@ -43,6 +52,25 @@ fn main() -> ExitCode {
             eprintln!("furikaerukoto-daemon: {e}");
             return ExitCode::FAILURE;
         }
+    }
+}
+
+/// Binds the global shortcut (#11) and saves on every press, with the same
+/// signals as a `Save` call. Runs until the portal session ends; without the
+/// portal the daemon keeps working for the CLI.
+fn save_shortcut(conn: &zbus::Connection) {
+    let result = run_save_shortcut(|| {
+        let conn = conn.clone();
+        // Saves run on their own thread, so presses keep arriving.
+        std::thread::spawn(move || {
+            match zbus::block_on(save_and_signal::<CaptureRecorder>(&conn)) {
+                Ok(path) => eprintln!("furikaerukoto-daemon: hotkey saved {path}"),
+                Err(e) => eprintln!("furikaerukoto-daemon: hotkey save failed: {e}"),
+            }
+        });
+    });
+    if let Err(e) = result {
+        eprintln!("furikaerukoto-daemon: {e}");
     }
 }
 

@@ -6,8 +6,10 @@
 use std::fmt;
 use std::os::fd::OwnedFd;
 
+use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{CreateSessionOptions, PersistMode, Session};
+use ashpd::zbus::export::futures_core::Stream;
 
 use crate::gst::glib;
 
@@ -22,6 +24,8 @@ pub enum PortalError {
     Register(String),
     /// The ScreenCast request failed or was cancelled.
     ScreenCast(String),
+    /// The GlobalShortcuts portal is missing, refused, or its session ended.
+    Shortcut(String),
 }
 
 impl fmt::Display for PortalError {
@@ -33,6 +37,11 @@ impl fmt::Display for PortalError {
                  is {APP_ID}.desktop installed?"
             ),
             Self::ScreenCast(e) => write!(f, "screen capture portal failed: {e}"),
+            Self::Shortcut(e) => write!(
+                f,
+                "global shortcut portal unavailable ({e}); bind `furikaerukoto save` \
+                 to a key in your desktop's shortcut settings instead"
+            ),
         }
     }
 }
@@ -118,4 +127,80 @@ pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, Portal
             session,
         })
     })
+}
+
+/// Shortcut id, stable across versions: the desktop keeps the user's key
+/// for it.
+pub const SAVE_SHORTCUT: &str = "save-clip";
+
+/// The key suggested on first bind (spike #6). The desktop may ask the
+/// user and lets them change it later.
+pub const SAVE_SHORTCUT_TRIGGER: &str = "CTRL+SHIFT+F9";
+
+/// Binds the save shortcut through the GlobalShortcuts portal and calls
+/// `on_save` on every press, until the session ends. Must run after
+/// [`open_screencast`], which registered the app ID on the same connection
+/// (ADR 0005). Blocks the calling thread.
+///
+/// # Errors
+/// [`PortalError::Shortcut`] if the portal is missing or refuses, or when
+/// its session or signal stream ends.
+pub fn run_save_shortcut(mut on_save: impl FnMut()) -> Result<(), PortalError> {
+    glib::MainContext::new().block_on(async {
+        let err = |e: ashpd::Error| PortalError::Shortcut(e.to_string());
+        let proxy = GlobalShortcuts::new().await.map_err(err)?;
+        let session = proxy
+            .create_session(CreateSessionOptions::default())
+            .await
+            .map_err(err)?;
+        let bound = proxy
+            .bind_shortcuts(
+                &session,
+                &[
+                    NewShortcut::new(SAVE_SHORTCUT, "Save the replay buffer as a clip")
+                        .preferred_trigger(SAVE_SHORTCUT_TRIGGER),
+                ],
+                None,
+                BindShortcutsOptions::default(),
+            )
+            .await
+            .map_err(err)?
+            .response()
+            .map_err(err)?;
+        for s in bound.shortcuts() {
+            eprintln!(
+                "furikaerukoto: shortcut {} bound to {}",
+                s.id(),
+                s.trigger_description()
+            );
+        }
+        let mut activated = std::pin::pin!(proxy.receive_activated().await.map_err(err)?);
+        while let Some(a) = std::future::poll_fn(|cx| activated.as_mut().poll_next(cx)).await {
+            if a.shortcut_id() == SAVE_SHORTCUT {
+                on_save();
+            }
+        }
+        Err(PortalError::Shortcut("the shortcut session ended".into()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_shortcut_portal_names_the_fallback() {
+        let e = PortalError::Shortcut("org.freedesktop.portal.GlobalShortcuts not found".into());
+        assert_eq!(
+            e.to_string(),
+            "global shortcut portal unavailable (org.freedesktop.portal.GlobalShortcuts not found); \
+             bind `furikaerukoto save` to a key in your desktop's shortcut settings instead"
+        );
+    }
+
+    #[test]
+    fn shortcut_id_and_trigger_are_stable() {
+        assert_eq!(SAVE_SHORTCUT, "save-clip");
+        assert_eq!(SAVE_SHORTCUT_TRIGGER, "CTRL+SHIFT+F9");
+    }
 }
