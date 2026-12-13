@@ -5,10 +5,12 @@
 
 use std::fmt;
 use std::os::fd::OwnedFd;
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
-use ashpd::desktop::{CreateSessionOptions, PersistMode, Session};
+use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
 use ashpd::zbus::export::futures_core::Stream;
 
 use crate::gst::glib;
@@ -26,6 +28,8 @@ pub enum PortalError {
     ScreenCast(String),
     /// The GlobalShortcuts portal is missing, refused, or its session ended.
     Shortcut(String),
+    /// The user cancelled the shortcut dialog.
+    ShortcutNotConfirmed,
 }
 
 impl fmt::Display for PortalError {
@@ -42,11 +46,20 @@ impl fmt::Display for PortalError {
                 "global shortcut portal unavailable ({e}); bind `furikaerukoto save` \
                  to a key in your desktop's shortcut settings instead"
             ),
+            Self::ShortcutNotConfirmed => f.write_str(
+                "the save shortcut was not confirmed; restart furikaerukoto-daemon to be asked again, \
+                 or bind `furikaerukoto save` to a key in your desktop's shortcut settings",
+            ),
         }
     }
 }
 
 impl std::error::Error for PortalError {}
+
+/// Proof that the app ID was registered with the portal on ashpd's shared
+/// connection (ADR 0005). Only [`open_screencast`] creates one.
+#[derive(Debug, Clone, Copy)]
+pub struct Registered(());
 
 /// An open ScreenCast session with its PipeWire stream.
 pub struct ScreenCast {
@@ -58,6 +71,8 @@ pub struct ScreenCast {
     pub size: Option<(i32, i32)>,
     /// Token to restore this selection without a dialog; store it (#14).
     pub restore_token: Option<String>,
+    /// The app ID was registered before this session was opened.
+    pub registered: Registered,
     session: Session<Screencast>,
 }
 
@@ -124,6 +139,7 @@ pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, Portal
             node,
             size,
             restore_token,
+            registered: Registered(()),
             session,
         })
     })
@@ -137,15 +153,53 @@ pub const SAVE_SHORTCUT: &str = "save-clip";
 /// user and lets them change it later.
 pub const SAVE_SHORTCUT_TRIGGER: &str = "CTRL+SHIFT+F9";
 
+/// Presses closer together than this are one save: holding the key or a
+/// double press would otherwise write near-identical clips.
+pub const PRESS_GAP: Duration = Duration::from_millis(500);
+
+/// Drops presses within a gap of the last accepted one.
+#[derive(Debug)]
+pub struct Debounce {
+    gap: Duration,
+    last: Option<Instant>,
+}
+
+impl Debounce {
+    /// Nothing accepted yet.
+    #[must_use]
+    pub fn new(gap: Duration) -> Self {
+        Self { gap, last: None }
+    }
+
+    /// Whether a press at `now` should save.
+    pub fn accept(&mut self, now: Instant) -> bool {
+        if self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < self.gap)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
 /// Binds the save shortcut through the GlobalShortcuts portal and calls
-/// `on_save` on every press, until the session ends. Must run after
-/// [`open_screencast`], which registered the app ID on the same connection
-/// (ADR 0005). Blocks the calling thread.
+/// `on_save` on every press (debounced, [`PRESS_GAP`]) until the portal
+/// closes the session. Blocks the calling thread.
+///
+/// Takes [`Registered`] (from an open [`ScreenCast`]) as proof that the
+/// app ID is registered on ashpd's shared connection, which this call uses
+/// too (ADR 0005): without it the shortcut would land under the wrong app.
 ///
 /// # Errors
+/// [`PortalError::ShortcutNotConfirmed`] if the user cancels the dialog;
 /// [`PortalError::Shortcut`] if the portal is missing or refuses, or when
-/// its session or signal stream ends.
-pub fn run_save_shortcut(mut on_save: impl FnMut()) -> Result<(), PortalError> {
+/// the session is closed.
+pub fn run_save_shortcut(
+    _registered: Registered,
+    mut on_save: impl FnMut(),
+) -> Result<(), PortalError> {
     glib::MainContext::new().block_on(async {
         let err = |e: ashpd::Error| PortalError::Shortcut(e.to_string());
         let proxy = GlobalShortcuts::new().await.map_err(err)?;
@@ -153,7 +207,7 @@ pub fn run_save_shortcut(mut on_save: impl FnMut()) -> Result<(), PortalError> {
             .create_session(CreateSessionOptions::default())
             .await
             .map_err(err)?;
-        let bound = proxy
+        let bound = match proxy
             .bind_shortcuts(
                 &session,
                 &[
@@ -166,21 +220,55 @@ pub fn run_save_shortcut(mut on_save: impl FnMut()) -> Result<(), PortalError> {
             .await
             .map_err(err)?
             .response()
-            .map_err(err)?;
-        for s in bound.shortcuts() {
-            eprintln!(
-                "furikaerukoto: shortcut {} bound to {}",
-                s.id(),
+        {
+            Ok(bound) => bound,
+            Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+                return Err(PortalError::ShortcutNotConfirmed);
+            }
+            Err(e) => return Err(err(e)),
+        };
+        match bound.shortcuts().iter().find(|s| s.id() == SAVE_SHORTCUT) {
+            Some(s) if !s.trigger_description().is_empty() => eprintln!(
+                "furikaerukoto: save shortcut bound to {}",
                 s.trigger_description()
-            );
+            ),
+            Some(_) => eprintln!(
+                "furikaerukoto: save shortcut registered without a key ({SAVE_SHORTCUT_TRIGGER} \
+                 may be taken); assign one in your desktop's shortcut settings"
+            ),
+            None => eprintln!(
+                "furikaerukoto: the portal did not bind the save shortcut; bind \
+                 `furikaerukoto save` to a key in your desktop's shortcut settings"
+            ),
         }
         let mut activated = std::pin::pin!(proxy.receive_activated().await.map_err(err)?);
-        while let Some(a) = std::future::poll_fn(|cx| activated.as_mut().poll_next(cx)).await {
-            if a.shortcut_id() == SAVE_SHORTCUT {
-                on_save();
+        let mut closed = std::pin::pin!(session.receive_closed().await.map_err(err)?);
+        let mut debounce = Debounce::new(PRESS_GAP);
+        loop {
+            // Whichever comes first: a press, or the portal closing the
+            // session (backend restart, permission revoked).
+            let next = std::future::poll_fn(|cx| {
+                if closed.as_mut().poll_next(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                activated.as_mut().poll_next(cx).map(|a| a.map(Some))
+            })
+            .await;
+            match next {
+                Some(Some(a)) if a.shortcut_id() == SAVE_SHORTCUT => {
+                    if debounce.accept(Instant::now()) {
+                        on_save();
+                    }
+                }
+                Some(Some(_)) => {}
+                Some(None) | None => break,
             }
         }
-        Err(PortalError::Shortcut("the shortcut session ended".into()))
+        Err(PortalError::Shortcut(
+            "the portal closed the shortcut session; the hotkey no longer works until \
+             furikaerukoto-daemon is restarted"
+                .into(),
+        ))
     })
 }
 
@@ -199,8 +287,25 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_id_and_trigger_are_stable() {
-        assert_eq!(SAVE_SHORTCUT, "save-clip");
-        assert_eq!(SAVE_SHORTCUT_TRIGGER, "CTRL+SHIFT+F9");
+    fn cancelled_dialog_says_how_to_get_it_back() {
+        assert_eq!(
+            PortalError::ShortcutNotConfirmed.to_string(),
+            "the save shortcut was not confirmed; restart furikaerukoto-daemon to be asked again, \
+             or bind `furikaerukoto save` to a key in your desktop's shortcut settings"
+        );
+    }
+
+    #[test]
+    fn presses_within_the_gap_are_one_save() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut d = Debounce::new(ms(500));
+        assert!(d.accept(t0));
+        assert!(!d.accept(t0 + ms(100)));
+        assert!(!d.accept(t0 + ms(499)));
+        assert!(d.accept(t0 + ms(500)));
+        // Measured from the last accepted press, not the last ignored one.
+        assert!(!d.accept(t0 + ms(900)));
+        assert!(d.accept(t0 + ms(1000)));
     }
 }

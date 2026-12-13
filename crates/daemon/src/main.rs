@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use furikaerukoto_capture::portal::run_save_shortcut;
+use furikaerukoto_capture::portal::{Registered, run_save_shortcut};
 use furikaerukoto_core::recorder::Recorder;
 use furikaerukoto_core::status::State;
 use furikaerukoto_daemon::clip_files::resolve_clip_dir;
@@ -38,8 +38,10 @@ fn main() -> ExitCode {
     let shortcut_conn = conn.clone();
     std::thread::spawn(move || {
         start(&recorder);
-        if recorder.status().status.state() == State::Recording {
-            save_shortcut(&shortcut_conn);
+        if recorder.status().status.state() == State::Recording
+            && let Some(registered) = recorder.registered()
+        {
+            save_shortcut(registered, &shortcut_conn);
         }
     });
 
@@ -58,8 +60,8 @@ fn main() -> ExitCode {
 /// Binds the global shortcut (#11) and saves on every press, with the same
 /// signals as a `Save` call. Runs until the portal session ends; without the
 /// portal the daemon keeps working for the CLI.
-fn save_shortcut(conn: &zbus::Connection) {
-    let result = run_save_shortcut(|| {
+fn save_shortcut(registered: Registered, conn: &zbus::Connection) {
+    let result = run_save_shortcut(registered, || {
         let conn = conn.clone();
         // Saves run on their own thread, so presses keep arriving.
         std::thread::spawn(move || {

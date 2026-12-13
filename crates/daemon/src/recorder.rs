@@ -149,6 +149,13 @@ impl CaptureRecorder {
         }
     }
 
+    /// Proof of portal registration while a screen cast is open; `None`
+    /// with test sources or after a failure.
+    #[must_use]
+    pub fn registered(&self) -> Option<portal::Registered> {
+        lock(&self.inner).cast.as_ref().map(|c| c.registered)
+    }
+
     /// Records that capture could not even be set up (for example, an
     /// invalid config file): `starting`, then `error` with `reason`.
     pub fn fail_start(&self, reason: &str) {

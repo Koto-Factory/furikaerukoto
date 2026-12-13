@@ -110,7 +110,10 @@ GlobalShortcuts portal (#11): id `save-clip`, suggested key
 **Ctrl+Shift+F9**. KDE asks once to confirm it and lists it under System
 Settings → Shortcuts → furikaerukoto, where the key can be changed. A press
 saves exactly like `Save`, including the `ClipSaved` / `SaveFailed`
-signals; the result is logged.
+signals; the result is logged. Presses within 0.5 s count as one.
+If the confirmation dialog is cancelled, or the portal later closes the
+shortcut session, the daemon logs it and keeps recording; restarting it
+binds the shortcut again.
 
 Without the portal (other desktops, older portals) the daemon logs
 
