@@ -1,6 +1,6 @@
 # 0002. Ring buffer of encoded packets and keyframe alignment
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0004
 - **Date:** 2026-12-13
 - **Issue:** #4
 
