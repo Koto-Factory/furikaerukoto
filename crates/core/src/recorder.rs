@@ -61,6 +61,16 @@ pub trait Recorder: Send + Sync + 'static {
     /// Saves the current buffer as a clip and returns its path once the file
     /// is in place.
     fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send;
+
+    /// Starts capture from `idle` or `error` (ADR 0014); a no-op while
+    /// starting or recording. Returns at once: the state shows the progress,
+    /// because the portal may keep a dialog open for minutes.
+    fn start(&self);
+
+    /// Stops capture, ends the screen cast and drops the buffer; `idle`
+    /// right away. A no-op while idle. The pipeline is torn down in the
+    /// background.
+    fn stop(&self);
 }
 
 #[cfg(test)]

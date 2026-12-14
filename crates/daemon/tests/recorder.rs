@@ -31,15 +31,37 @@ fn started(config: Config, clip_dir: &Path) -> CaptureRecorder {
     started_with(config, clip_dir, TEST_SOURCES)
 }
 
-fn started_with(config: Config, clip_dir: &Path, sources: Sources) -> CaptureRecorder {
-    let recorder = CaptureRecorder::new();
-    recorder.start(Setup {
+fn setup(config: Config, clip_dir: &Path, sources: Sources) -> Setup {
+    Setup {
         config,
         clip_dir: clip_dir.to_owned(),
         sources,
         token_file: None,
-    });
+    }
+}
+
+/// A recorder whose every start uses `setup`.
+fn recorder_for(setup: Setup) -> CaptureRecorder {
+    CaptureRecorder::new(move || Ok(setup.clone()))
+}
+
+fn started_with(config: Config, clip_dir: &Path, sources: Sources) -> CaptureRecorder {
+    let recorder = recorder_for(setup(config, clip_dir, sources));
+    recorder.start_and_wait();
     recorder
+}
+
+/// Waits until the recorder is in `state`.
+fn wait_for_state(recorder: &CaptureRecorder, state: State) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while recorder.status().status.state() != state {
+        assert!(
+            Instant::now() < deadline,
+            "never reached {state}: {:?}",
+            recorder.status()
+        );
+        sleep(Duration::from_millis(50));
+    }
 }
 
 /// Waits until the buffer holds at least `seconds`.
@@ -61,7 +83,7 @@ fn save(recorder: &CaptureRecorder) -> Result<PathBuf, SaveError> {
 
 #[test]
 fn new_recorder_is_idle_and_cannot_save() {
-    let recorder = CaptureRecorder::new();
+    let recorder = CaptureRecorder::new(|| Err("never started".into()));
     let status = recorder.status();
     assert_eq!(status.status.state(), State::Idle);
     assert_eq!(status.buffered_bytes, 0);
@@ -239,8 +261,10 @@ fn unusable_clip_dir_fails_the_save_but_keeps_recording() {
 
 #[test]
 fn failed_start_reports_error_and_how_to_recover() {
-    let recorder = CaptureRecorder::new();
-    recorder.fail_start("config.toml: video.framerate (line 2): must be between 1 and 240");
+    let recorder = CaptureRecorder::new(|| {
+        Err("config.toml: video.framerate (line 2): must be between 1 and 240".into())
+    });
+    recorder.start_and_wait();
     let status = recorder.status();
     assert_eq!(status.status.state(), State::Error);
     assert!(
@@ -252,9 +276,128 @@ fn failed_start_reports_error_and_how_to_recover() {
         status.status.last_error()
     );
     assert!(
-        status.status.last_error().contains("restart"),
-        "LastError must say how to recover (ADR 0006): {}",
+        status.status.last_error().contains("start recording again"),
+        "LastError must say how to recover (ADR 0014): {}",
         status.status.last_error()
     );
     assert_eq!(save(&recorder), Err(SaveError::NotRecording));
+}
+
+/// ADR 0014: Stop drops the buffer at once; Start records into a new one.
+#[test]
+fn stop_drops_the_buffer_and_start_records_again() {
+    let dir = TempDir::new("daemon-recorder-stop-start");
+    let recorder = started(small_config(), dir.path());
+    wait_for_buffer(&recorder, 1.0);
+
+    recorder.stop();
+    let status = recorder.status();
+    assert_eq!(status.status.state(), State::Idle);
+    assert_eq!(status.buffered_bytes, 0);
+    assert_eq!(save(&recorder), Err(SaveError::NotRecording));
+
+    recorder.start();
+    wait_for_state(&recorder, State::Recording);
+    wait_for_buffer(&recorder, 1.0);
+    let p = probe(&save(&recorder).unwrap());
+    assert_eq!(p.tracks.len(), 3);
+}
+
+#[test]
+fn start_while_recording_keeps_the_buffer() {
+    let dir = TempDir::new("daemon-recorder-start-twice");
+    let recorder = started(small_config(), dir.path());
+    wait_for_buffer(&recorder, 1.5);
+    recorder.start();
+    assert_eq!(recorder.status().status.state(), State::Recording);
+    assert!(recorder.status().buffered.as_secs_f64() >= 1.5);
+}
+
+#[test]
+fn stop_while_idle_does_nothing() {
+    let recorder = CaptureRecorder::new(|| Err("never started".into()));
+    recorder.stop();
+    assert_eq!(recorder.status().status.state(), State::Idle);
+    assert_eq!(recorder.status().status.last_error(), "");
+}
+
+/// The setup (config, clip directory) is read on every start, so a resume
+/// picks up a changed `config.toml`.
+#[test]
+fn every_start_reads_the_setup_again() {
+    let dir = TempDir::new("daemon-recorder-reread");
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&calls);
+    let s = setup(small_config(), dir.path(), TEST_SOURCES);
+    let recorder = CaptureRecorder::new(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(s.clone())
+    });
+    recorder.start_and_wait();
+    recorder.stop();
+    recorder.start_and_wait();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(recorder.status().status.state(), State::Recording);
+}
+
+/// A Stop while the start still waits (for the portal dialog, here a
+/// channel) wins: the capture that comes up afterwards is torn down.
+#[test]
+fn stop_during_a_start_discards_the_late_capture() {
+    let dir = TempDir::new("daemon-recorder-stop-while-starting");
+    let s = setup(small_config(), dir.path(), TEST_SOURCES);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let recorder = CaptureRecorder::new(move || {
+        wait.lock().unwrap().recv().unwrap();
+        Ok(s.clone())
+    });
+    recorder.start();
+    assert_eq!(recorder.status().status.state(), State::Starting);
+    recorder.stop();
+    assert_eq!(recorder.status().status.state(), State::Idle);
+    go.send(()).unwrap();
+
+    // Long enough for the late capture to come up and buffer something.
+    sleep(Duration::from_secs(2));
+    let status = recorder.status();
+    assert_eq!(status.status.state(), State::Idle);
+    assert_eq!(status.buffered_bytes, 0);
+    assert_eq!(save(&recorder), Err(SaveError::NotRecording));
+}
+
+#[test]
+fn start_returns_at_once_and_reaches_recording() {
+    let dir = TempDir::new("daemon-recorder-background-start");
+    let recorder = recorder_for(setup(small_config(), dir.path(), TEST_SOURCES));
+    recorder.start();
+    assert_ne!(recorder.status().status.state(), State::Idle);
+    wait_for_state(&recorder, State::Recording);
+}
+
+#[test]
+fn started_hook_runs_after_each_successful_start() {
+    let dir = TempDir::new("daemon-recorder-hook");
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&hits);
+    let recorder = recorder_for(setup(small_config(), dir.path(), TEST_SOURCES));
+    recorder.on_started(move |_registered| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    recorder.start_and_wait();
+    recorder.stop();
+    recorder.start_and_wait();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn twenty_pause_resume_cycles() {
+    let dir = TempDir::new("daemon-recorder-cycles");
+    let recorder = recorder_for(setup(small_config(), dir.path(), TEST_SOURCES));
+    for _ in 0..20 {
+        recorder.start_and_wait();
+        assert_eq!(recorder.status().status.state(), State::Recording);
+        recorder.stop_and_wait();
+        assert_eq!(recorder.status().status.state(), State::Idle);
+    }
 }

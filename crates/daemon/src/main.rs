@@ -2,23 +2,26 @@
 //! shortcut. Runs as a systemd user service.
 //!
 //! It takes the bus name first (single instance, ADR 0001), then starts
-//! capture (ADR 0006). A capture failure leaves it serving in `error`.
+//! capture (ADR 0006). A capture failure leaves it serving in `error`;
+//! `Start` and `Stop` pause and resume (ADR 0014). Once the app has owned
+//! its bus name, the daemon stops and exits when that name goes away.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use furikaerukoto_capture::portal::{Registered, run_save_shortcut};
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 use furikaerukoto_core::recorder::Recorder;
-use furikaerukoto_core::status::State;
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 use furikaerukoto_daemon::token::token_path;
 use furikaerukoto_daemon::{
-    POPUP_BUS_NAME, follow_name, popup_present, refresh, save_and_signal, serve, set_notifications,
+    APP_BUS_NAME, AppWatch, POPUP_BUS_NAME, follow_name, popup_present, refresh, save_and_signal,
+    serve, set_notifications,
 };
 use zbus::connection::Builder;
 
@@ -26,7 +29,17 @@ use zbus::connection::Builder;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    let recorder = Arc::new(CaptureRecorder::new());
+    // The setup needs the connection (notifications), which needs the
+    // recorder: it is filled in right after `serve`.
+    let bus: Arc<OnceLock<zbus::Connection>> = Arc::default();
+    let setup_bus = Arc::clone(&bus);
+    let recorder = Arc::new(CaptureRecorder::new(move || {
+        setup(
+            setup_bus
+                .get()
+                .expect("connection set before the first start"),
+        )
+    }));
     let conn = match zbus::block_on(serve(Builder::session(), Arc::clone(&recorder))) {
         Ok(conn) => conn,
         Err(e) => {
@@ -34,20 +47,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let _ = bus.set(conn.clone());
 
     follow_popup(&conn);
+    follow_app(&conn, &recorder);
+    bind_shortcut_after_start(&conn, &recorder);
 
-    // The portal dialog may stay open for minutes: start on its own thread
-    // while this one keeps the properties current.
-    let shortcut_conn = conn.clone();
-    std::thread::spawn(move || {
-        start(&recorder, &shortcut_conn);
-        if recorder.status().status.state() == State::Recording
-            && let Some(registered) = recorder.registered()
-        {
-            save_shortcut(registered, &shortcut_conn);
-        }
-    });
+    // Returns at once; the portal dialog runs on a thread of its own while
+    // this one keeps the properties current.
+    recorder.start();
 
     // zbus 6 has no public timer: sleep on this thread and run each refresh
     // in its own `block_on`. Between calls, zbus's helper thread keeps
@@ -80,6 +88,51 @@ fn save_shortcut(registered: Registered, conn: &zbus::Connection) {
     }
 }
 
+/// Binds the global shortcut after the first successful start, and again
+/// after a start if its portal session has ended (the dialog was
+/// cancelled). It stays bound while recording is stopped (ADR 0014).
+fn bind_shortcut_after_start(conn: &zbus::Connection, recorder: &CaptureRecorder) {
+    let bound = Arc::new(AtomicBool::new(false));
+    let conn = conn.clone();
+    recorder.on_started(move |registered| {
+        let Some(registered) = registered else { return };
+        if bound.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let bound = Arc::clone(&bound);
+        let conn = conn.clone();
+        std::thread::spawn(move || {
+            save_shortcut(registered, &conn);
+            bound.store(false, Ordering::SeqCst);
+        });
+    });
+}
+
+/// Recording follows the app (ADR 0014): when the app's bus name had an
+/// owner and loses it, stop capture and exit with status 0, so systemd
+/// does not restart the daemon. If following fails, the daemon keeps
+/// running, as it would without the app.
+fn follow_app(conn: &zbus::Connection, recorder: &Arc<CaptureRecorder>) {
+    let conn = conn.clone();
+    let recorder = Arc::clone(recorder);
+    std::thread::spawn(move || {
+        let mut watch = AppWatch::default();
+        let mut gone = false;
+        let result = zbus::block_on(follow_name(&conn, APP_BUS_NAME, |owned| {
+            gone = watch.app_gone(owned);
+            !gone
+        }));
+        if let Err(e) = result {
+            eprintln!("furikaerukoto-daemon: cannot follow the app: {e}");
+        }
+        if gone {
+            eprintln!("furikaerukoto-daemon: the app quit; stopping");
+            recorder.stop_and_wait();
+            std::process::exit(0);
+        }
+    });
+}
+
 /// Keeps the popup flag current from `NameOwnerChanged` on a thread of its
 /// own (ADR 0013). If following fails, the flag stays unset and every save
 /// is notified, which is the safe side.
@@ -107,36 +160,29 @@ fn set_notify(conn: &zbus::Connection, enabled: bool) {
     }
 }
 
-/// Loads the config, resolves the clip directory and starts capture.
-fn start(recorder: &CaptureRecorder, conn: &zbus::Connection) {
-    // On by default, so a config or capture failure is seen too; the
-    // config can switch them off below.
+/// Loads the config and resolves the clip directory for one start. Turns
+/// notifications on first, so a config failure is notified too; the
+/// config can then switch them off.
+fn setup(conn: &zbus::Connection) -> Result<Setup, String> {
     set_notify(conn, true);
-    let Some(path) = config_path(
+    let path = config_path(
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
-    ) else {
-        recorder.fail_start("cannot find the config directory: HOME is unset or not absolute");
-        return;
-    };
-    let config = match load(&path) {
-        Ok(config) => config,
-        Err(e) => return recorder.fail_start(&e.to_string()),
-    };
+    )
+    .ok_or("cannot find the config directory: HOME is unset or not absolute")?;
+    let config = load(&path).map_err(|e| e.to_string())?;
     set_notify(conn, config.notifications.enabled);
-    let clip_dir = match resolve_clip_dir(config.clips.directory.as_deref()) {
-        Ok(dir) => dir,
-        Err(e) => return recorder.fail_start(&format!("cannot find the clip directory: {e}")),
-    };
+    let clip_dir = resolve_clip_dir(config.clips.directory.as_deref())
+        .map_err(|e| format!("cannot find the clip directory: {e}"))?;
     eprintln!(
         "furikaerukoto-daemon: config {}, clips in {}",
         path.display(),
         clip_dir.display()
     );
-    recorder.start(Setup {
+    Ok(Setup {
         config,
         clip_dir,
         sources: Sources::Desktop,
         token_file: token_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME")),
-    });
+    })
 }

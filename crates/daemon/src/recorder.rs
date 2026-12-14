@@ -1,9 +1,10 @@
 //! The real recorder (#48): portal → capture pipeline → ring buffer, and
 //! saves through clip selection, remux and [`publish_clip`].
 //!
-//! Capture follows the daemon's lifetime (ADR 0006): [`CaptureRecorder::start`]
-//! runs once at launch. Any failure leaves the recorder in `error` with the
-//! reason; there is no retry.
+//! Capture starts at launch (ADR 0006) and can be stopped and started again
+//! (ADR 0014): every start reads the setup again (config, clip directory)
+//! and opens a new screen cast. A failure leaves the recorder in `error`
+//! with the reason until the next start.
 
 use std::future::{Future, poll_fn};
 use std::os::fd::AsRawFd;
@@ -19,15 +20,16 @@ use furikaerukoto_capture::portal::{self, ScreenCast};
 use furikaerukoto_capture::remux::{self, Clip};
 use furikaerukoto_capture::session::Capture;
 use furikaerukoto_core::config::{Codec, Config, Resolution};
+use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
-use furikaerukoto_core::status::{Event, State, Status};
+use furikaerukoto_core::status::{State, Status};
 
 use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
 use crate::token;
 
-/// Appended to every failure: the only way out in v0.1 (ADR 0006).
-pub const RESTART_HINT: &str = "restart furikaerukoto-daemon to try again";
+/// Appended to every failure: how to try again (ADR 0014).
+pub const RESTART_HINT: &str = "start recording again to retry";
 
 /// GOP length in seconds (ADR 0002 default; not configurable yet).
 const GOP_SECONDS: u32 = 1;
@@ -50,7 +52,7 @@ pub enum Sources {
     },
 }
 
-/// Everything [`CaptureRecorder::start`] needs.
+/// Everything a start needs; read again for every start.
 #[derive(Debug, Clone)]
 pub struct Setup {
     /// The validated configuration.
@@ -104,52 +106,68 @@ pub fn pipeline_spec(config: &Config, video: VideoSource) -> PipelineSpec {
     }
 }
 
-/// The recorder the daemon serves.
+/// Reads the setup for one start; an `Err` is the reason the start fails.
+type SetupFn = dyn Fn() -> Result<Setup, String> + Send + Sync;
+/// Runs after every successful start, with the portal registration (none
+/// with test sources).
+type StartedFn = dyn Fn(Option<portal::Registered>) + Send + Sync;
+
+/// The recorder the daemon serves. Cheap to clone; clones share state.
+#[derive(Clone)]
 pub struct CaptureRecorder {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
     inner: Mutex<Inner>,
     /// Serialises saves, so two never race for a clip name or the disk.
     saves: Arc<Mutex<()>>,
+    setup: Box<SetupFn>,
+    started: Mutex<Option<Arc<StartedFn>>>,
 }
 
 #[derive(Default)]
 struct Inner {
-    status: Status,
+    lifecycle: Lifecycle,
     capture: Option<Arc<Capture>>,
     clip_dir: PathBuf,
     /// Kept open while capturing: closing it ends the stream.
     cast: Option<ScreenCast>,
 }
 
-impl Default for CaptureRecorder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl CaptureRecorder {
-    /// An idle recorder.
-    #[must_use]
-    pub fn new() -> Self {
+    /// An idle recorder; every start calls `setup` first.
+    pub fn new(setup: impl Fn() -> Result<Setup, String> + Send + Sync + 'static) -> Self {
         Self {
-            inner: Mutex::new(Inner::default()),
-            saves: Arc::new(Mutex::new(())),
+            shared: Arc::new(Shared {
+                inner: Mutex::new(Inner::default()),
+                saves: Arc::new(Mutex::new(())),
+                setup: Box::new(setup),
+                started: Mutex::new(None),
+            }),
         }
     }
 
-    /// Starts capture: `starting`, then `recording`, or `error` with the
-    /// reason. Blocks while the portal dialog is open.
-    pub fn start(&self, setup: Setup) {
-        self.apply(Event::StartRequested);
-        remove_leftovers(&setup.clip_dir);
-        match open(&setup) {
-            Ok((capture, cast)) => {
-                let mut inner = lock(&self.inner);
-                inner.capture = Some(Arc::new(capture));
-                inner.cast = cast;
-                inner.clip_dir = setup.clip_dir;
-                apply(&mut inner.status, Event::CaptureStarted);
-            }
-            Err(reason) => self.apply(failed(&reason)),
+    /// Runs `f` after every successful start (the global shortcut binds
+    /// itself there, #11). Replaces an earlier hook.
+    pub fn on_started(&self, f: impl Fn(Option<portal::Registered>) + Send + Sync + 'static) {
+        *lock(&self.shared.started) = Some(Arc::new(f));
+    }
+
+    /// Like [`Recorder::start`], but runs the start on this thread and
+    /// returns when it has finished (or failed). Blocks while the portal
+    /// dialog is open.
+    pub fn start_and_wait(&self) {
+        if let Some(ticket) = self.request_start() {
+            self.run_start(ticket);
+        }
+    }
+
+    /// Like [`Recorder::stop`], but returns once the pipeline is stopped and
+    /// the screen cast is closed. Used before the daemon exits.
+    pub fn stop_and_wait(&self) {
+        if let Some(teardown) = self.take_for_stop() {
+            teardown.run_here();
         }
     }
 
@@ -157,18 +175,75 @@ impl CaptureRecorder {
     /// with test sources or after a failure.
     #[must_use]
     pub fn registered(&self) -> Option<portal::Registered> {
-        lock(&self.inner).cast.as_ref().map(|c| c.registered)
+        lock(&self.shared.inner).cast.as_ref().map(|c| c.registered)
     }
 
-    /// Records that capture could not even be set up (for example, an
-    /// invalid config file): `starting`, then `error` with `reason`.
-    pub fn fail_start(&self, reason: &str) {
-        self.apply(Event::StartRequested);
-        self.apply(failed(reason));
+    fn request_start(&self) -> Option<Ticket> {
+        let mut inner = lock(&self.shared.inner);
+        let ticket = inner.lifecycle.request_start();
+        if ticket.is_some() {
+            log_status(inner.lifecycle.status());
+        }
+        ticket
     }
 
-    fn apply(&self, event: Event) {
-        apply(&mut lock(&self.inner).status, event);
+    /// Reads the setup, opens the sources and finishes the start for
+    /// `ticket`. A start that a stop overtook tears its capture down.
+    fn run_start(&self, ticket: Ticket) {
+        let setup = match (self.shared.setup)() {
+            Ok(setup) => setup,
+            Err(reason) => return self.start_failed(ticket, &reason),
+        };
+        remove_leftovers(&setup.clip_dir);
+        let (capture, cast) = match open(&setup) {
+            Ok(opened) => opened,
+            Err(reason) => return self.start_failed(ticket, &reason),
+        };
+        let stale = {
+            let mut inner = lock(&self.shared.inner);
+            if inner.lifecycle.started(ticket) {
+                inner.capture = Some(Arc::new(capture));
+                inner.cast = cast;
+                inner.clip_dir = setup.clip_dir;
+                log_status(inner.lifecycle.status());
+                None
+            } else {
+                Some(Teardown {
+                    capture: Some(Arc::new(capture)),
+                    cast,
+                })
+            }
+        };
+        if let Some(teardown) = stale {
+            eprintln!("furikaerukoto-daemon: stopped while starting; discarding the new capture");
+            teardown.run();
+            return;
+        }
+        let hook = lock(&self.shared.started).clone();
+        if let Some(hook) = hook {
+            hook(self.registered());
+        }
+    }
+
+    fn start_failed(&self, ticket: Ticket, reason: &str) {
+        let mut inner = lock(&self.shared.inner);
+        if inner.lifecycle.start_failed(ticket, with_hint(reason)) {
+            log_status(inner.lifecycle.status());
+        }
+    }
+
+    /// Goes `idle` and takes the capture and the screen cast out, for a
+    /// teardown after the lock is released. `None` if already idle.
+    fn take_for_stop(&self) -> Option<Teardown> {
+        let mut inner = lock(&self.shared.inner);
+        if !inner.lifecycle.stop() {
+            return None;
+        }
+        log_status(inner.lifecycle.status());
+        Some(Teardown {
+            capture: inner.capture.take(),
+            cast: inner.cast.take(),
+        })
     }
 }
 
@@ -241,24 +316,18 @@ fn keep_token(path: &Path, token: Option<&str>) {
     }
 }
 
-fn failed(reason: &str) -> Event {
-    Event::Failed(format!("{reason}; {RESTART_HINT}"))
+/// `reason` with how to recover.
+fn with_hint(reason: &str) -> String {
+    format!("{reason}; {RESTART_HINT}")
 }
 
-/// Applies `event` and logs the new state. Invalid transitions are a bug
-/// in this module; they are logged, not fatal.
-fn apply(status: &mut Status, event: Event) {
-    match status.apply(event) {
-        Ok(changes) if changes.state || changes.last_error => {
-            let error = status.last_error();
-            if error.is_empty() {
-                eprintln!("furikaerukoto-daemon: {}", status.state());
-            } else {
-                eprintln!("furikaerukoto-daemon: {}: {error}", status.state());
-            }
-        }
-        Ok(_) => {}
-        Err(e) => eprintln!("furikaerukoto-daemon: bug: {e}"),
+/// Logs a new state, with the error if there is one.
+fn log_status(status: &Status) {
+    let error = status.last_error();
+    if error.is_empty() {
+        eprintln!("furikaerukoto-daemon: {}", status.state());
+    } else {
+        eprintln!("furikaerukoto-daemon: {}: {error}", status.state());
     }
 }
 
@@ -269,7 +338,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Recorder for CaptureRecorder {
     fn status(&self) -> RecorderStatus {
         let (status, teardown) = {
-            let mut inner = lock(&self.inner);
+            let mut inner = lock(&self.shared.inner);
             let teardown = check_capture(&mut inner);
             let (buffered, buffered_bytes) = inner.capture.as_ref().map_or((0, 0), |c| {
                 let buffer = c.buffer();
@@ -277,7 +346,7 @@ impl Recorder for CaptureRecorder {
                 (b.buffered(), b.bytes())
             });
             let status = RecorderStatus {
-                status: inner.status.clone(),
+                status: inner.lifecycle.status().clone(),
                 buffered: Duration::from_nanos(buffered),
                 buffered_bytes: buffered_bytes as u64,
             };
@@ -292,7 +361,7 @@ impl Recorder for CaptureRecorder {
     fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
         let time = local_now();
         let prepared = self.snapshot();
-        let saves = Arc::clone(&self.saves);
+        let saves = Arc::clone(&self.shared.saves);
         async move {
             let (clip, dir) = prepared?;
             run_blocking(move || {
@@ -302,6 +371,21 @@ impl Recorder for CaptureRecorder {
             .await
         }
     }
+
+    fn start(&self) {
+        let Some(ticket) = self.request_start() else {
+            return;
+        };
+        // The portal dialog may stay open for minutes.
+        let recorder = self.clone();
+        std::thread::spawn(move || recorder.run_start(ticket));
+    }
+
+    fn stop(&self) {
+        if let Some(teardown) = self.take_for_stop() {
+            teardown.run();
+        }
+    }
 }
 
 impl CaptureRecorder {
@@ -309,9 +393,9 @@ impl CaptureRecorder {
     /// request, not of the write.
     fn snapshot(&self) -> Result<(Clip, PathBuf), SaveError> {
         let (prepared, teardown) = {
-            let mut inner = lock(&self.inner);
+            let mut inner = lock(&self.shared.inner);
             let teardown = check_capture(&mut inner);
-            let prepared = match (&inner.capture, inner.status.state()) {
+            let prepared = match (&inner.capture, inner.lifecycle.status().state()) {
                 (Some(c), State::Recording) => Some((Arc::clone(c), inner.clip_dir.clone())),
                 _ => None,
             };
@@ -335,19 +419,24 @@ impl CaptureRecorder {
 /// dead capture and the portal session out, for [`Teardown::run`] after the
 /// lock is released. Stopping a broken pipeline may block.
 fn check_capture(inner: &mut Inner) -> Option<Teardown> {
-    if inner.status.state() != State::Recording {
+    if inner.lifecycle.status().state() != State::Recording {
         return None;
     }
     let e = inner.capture.as_ref()?.error()?;
     // The pipeline is dead; its buffer can't be saved (ADR 0006).
-    apply(&mut inner.status, failed(&format!("capture failed: {e}")));
+    if inner
+        .lifecycle
+        .capture_failed(with_hint(&format!("capture failed: {e}")))
+    {
+        log_status(inner.lifecycle.status());
+    }
     Some(Teardown {
         capture: inner.capture.take(),
         cast: inner.cast.take(),
     })
 }
 
-/// A failed capture and its portal session, to be stopped.
+/// A stopped or failed capture and its portal session, to be torn down.
 struct Teardown {
     capture: Option<Arc<Capture>>,
     cast: Option<ScreenCast>,
@@ -358,12 +447,16 @@ impl Teardown {
     /// indicator goes off) on a thread of its own, so a hanging teardown
     /// never blocks D-Bus.
     fn run(self) {
-        std::thread::spawn(move || {
-            drop(self.capture);
-            if let Some(cast) = self.cast {
-                cast.close();
-            }
-        });
+        std::thread::spawn(move || self.run_here());
+    }
+
+    /// The same, on this thread. The buffer's memory is freed once the
+    /// last save that still holds the capture has finished.
+    fn run_here(self) {
+        drop(self.capture);
+        if let Some(cast) = self.cast {
+            cast.close();
+        }
     }
 }
 
@@ -532,8 +625,8 @@ mod tests {
     #[test]
     fn failures_say_how_to_recover() {
         assert_eq!(
-            failed("portal cancelled"),
-            Event::Failed(format!("portal cancelled; {RESTART_HINT}"))
+            with_hint("portal cancelled"),
+            "portal cancelled; start recording again to retry"
         );
     }
 

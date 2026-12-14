@@ -47,7 +47,7 @@ impl fmt::Display for PortalError {
                  to a key in your desktop's shortcut settings instead"
             ),
             Self::ShortcutNotConfirmed => f.write_str(
-                "the save shortcut was not confirmed; restart furikaerukoto-daemon to be asked again, \
+                "the save shortcut was not confirmed; stop and start recording to be asked again, \
                  or bind `furikaerukoto save` to a key in your desktop's shortcut settings",
             ),
         }
@@ -290,7 +290,7 @@ mod tests {
     fn cancelled_dialog_says_how_to_get_it_back() {
         assert_eq!(
             PortalError::ShortcutNotConfirmed.to_string(),
-            "the save shortcut was not confirmed; restart furikaerukoto-daemon to be asked again, \
+            "the save shortcut was not confirmed; stop and start recording to be asked again, \
              or bind `furikaerukoto save` to a key in your desktop's shortcut settings"
         );
     }

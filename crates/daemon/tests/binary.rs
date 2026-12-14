@@ -12,7 +12,7 @@ mod support;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use furikaerukoto_daemon::{BUS_NAME, INTERFACE, OBJECT_PATH};
+use furikaerukoto_daemon::{APP_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH};
 use support::{PrivateBus, run};
 use zbus::fdo;
 use zbus::names::BusName;
@@ -118,10 +118,7 @@ fn without_a_portal_the_daemon_keeps_serving_in_error() {
             error.starts_with("cannot register app id fyi.yoroi.Furikaerukoto with the portal"),
             "{error}"
         );
-        assert!(
-            error.ends_with("restart furikaerukoto-daemon to try again"),
-            "{error}"
-        );
+        assert!(error.ends_with("start recording again to retry"), "{error}");
         // Still running and serving.
         assert!(first.0.try_wait().unwrap().is_none());
         assert_eq!(property(&client, "State").await, "error");
@@ -220,4 +217,55 @@ fn desktop_template_execs_an_absolute_installed_binary() {
     // opens the window (#17); the package always builds it (ADR 0010).
     assert_eq!(exec, ["\"@bindir@/furikaerukoto-ui\""]);
     assert!(!template.contains("NoDisplay"));
+}
+
+/// Waits up to 10 s for the daemon to exit and returns its exit code.
+fn exit_code_within_10s(daemon: &mut Running) -> Option<i32> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = daemon.0.try_wait().unwrap() {
+            return status.code();
+        }
+        assert!(Instant::now() < deadline, "daemon still running after 10 s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// ADR 0014: recording follows the app. Once the app's name has had an
+/// owner, its going away (Quit or a crash) ends the daemon with status 0,
+/// so systemd does not restart it.
+#[test]
+fn exits_with_status_0_when_the_app_goes_away() {
+    run(|| async {
+        let bus = PrivateBus::require();
+        let mut d = Running(daemon(bus.address()).spawn().unwrap());
+        let client = bus.connect().await;
+        let dbus = fdo::DBusProxy::new(&client).await.unwrap();
+        wait_for_name(&dbus, &mut d).await;
+
+        let app = bus.connect().await;
+        app.request_name(APP_BUS_NAME).await.unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            d.0.try_wait().unwrap().is_none(),
+            "exited while the app runs"
+        );
+
+        drop(app);
+        assert_eq!(exit_code_within_10s(&mut d), Some(0));
+    });
+}
+
+/// A daemon that never saw the app (CLI only, `systemctl`) keeps running.
+#[test]
+fn keeps_running_without_ever_seeing_the_app() {
+    run(|| async {
+        let bus = PrivateBus::require();
+        let mut d = Running(daemon(bus.address()).spawn().unwrap());
+        let client = bus.connect().await;
+        let dbus = fdo::DBusProxy::new(&client).await.unwrap();
+        wait_for_name(&dbus, &mut d).await;
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(d.0.try_wait().unwrap().is_none());
+    });
 }
