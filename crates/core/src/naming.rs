@@ -47,6 +47,50 @@ pub fn clip_file_names(time: LocalDateTime) -> impl Iterator<Item = String> {
     (1..).map(move |n| clip_file_name(&time, n))
 }
 
+/// The save time in a name [`clip_file_name`] made, with or without the
+/// `.mp4` extension; `None` for any other name, such as a clip the user
+/// renamed (ADR 0008).
+#[must_use]
+pub fn parse_clip_file_name(name: &str) -> Option<LocalDateTime> {
+    let stem = name.strip_suffix(".mp4").unwrap_or(name);
+    let rest = stem.strip_prefix("Clip_")?;
+    // `YYYY-MM-DD_HH-MM-SS` is 19 bytes; a counter follows as `_NN…`.
+    let (stamp, counter) = rest.split_at_checked(19)?;
+    if !counter.is_empty() {
+        let digits = counter.strip_prefix('_')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let b = stamp.as_bytes();
+    let separators = [(4, b'-'), (7, b'-'), (10, b'_'), (13, b'-'), (16, b'-')];
+    if separators.iter().any(|&(i, c)| b[i] != c) {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<u16> {
+        let digits = &stamp[range];
+        if digits.bytes().all(|b| b.is_ascii_digit()) {
+            digits.parse().ok()
+        } else {
+            None
+        }
+    };
+    let time = LocalDateTime {
+        year: i16::try_from(num(0..4)?).ok()?,
+        month: u8::try_from(num(5..7)?).ok()?,
+        day: u8::try_from(num(8..10)?).ok()?,
+        hour: u8::try_from(num(11..13)?).ok()?,
+        minute: u8::try_from(num(14..16)?).ok()?,
+        second: u8::try_from(num(17..19)?).ok()?,
+    };
+    let valid = (1..=12).contains(&time.month)
+        && (1..=31).contains(&time.day)
+        && time.hour < 24
+        && time.minute < 60
+        && time.second < 60;
+    valid.then_some(time)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +168,52 @@ mod tests {
         sorted.reverse();
         sorted.sort();
         assert_eq!(sorted, saved);
+    }
+
+    #[test]
+    fn parses_names_it_generates() {
+        for (time, n) in [
+            (t(2026, 12, 13, 14, 5, 9), 1),
+            (t(2027, 1, 2, 3, 4, 5), 2),
+            (t(999, 12, 31, 23, 59, 59), 100),
+        ] {
+            let name = clip_file_name(&time, n);
+            assert_eq!(parse_clip_file_name(&name), Some(time), "{name}");
+        }
+    }
+
+    #[test]
+    fn parses_stem_without_extension() {
+        assert_eq!(
+            parse_clip_file_name("Clip_2026-12-13_14-05-09"),
+            Some(t(2026, 12, 13, 14, 5, 9))
+        );
+        assert_eq!(
+            parse_clip_file_name("Clip_2026-12-13_14-05-09_03"),
+            Some(t(2026, 12, 13, 14, 5, 9))
+        );
+    }
+
+    #[test]
+    fn renamed_or_foreign_names_are_not_clip_names() {
+        for name in [
+            "the dodge.mp4",
+            "Clip_2026-12-13_14-05-09 the dodge.mp4",
+            "Clip_2026-12-13_14-05.mp4",
+            "Clip_2026-13-13_14-05-09.mp4",
+            "Clip_2026-12-32_14-05-09.mp4",
+            "Clip_2026-12-13_24-05-09.mp4",
+            "Clip_2026-12-13_14-60-09.mp4",
+            "Clip_2026-12-13_14-05-60.mp4",
+            "Clip_2026-12-13_14-05-09_.mp4",
+            "Clip_2026-12-13_14-05-09_x2.mp4",
+            "Clip_2026-12-13_14-05-09.mkv",
+            "clip_2026-12-13_14-05-09.mp4",
+            "Clip_+026-12-13_14-05-09.mp4",
+            "",
+        ] {
+            assert_eq!(parse_clip_file_name(name), None, "{name}");
+        }
     }
 
     #[test]
