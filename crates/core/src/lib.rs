@@ -11,6 +11,7 @@
 
 pub mod clip;
 pub mod config;
+pub mod locations;
 pub mod mp4;
 pub mod naming;
 pub mod packet;

@@ -9,7 +9,6 @@
 #![warn(clippy::pedantic)]
 
 mod bridge;
-mod config;
 mod dbus;
 mod demo;
 mod follow;

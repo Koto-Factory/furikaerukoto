@@ -12,10 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use furikaerukoto_capture::portal::{Registered, run_save_shortcut};
+use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 use furikaerukoto_core::recorder::Recorder;
 use furikaerukoto_core::status::State;
-use furikaerukoto_daemon::clip_files::resolve_clip_dir;
-use furikaerukoto_daemon::config::{config_path, load};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 use furikaerukoto_daemon::token::token_path;
 use furikaerukoto_daemon::{refresh, save_and_signal, serve, set_notifications};

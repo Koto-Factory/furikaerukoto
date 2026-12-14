@@ -15,9 +15,9 @@ use std::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QUrl};
 
-use crate::config::config_path;
 use crate::model::{Event, UiState, view};
 use crate::watch;
+use furikaerukoto_core::locations::config_path;
 
 #[cxx_qt::bridge]
 pub mod qobject {
