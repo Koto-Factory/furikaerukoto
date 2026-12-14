@@ -41,6 +41,7 @@ fn main() {
             "cpp/folder_watcher.cpp",
             "cpp/desktop.cpp",
             "cpp/config_watcher.cpp",
+            "cpp/layer_shell.cpp",
         ])
         .qrc_resources([
             "fonts/MPLUSRounded1c-Regular.ttf",
@@ -50,4 +51,6 @@ fn main() {
             "fonts/MochiyPopOne-Regular.ttf",
         ])
         .build();
+    // The popup's layer-shell check (cpp/layer_shell.cpp, #70).
+    println!("cargo:rustc-link-lib=wayland-client");
 }

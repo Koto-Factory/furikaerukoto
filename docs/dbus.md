@@ -210,15 +210,12 @@ once a popup was shown: Qt keeps its graphics caches), mask the unit:
 systemctl --user mask --now furikaerukoto-popup.service
 ```
 
-Without `layer-shell-qt` the process logs it and exits with status 0; a
-second popup process finds the name taken and exits with status 0 too.
-Neither is restarted.
-
-Known gap: on a compositor without layer-shell (GNOME) but with
-`layer-shell-qt` installed, the overlay loads, and layer-shell-qt only logs
-a warning and leaves the window an ordinary xdg-shell toplevel
-(`LayerShellQt::Window::initializeShell`). It has no public API to detect
-this.
+At start the process asks the compositor once whether it offers
+`zwlr_layer_shell_v1` (a Wayland registry roundtrip). Without it (GNOME, an
+X11 session), or without `layer-shell-qt`, it logs why and exits with
+status 0: layer-shell-qt would otherwise open the overlay as an ordinary
+window. A second popup process finds the name taken and exits with status 0
+too. Neither is restarted, and the daemon keeps notifying.
 
 ## Trying it
 

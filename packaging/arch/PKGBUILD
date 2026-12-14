@@ -9,7 +9,7 @@
 
 pkgname=furikaerukoto-git
 _name=furikaerukoto
-pkgver=0.1.0
+pkgver=0.1.0.r51.geb4e38c
 pkgrel=1
 pkgdesc='Instant replay for Wayland: save the last minute of your screen as a clip'
 arch=('x86_64')
@@ -27,6 +27,7 @@ depends=(
   'gstreamer'
   'qt6-base'
   'qt6-declarative'
+  'wayland'
 )
 makedepends=('cargo' 'git')
 optdepends=('layer-shell-qt: save popup over games (KDE, Hyprland, Sway)')

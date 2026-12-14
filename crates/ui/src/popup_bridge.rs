@@ -55,6 +55,11 @@ pub mod qobject {
         #[qinvokable]
         fn follow(self: Pin<&mut SaveNotice>);
 
+        /// Whether the compositor offers layer-shell; without it the
+        /// overlay would open as an ordinary window, so there is no popup.
+        #[qinvokable]
+        fn layer_shell_available(self: &SaveNotice) -> bool;
+
         /// The config file or its folder changed: read `[popup]` again.
         #[qinvokable]
         fn config_changed(self: Pin<&mut SaveNotice>);
@@ -70,6 +75,10 @@ pub mod qobject {
         /// on the Qt thread on every change. The watcher is a child of
         /// `notice`.
         fn watch_config(notice: Pin<&mut SaveNotice>, dir: &QString, file: &QString);
+
+        include!("furikaerukoto-ui/cpp/layer_shell.h");
+        /// One Wayland registry roundtrip: is `zwlr_layer_shell_v1` there?
+        fn compositor_has_layer_shell() -> bool;
     }
 
     impl cxx_qt::Threading for SaveNotice {}
@@ -146,6 +155,11 @@ impl qobject::SaveNotice {
                 std::process::exit(1);
             }
         });
+    }
+
+    #[allow(clippy::unused_self)]
+    fn layer_shell_available(&self) -> bool {
+        qobject::compositor_has_layer_shell()
     }
 
     /// Shows a save result, if the popup is on.
