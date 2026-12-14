@@ -65,6 +65,12 @@ requires that packages install the `.desktop` file to `/usr/share/applications`.
   owner of every file.
 - Only the committed state can be packaged; testing a change means
   committing it first (any branch).
+- The PKGBUILD reads `$startdir`, so it cannot be built in a clean chroot
+  (`makechrootpkg`) or by an AUR helper, and `namcap` reports
+  *File referenced in $startdir*; CI accepts exactly that finding. A
+  `git+file://` source would avoid it, but cloning a worktree's path yields
+  the main repository's `HEAD`, not the worktree's branch. The AUR move
+  replaces both with a `git+https` source.
 - No per-user install without root any more. Development runs keep using
   `cargo run` and the dev `.desktop` entry in `docs/dbus.md`.
 - Other distributions need their own packaging; the data files and their

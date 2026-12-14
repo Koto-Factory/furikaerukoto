@@ -63,10 +63,17 @@ jobs:
       - run: pacman -Syu --noconfirm --needed git base-devel namcap
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: namcap
+        # One finding is expected: the package is built from the checkout
+        # that holds the PKGBUILD, so it reads $startdir on purpose
+        # (ADR 0010). Any other finding fails the job.
+        shell: bash
         run: |
-          out=$(namcap packaging/arch/PKGBUILD)
-          echo "$out"
-          test -z "$out"
+          namcap packaging/arch/PKGBUILD > namcap.txt
+          cat namcap.txt
+          if grep -vxF 'PKGBUILD (furikaerukoto-git) E: File referenced in $startdir' namcap.txt; then
+            echo "::error::namcap reported findings other than the expected \$startdir one"
+            exit 1
+          fi
       - name: makepkg --printsrcinfo
         # makepkg refuses to run as root.
         run: |
