@@ -23,13 +23,15 @@ use cxx_qt_lib::{QHash, QHashPair_QString_QVariant, QList, QString, QUrl, QVaria
 use furikaerukoto_core::config::Config;
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 
+use crate::clip_ops::rename_clip;
 use crate::demo::{Mode, sample_clips};
 use crate::file_manager;
 use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
 use crate::model::Event;
 use crate::scan::{scan, watch_target};
 use crate::thumbs::{self, cache_file, frame_at_ms, prune};
-use crate::time::{local_time, today};
+use crate::time::{local_time, local_time_now, today};
+use crate::trash::{home_trash, trash_file};
 use crate::watch;
 
 #[cxx_qt::bridge]
@@ -47,6 +49,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QVariant, groups, READ, NOTIFY)]
         #[qproperty(i32, count, READ, NOTIFY)]
+        #[qproperty(QString, action_error, READ, NOTIFY)]
         type ClipLibrary = super::ClipLibraryRust;
 
         /// Reads the clips again (and the date, for the headings).
@@ -64,6 +67,15 @@ pub mod qobject {
         /// Shows the file in the file manager.
         #[qinvokable]
         fn show_in_folder(self: &ClipLibrary, path: &QString);
+
+        /// Renames the clip to `name` (its file name, ADR 0008). Returns the
+        /// new path, or an empty string and sets `actionError`.
+        #[qinvokable]
+        fn rename(self: Pin<&mut ClipLibrary>, path: &QString, name: &QString) -> QString;
+
+        /// Moves the clip to the trash. `false` and `actionError` on failure.
+        #[qinvokable]
+        fn trash(self: Pin<&mut ClipLibrary>, path: &QString) -> bool;
 
         /// Opens the trim editor.
         #[qinvokable]
@@ -93,6 +105,7 @@ pub mod qobject {
 pub struct ClipLibraryRust {
     groups: QVariant,
     count: i32,
+    action_error: QString,
     /// Counts refreshes, so a slow scan never overwrites a newer one.
     generation: u64,
     /// The clips shown.
@@ -309,6 +322,49 @@ impl qobject::ClipLibrary {
                 });
             }
         });
+    }
+
+    fn rename(mut self: Pin<&mut Self>, path: &QString, name: &QString) -> QString {
+        let result = rename_clip(Path::new(&path.to_string()), &name.to_string());
+        match result {
+            Ok(renamed) => {
+                self.as_mut().set_action_error("");
+                self.refresh();
+                QString::from(renamed.to_string_lossy().as_ref())
+            }
+            Err(e) => {
+                self.set_action_error(&format!("cannot rename: {e}"));
+                QString::default()
+            }
+        }
+    }
+
+    fn trash(mut self: Pin<&mut Self>, path: &QString) -> bool {
+        let result = home_trash(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+            .ok_or_else(|| "cannot find the trash: HOME is unset".to_owned())
+            .and_then(|trash| {
+                trash_file(Path::new(&path.to_string()), &trash, local_time_now())
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(_) => {
+                self.as_mut().set_action_error("");
+                self.refresh();
+                true
+            }
+            Err(e) => {
+                self.set_action_error(&format!("cannot move to the trash: {e}"));
+                false
+            }
+        }
+    }
+
+    fn set_action_error(mut self: Pin<&mut Self>, message: &str) {
+        let message = QString::from(message);
+        if self.rust().action_error != message {
+            self.as_mut().rust_mut().action_error = message;
+            self.as_mut().action_error_changed();
+        }
     }
 
     #[allow(clippy::unused_self)]

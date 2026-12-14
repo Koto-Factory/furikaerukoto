@@ -19,10 +19,17 @@ trait FileManager1 {
 /// characters and `/` is percent-encoded (RFC 3986, RFC 8089).
 #[must_use]
 pub fn file_uri(path: &Path) -> String {
+    format!("file://{}", percent_encode(path))
+}
+
+/// `path` with every byte except unreserved characters and `/`
+/// percent-encoded, as file URIs and `.trashinfo` files need.
+#[must_use]
+pub fn percent_encode(path: &Path) -> String {
     use std::fmt::Write as _;
     use std::os::unix::ffi::OsStrExt as _;
 
-    let mut uri = String::from("file://");
+    let mut uri = String::new();
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
             uri.push(char::from(b));

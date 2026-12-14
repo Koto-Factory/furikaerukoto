@@ -1,5 +1,5 @@
 //! Sample data for `--demo` and `--demo-popup`, so the views can be looked at
-//! before the backend exists (#69, #70). Never used without those flags.
+//! without real clips or saves. Never used without those flags.
 
 use std::sync::OnceLock;
 

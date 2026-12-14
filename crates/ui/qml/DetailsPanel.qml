@@ -1,16 +1,35 @@
-// The selected clip: name, preview, facts and actions.
+// The selected clip: name (click or F2 to rename), preview, facts and
+// actions.
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 import QtQuick.Layouts
 
 GlassPanel {
     id: panel
 
     property var entry: null
+    // Shown under the name, e.g. why a rename failed.
+    property string errorText: ""
+    property bool editing: false
 
     signal playRequested(string path)
     signal trimRequested(string path)
     signal copyRequested(string path)
     signal showRequested(string path)
+    signal renameRequested(string path, string name)
+    signal trashRequested(string path)
+
+    // Edits the name in place; Enter renames, Esc cancels.
+    function startEditing() {
+        if (entry === null)
+            return;
+        nameField.text = entry.named ? entry.name : "";
+        editing = true;
+        nameField.forceActiveFocus();
+        nameField.selectAll();
+    }
+
+    onEntryChanged: editing = false
 
     cornerRadius: Theme.radiusPanel
     implicitWidth: Theme.panelWidth
@@ -32,11 +51,54 @@ GlassPanel {
         }
         Text {
             Layout.fillWidth: true
+            visible: !panel.editing
             text: panel.entry ? panel.entry.name : ""
             elide: Text.ElideRight
             font.family: Theme.displayFamily
             font.pixelSize: Theme.sizePanelHeading
             color: panel.entry && panel.entry.named ? Theme.text : Theme.textMuted
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.IBeamCursor
+                onClicked: panel.startEditing()
+            }
+        }
+        Controls.TextField {
+            id: nameField
+            Layout.fillWidth: true
+            visible: panel.editing
+            placeholderText: "name this clip"
+            placeholderTextColor: Theme.textMuted
+            font.family: Theme.displayFamily
+            font.pixelSize: Theme.sizePanelHeading
+            color: Theme.text
+            selectionColor: Theme.accent
+            selectedTextColor: Theme.text
+            leftPadding: Theme.smallSpacing
+            rightPadding: Theme.smallSpacing
+            background: Rectangle {
+                radius: Theme.radiusThumb
+                color: Theme.panel
+                border.width: Theme.hairline
+                border.color: Theme.accentSoft
+            }
+            onAccepted: panel.renameRequested(panel.entry.path, text)
+            Keys.onEscapePressed: event => {
+                panel.editing = false;
+                event.accepted = true;
+            }
+            onActiveFocusChanged: if (!activeFocus) panel.editing = false
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: panel.errorText !== ""
+            text: panel.errorText
+            wrapMode: Text.Wrap
+            font.family: Theme.textFamily
+            font.pixelSize: Theme.sizeLabel
+            font.weight: Theme.weightBold
+            color: Theme.danger
         }
 
         Item {
@@ -97,6 +159,22 @@ GlassPanel {
                 text: "show in folder"
                 fill: Theme.panel
                 onClicked: panel.showRequested(panel.entry.path)
+            }
+            Controls.AbstractButton {
+                id: trashButton
+                Layout.alignment: Qt.AlignHCenter
+                text: "move to trash"
+                hoverEnabled: true
+                activeFocusOnTab: true
+                onClicked: panel.trashRequested(panel.entry.path)
+                contentItem: Text {
+                    text: trashButton.text
+                    font.family: Theme.textFamily
+                    font.pixelSize: Theme.sizeLabel
+                    font.weight: Theme.weightBold
+                    font.underline: trashButton.visualFocus
+                    color: trashButton.hovered || trashButton.visualFocus ? Theme.danger : Theme.textMuted
+                }
             }
         }
     }

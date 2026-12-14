@@ -16,6 +16,13 @@ pub fn today() -> Date {
     }
 }
 
+/// The current local wall-clock time.
+#[must_use]
+pub fn local_time_now() -> LocalDateTime {
+    let now = jiff::Timestamp::now().as_second();
+    local_time(now).expect("now is within jiff's range")
+}
+
 /// Unix seconds as local wall-clock time; `None` outside jiff's range.
 #[must_use]
 pub fn local_time(unix: i64) -> Option<LocalDateTime> {

@@ -1,14 +1,15 @@
 //! `furikaerukoto-ui`: the furikaerukoto window (ADR 0008). A thin client of
-//! the daemon (ADR 0001); it never captures or writes clips.
+//! the daemon (ADR 0001); it never captures clips. It reads the clip folder
+//! itself and renames or trashes clips the user picks (ADR 0009).
 //!
 //! `--demo` fills the library with sample clips, `--demo-popup` shows a
-//! preview of the save popup instead of the window. Both exist until the
-//! backend does (#69, #70). `--screenshot PATH` saves what the window shows
-//! as a PNG and quits.
+//! preview of the save popup instead of the window (until #70).
+//! `--screenshot PATH` saves what the window shows as a PNG and quits.
 
 #![warn(clippy::pedantic)]
 
 mod bridge;
+mod clip_ops;
 mod dbus;
 mod demo;
 mod file_manager;
@@ -23,6 +24,7 @@ mod scan;
 mod test_bus;
 mod thumbs;
 mod time;
+mod trash;
 mod watch;
 
 use cxx_qt_lib::{
