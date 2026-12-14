@@ -1,6 +1,6 @@
 # 0001. Process split and IPC
 
-- **Status:** Accepted, amended by 0005 and 0006
+- **Status:** Accepted, amended by 0005, 0006 and 0009
 - **Date:** 2026-12-13
 - **Issue:** #3
 
@@ -72,7 +72,8 @@ Properties emit `PropertiesChanged`, so the UI needs no polling.
 
 - The buffer survives UI restarts and runs headless.
 - CLI and UI stay small and easy to test against a mock D-Bus service.
-- Every UI feature needs a D-Bus API first; the interface becomes a public
+- Every UI feature needs a D-Bus API first (since 0009: every feature that
+  needs the daemon's state or actions); the interface becomes a public
   contract that needs versioning.
 - App ID derivation is fragile across portal versions and desktops; if KDE
   ignores both mechanisms, we need a new ADR (for example, shipping as a
