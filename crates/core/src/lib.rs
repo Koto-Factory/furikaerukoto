@@ -1,15 +1,17 @@
 //! Pure logic for furikaerukoto: ring buffer of encoded packets, clip window
-//! selection, keyframe alignment, timestamp/sync model, config model and file
-//! naming.
+//! selection, keyframe alignment, timestamp/sync model, config model, file
+//! naming and MP4 metadata.
 //!
-//! This crate has no `GStreamer`, no I/O and no `D-Bus`. Everything here is
-//! unit-tested.
+//! This crate has no `GStreamer`, no file system access and no `D-Bus`
+//! (`mp4` reads from any `Read + Seek` the caller passes in). Everything here
+//! is unit-tested.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
 pub mod clip;
 pub mod config;
+pub mod mp4;
 pub mod naming;
 pub mod packet;
 pub mod recorder;
