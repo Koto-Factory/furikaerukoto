@@ -1,11 +1,14 @@
-//! Finds `config.toml` (issue #16). Parsing and validation live in
-//! `furikaerukoto_core::config`; this module does the I/O around it.
+//! Where the config file and the clip folder are (#15, #16; ADR 0009). The
+//! daemon and the window call these same functions, so they agree on the
+//! folder. This module, unlike the rest of the crate, reads two small files:
+//! `config.toml` and `user-dirs.dirs`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
-use furikaerukoto_core::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError};
+use crate::user_dirs;
 
 /// `$XDG_CONFIG_HOME/furikaerukoto/config.toml`, falling back to
 /// `$HOME/.config` when `XDG_CONFIG_HOME` is unset, empty or relative (the XDG
@@ -77,6 +80,43 @@ pub fn load(path: &Path) -> Result<Config, LoadError> {
     })
 }
 
+/// The clip directory: `configured` if given, else `$XDG_VIDEOS_DIR/Clips`
+/// with `~/Videos/Clips` as fallback. Reads `HOME`, `XDG_CONFIG_HOME` and
+/// `user-dirs.dirs`.
+///
+/// # Errors
+/// `NotFound` if nothing is configured and `HOME` is unset or not absolute.
+pub fn resolve_clip_dir(configured: Option<&Path>) -> io::Result<PathBuf> {
+    resolve_clip_dir_in(
+        configured,
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+    )
+}
+
+/// [`resolve_clip_dir`] with the environment passed in.
+fn resolve_clip_dir_in(
+    configured: Option<&Path>,
+    home: Option<PathBuf>,
+    config_home: Option<PathBuf>,
+) -> io::Result<PathBuf> {
+    if let Some(dir) = configured {
+        return Ok(dir.to_path_buf());
+    }
+    let home = home
+        .filter(|h| h.is_absolute())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is unset or not absolute"))?;
+    // XDG base dir spec: relative values are invalid and ignored.
+    let config_home = config_home
+        .filter(|c| c.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    // A missing or unreadable file means "not set", as in xdg-user-dirs.
+    let videos = fs::read_to_string(config_home.join("user-dirs.dirs"))
+        .ok()
+        .and_then(|contents| user_dirs::parse_videos_dir(&contents, &home));
+    Ok(user_dirs::default_clip_dir(videos, &home))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,8 +157,13 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("furikaerukoto-test-{}-{name}", std::process::id()));
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "furikaerukoto-locations-{}-{name}-{n}",
+                std::process::id()
+            ));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -186,5 +231,59 @@ mod tests {
         let path = dir.0.join("config.toml");
         fs::write(&path, [0xff, 0xfe]).unwrap();
         assert!(matches!(load(&path), Err(LoadError::Read { .. })));
+    }
+
+    #[test]
+    fn configured_dir_is_used_verbatim() {
+        let dir = resolve_clip_dir_in(Some(Path::new("/srv/clips")), None, None).unwrap();
+        assert_eq!(dir, PathBuf::from("/srv/clips"));
+    }
+
+    #[test]
+    fn videos_dir_from_user_dirs_file() {
+        let config = TempDir::new("resolve");
+        fs::write(
+            config.0.join("user-dirs.dirs"),
+            "XDG_VIDEOS_DIR=\"$HOME/Filme\"\n",
+        )
+        .unwrap();
+        let dir =
+            resolve_clip_dir_in(None, Some("/home/d".into()), Some(config.0.clone())).unwrap();
+        assert_eq!(dir, PathBuf::from("/home/d/Filme/Clips"));
+    }
+
+    #[test]
+    fn config_home_defaults_to_dot_config() {
+        let home = TempDir::new("resolve");
+        fs::create_dir(home.0.join(".config")).unwrap();
+        fs::write(
+            home.0.join(".config/user-dirs.dirs"),
+            "XDG_VIDEOS_DIR=\"/mnt/v\"\n",
+        )
+        .unwrap();
+        let dir = resolve_clip_dir_in(None, Some(home.0.clone()), None).unwrap();
+        assert_eq!(dir, PathBuf::from("/mnt/v/Clips"));
+    }
+
+    #[test]
+    fn relative_config_home_is_ignored() {
+        let home = TempDir::new("resolve");
+        let dir = resolve_clip_dir_in(None, Some(home.0.clone()), Some("rel".into())).unwrap();
+        assert_eq!(dir, home.0.join("Videos/Clips"));
+    }
+
+    #[test]
+    fn missing_user_dirs_file_falls_back_to_home_videos() {
+        let home = TempDir::new("resolve");
+        let dir = resolve_clip_dir_in(None, Some(home.0.clone()), None).unwrap();
+        assert_eq!(dir, home.0.join("Videos/Clips"));
+    }
+
+    #[test]
+    fn missing_or_relative_home_is_an_error() {
+        for home in [None, Some(PathBuf::new()), Some(PathBuf::from("rel"))] {
+            let err = resolve_clip_dir_in(None, home, None).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        }
     }
 }

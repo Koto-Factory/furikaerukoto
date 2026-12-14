@@ -1,5 +1,6 @@
 //! Where clips go and under which name (#15): the I/O around
-//! `furikaerukoto_core::naming` and `furikaerukoto_core::user_dirs`.
+//! `furikaerukoto_core::naming`. The folder itself comes from
+//! `furikaerukoto_core::locations`.
 //!
 //! Save path (ADR 0003): [`prepare_clip_dir`], then the remux writes a
 //! temporary file inside that directory, then [`publish_clip`] gives it its
@@ -10,7 +11,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use furikaerukoto_core::naming::{self, LocalDateTime};
-use furikaerukoto_core::user_dirs;
 
 /// The current local time, from the system time zone.
 #[must_use]
@@ -25,43 +25,6 @@ pub fn local_now() -> LocalDateTime {
         minute: now.minute().unsigned_abs(),
         second: now.second().unsigned_abs(),
     }
-}
-
-/// The clip directory: `configured` if given, else `$XDG_VIDEOS_DIR/Clips`
-/// with `~/Videos/Clips` as fallback. Reads `HOME`, `XDG_CONFIG_HOME` and
-/// `user-dirs.dirs`.
-///
-/// # Errors
-/// `NotFound` if nothing is configured and `HOME` is unset or not absolute.
-pub fn resolve_clip_dir(configured: Option<&Path>) -> io::Result<PathBuf> {
-    resolve_clip_dir_in(
-        configured,
-        std::env::var_os("HOME").map(PathBuf::from),
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-    )
-}
-
-/// [`resolve_clip_dir`] with the environment passed in.
-fn resolve_clip_dir_in(
-    configured: Option<&Path>,
-    home: Option<PathBuf>,
-    config_home: Option<PathBuf>,
-) -> io::Result<PathBuf> {
-    if let Some(dir) = configured {
-        return Ok(dir.to_path_buf());
-    }
-    let home = home
-        .filter(|h| h.is_absolute())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is unset or not absolute"))?;
-    // XDG base dir spec: relative values are invalid and ignored.
-    let config_home = config_home
-        .filter(|c| c.is_absolute())
-        .unwrap_or_else(|| home.join(".config"));
-    // A missing or unreadable file means "not set", as in xdg-user-dirs.
-    let videos = fs::read_to_string(config_home.join("user-dirs.dirs"))
-        .ok()
-        .and_then(|contents| user_dirs::parse_videos_dir(&contents, &home));
-    Ok(user_dirs::default_clip_dir(videos, &home))
 }
 
 /// Creates the clip directory and its parents if missing.
@@ -170,60 +133,6 @@ mod tests {
         assert!((1..=12).contains(&now.month));
         assert!((1..=31).contains(&now.day));
         assert!(now.hour < 24 && now.minute < 60 && now.second < 60);
-    }
-
-    #[test]
-    fn configured_dir_is_used_verbatim() {
-        let dir = resolve_clip_dir_in(Some(Path::new("/srv/clips")), None, None).unwrap();
-        assert_eq!(dir, PathBuf::from("/srv/clips"));
-    }
-
-    #[test]
-    fn videos_dir_from_user_dirs_file() {
-        let config = TestDir::new();
-        fs::write(
-            config.0.join("user-dirs.dirs"),
-            "XDG_VIDEOS_DIR=\"$HOME/Filme\"\n",
-        )
-        .unwrap();
-        let dir =
-            resolve_clip_dir_in(None, Some("/home/d".into()), Some(config.0.clone())).unwrap();
-        assert_eq!(dir, PathBuf::from("/home/d/Filme/Clips"));
-    }
-
-    #[test]
-    fn config_home_defaults_to_dot_config() {
-        let home = TestDir::new();
-        fs::create_dir(home.0.join(".config")).unwrap();
-        fs::write(
-            home.0.join(".config/user-dirs.dirs"),
-            "XDG_VIDEOS_DIR=\"/mnt/v\"\n",
-        )
-        .unwrap();
-        let dir = resolve_clip_dir_in(None, Some(home.0.clone()), None).unwrap();
-        assert_eq!(dir, PathBuf::from("/mnt/v/Clips"));
-    }
-
-    #[test]
-    fn relative_config_home_is_ignored() {
-        let home = TestDir::new();
-        let dir = resolve_clip_dir_in(None, Some(home.0.clone()), Some("rel".into())).unwrap();
-        assert_eq!(dir, home.0.join("Videos/Clips"));
-    }
-
-    #[test]
-    fn missing_user_dirs_file_falls_back_to_home_videos() {
-        let home = TestDir::new();
-        let dir = resolve_clip_dir_in(None, Some(home.0.clone()), None).unwrap();
-        assert_eq!(dir, home.0.join("Videos/Clips"));
-    }
-
-    #[test]
-    fn missing_or_relative_home_is_an_error() {
-        for home in [None, Some(PathBuf::new()), Some(PathBuf::from("rel"))] {
-            let err = resolve_clip_dir_in(None, home, None).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        }
     }
 
     #[test]

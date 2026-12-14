@@ -39,6 +39,7 @@ Controls.AbstractButton {
                 Thumbnail {
                     anchors.fill: parent
                     seed: card.entry.path
+                    source: card.entry.thumbnail
                 }
 
                 PlayBadge {
