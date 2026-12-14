@@ -34,6 +34,7 @@ fn main() {
             "src/library_bridge.rs",
             "src/popup_bridge.rs",
         ])
+        .cpp_files(["cpp/folder_watcher.cpp", "cpp/desktop.cpp"])
         .qrc_resources([
             "fonts/MPLUSRounded1c-Regular.ttf",
             "fonts/MPLUSRounded1c-Medium.ttf",

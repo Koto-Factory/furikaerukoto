@@ -77,10 +77,12 @@ scripts/install-user.sh --uninstall
   That first save fails with "recording is not running": save again once it records.
   `status` never starts the daemon.
 - **Window:** "furikaerukoto" in the application menu opens the window (ADR 0008).
-  Being rebuilt: the clip library and the save popup exist as views
-  (`furikaerukoto-ui --demo`; `--demo-popup` shows the popup at the top right of the
-  active monitor), but don't react to real clips and saves yet (#69, #70);
-  the "now" and "settings" tabs are placeholders. Only if Qt 6 was there at install
+  The clip library shows your clips with thumbnails and details and follows the
+  folder as it changes. Play, copy file (to paste into a chat or upload), show in
+  folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
+  Renaming renames the file. `--demo` shows sample clips instead. The save popup
+  exists as a view only (`--demo-popup`, #70); the "now" and "settings" tabs are
+  placeholders. Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
   `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same

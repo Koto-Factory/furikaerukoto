@@ -490,6 +490,8 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "furikaerukoto-core",
+ "gstreamer",
+ "gstreamer-app",
  "jiff",
  "zbus",
 ]

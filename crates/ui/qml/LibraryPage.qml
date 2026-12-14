@@ -12,6 +12,8 @@ FocusScope {
     // (also rolls the headings over at midnight).
     property bool active: false
     property string selectedPath: ""
+    // The clip the last failed rename or trash was about.
+    property string errorPath: ""
 
     readonly property var flat: {
         const all = [];
@@ -48,6 +50,39 @@ FocusScope {
     Keys.onRightPressed: moveSelection(1)
     Keys.onUpPressed: moveSelection(-columns)
     Keys.onDownPressed: moveSelection(columns)
+    Keys.onPressed: event => {
+        if (!selectedClip)
+            return;
+        if (event.key === Qt.Key_F2) {
+            details.startEditing();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Delete) {
+            trashSelected();
+            event.accepted = true;
+        }
+    }
+
+    // Moves the selected clip to the trash and selects its neighbour.
+    function trashSelected() {
+        const i = flat.findIndex(c => c.path === selectedPath);
+        const next = flat[i + 1] ? flat[i + 1].path : (i > 0 ? flat[i - 1].path : "");
+        const path = selectedPath;
+        if (library.trash(path))
+            selectedPath = next;
+        else
+            errorPath = path;
+    }
+
+    function renameSelected(path, name) {
+        const renamed = library.rename(path, name);
+        if (renamed !== "") {
+            selectedPath = renamed;
+            page.forceActiveFocus();
+        } else {
+            errorPath = path;
+        }
+    }
+
     Keys.onReturnPressed: if (selectedClip) library.play(selectedPath)
     Keys.onEnterPressed: if (selectedClip) library.play(selectedPath)
 
@@ -177,6 +212,7 @@ FocusScope {
         }
 
         DetailsPanel {
+            id: details
             Layout.alignment: Qt.AlignTop
             Layout.preferredWidth: Theme.panelWidth
             visible: page.selectedClip !== null
@@ -185,6 +221,9 @@ FocusScope {
             onTrimRequested: path => library.trim(path)
             onCopyRequested: path => library.copyFile(path)
             onShowRequested: path => library.showInFolder(path)
+            onRenameRequested: (path, name) => page.renameSelected(path, name)
+            onTrashRequested: path => page.trashSelected()
+            errorText: page.errorPath === page.selectedPath ? library.actionError : ""
         }
     }
 }

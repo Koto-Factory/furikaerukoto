@@ -5,6 +5,7 @@ mod common;
 use common::{FPS, TempDir, audio, probe, video};
 use furikaerukoto_capture::gst;
 use furikaerukoto_capture::remux::{Clip, GstPacket, SaveError, Track, save_clip};
+use furikaerukoto_core::mp4;
 use furikaerukoto_core::packet::{Nanos, SECOND};
 
 const MS: Nanos = 1_000_000;
@@ -69,6 +70,35 @@ fn writes_three_tracks_with_codecs_titles_and_duration() {
         probe.duration.abs_diff(expected) < MS,
         "duration {} ns, expected {expected} ns",
         probe.duration
+    );
+}
+
+/// The library's MP4 reader (`core::mp4`, #69) understands what the remux
+/// writes: codec, size, rate, titles, length and save time.
+#[test]
+fn core_mp4_reader_reads_what_the_remux_writes() {
+    let dir = TempDir::new("mp4-reader");
+    let path = dir.path().join("clip.mp4");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    save_clip(clip(), &path).unwrap();
+    let probe = probe(&path);
+
+    let info = mp4::read_info(&mut std::fs::File::open(&path).unwrap()).unwrap();
+
+    let video = info.video.unwrap();
+    assert_eq!(
+        (video.codec.as_str(), video.height, video.fps),
+        ("HEVC", 180, 60)
+    );
+    assert_eq!(info.audio_titles, ["System", "Microphone"]);
+    assert_eq!(info.duration_ms, probe.duration / MS);
+    let created = u64::try_from(info.created_unix.unwrap()).unwrap();
+    assert!(
+        (before.saturating_sub(2)..=before + 10).contains(&created),
+        "created {created}, test started {before}"
     );
 }
 

@@ -1,5 +1,6 @@
-// A clip thumbnail. Until real thumbnails exist (#69) it shows the concept's
-// blurred colour field, varied per clip by `seed`.
+// A clip thumbnail: the frame the library made (#69), with rounded corners.
+// Until it has loaded, or if there is none, it shows the concept's blurred
+// colour field, varied per clip by `seed`.
 import QtQuick
 import QtQuick.Effects
 
@@ -7,7 +8,10 @@ Item {
     id: thumb
 
     property string seed: ""
+    property url source: ""
     property int cornerRadius: Theme.radiusThumb
+
+    readonly property bool loaded: image.status === Image.Ready
 
     // A stable 0..1 value per seed and slot, so each clip looks different.
     function hash(slot) {
@@ -59,12 +63,35 @@ Item {
 
     MultiEffect {
         anchors.fill: parent
+        visible: !thumb.loaded
         source: field
         autoPaddingEnabled: false
         blurEnabled: true
         blur: 1.0
         blurMax: 32
         blurMultiplier: 0.5
+        maskEnabled: true
+        maskSource: mask
+        maskThresholdMin: 0.5
+        maskSpreadAtMin: 1.0
+    }
+
+    Image {
+        id: image
+        anchors.fill: parent
+        visible: false
+        source: thumb.source
+        asynchronous: true
+        fillMode: Image.PreserveAspectCrop
+        sourceSize.width: 640
+        layer.enabled: true
+    }
+
+    MultiEffect {
+        anchors.fill: parent
+        visible: thumb.loaded
+        source: image
+        autoPaddingEnabled: false
         maskEnabled: true
         maskSource: mask
         maskThresholdMin: 0.5

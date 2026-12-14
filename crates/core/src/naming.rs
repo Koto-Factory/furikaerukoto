@@ -91,6 +91,63 @@ pub fn parse_clip_file_name(name: &str) -> Option<LocalDateTime> {
     valid.then_some(time)
 }
 
+/// Why a name cannot be a clip's file name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameError {
+    /// Nothing but spaces.
+    Empty,
+    /// Starts with a dot: the file would be hidden.
+    Hidden,
+    /// Contains `/`, a NUL or another control character.
+    InvalidCharacter,
+    /// Longer than a file name may be (255 bytes with `.mp4`).
+    TooLong,
+}
+
+impl std::fmt::Display for NameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "the name is empty",
+            Self::Hidden => "the name cannot start with a dot",
+            Self::InvalidCharacter => "the name cannot contain / or control characters",
+            Self::TooLong => "the name is too long",
+        })
+    }
+}
+
+impl std::error::Error for NameError {}
+
+/// The file name for a clip the user names `name` (ADR 0008: the name lives
+/// in the file name): trimmed, with `.mp4` appended unless it already ends
+/// in it (any case).
+///
+/// # Errors
+/// [`NameError`] if the result is not a usable, visible file name.
+pub fn clip_file_name_for(name: &str) -> Result<String, NameError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    if name.starts_with('.') {
+        return Err(NameError::Hidden);
+    }
+    if name.chars().any(|c| c == '/' || c.is_control()) {
+        return Err(NameError::InvalidCharacter);
+    }
+    let has_extension = name.len() > 4
+        && name.is_char_boundary(name.len() - 4)
+        && name[name.len() - 4..].eq_ignore_ascii_case(".mp4");
+    let file = if has_extension {
+        name.to_owned()
+    } else {
+        format!("{name}.mp4")
+    };
+    if file.len() > 255 {
+        return Err(NameError::TooLong);
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +279,48 @@ mod tests {
         assert!(
             !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', ' ']),
             "{name}"
+        );
+    }
+
+    #[test]
+    fn user_names_become_mp4_file_names() {
+        assert_eq!(
+            clip_file_name_for("boss fight"),
+            Ok("boss fight.mp4".into())
+        );
+        assert_eq!(
+            clip_file_name_for("  the dodge  "),
+            Ok("the dodge.mp4".into())
+        );
+        assert_eq!(clip_file_name_for("clutch.mp4"), Ok("clutch.mp4".into()));
+        assert_eq!(clip_file_name_for("clutch.MP4"), Ok("clutch.MP4".into()));
+        assert_eq!(clip_file_name_for("ボス戦"), Ok("ボス戦.mp4".into()));
+        assert_eq!(clip_file_name_for("v1.2 test"), Ok("v1.2 test.mp4".into()));
+    }
+
+    #[test]
+    fn unusable_names_are_refused() {
+        assert_eq!(clip_file_name_for(""), Err(NameError::Empty));
+        assert_eq!(clip_file_name_for("   "), Err(NameError::Empty));
+        assert_eq!(clip_file_name_for(".mp4"), Err(NameError::Hidden));
+        assert_eq!(clip_file_name_for(".secret"), Err(NameError::Hidden));
+        assert_eq!(clip_file_name_for(".."), Err(NameError::Hidden));
+        assert_eq!(clip_file_name_for("a/b"), Err(NameError::InvalidCharacter));
+        assert_eq!(clip_file_name_for("a\0b"), Err(NameError::InvalidCharacter));
+        assert_eq!(clip_file_name_for("a\nb"), Err(NameError::InvalidCharacter));
+    }
+
+    #[test]
+    fn the_whole_file_name_must_fit_in_255_bytes() {
+        assert_eq!(clip_file_name_for(&"a".repeat(251)).unwrap().len(), 255);
+        assert_eq!(
+            clip_file_name_for(&"a".repeat(252)),
+            Err(NameError::TooLong)
+        );
+        // 3 bytes each in UTF-8.
+        assert_eq!(
+            clip_file_name_for(&"ビ".repeat(84)),
+            Err(NameError::TooLong)
         );
     }
 }
