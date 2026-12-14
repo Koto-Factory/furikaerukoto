@@ -16,7 +16,7 @@ env:
   CARGO_TERM_COLOR: always
 
 # Every job runs in an Arch Linux container so system packages (GStreamer,
-# Qt 6, Kirigami) match the CachyOS dev system once crates need them.
+# Qt 6) match the CachyOS dev system once crates need them.
 # The pacman line is repeated because checkout and the local setup action
 # both need git and rustup before anything else can run.
 

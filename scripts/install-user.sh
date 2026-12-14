@@ -76,7 +76,7 @@ for exe in furikaerukoto-daemon furikaerukoto; do
     install -m 755 "$TARGET/release/$exe" "$BIN/$exe"
     echo "installed $BIN/$exe"
 done
-# The UI is optional: it needs Qt 6 and Kirigami to build (#17).
+# The UI is optional: it needs Qt 6 to build (#17, ADR 0008).
 if cargo build --release --locked --manifest-path "$REPO/Cargo.toml" --target-dir "$TARGET" \
     -p furikaerukoto-ui \
     && [ -x "$TARGET/release/furikaerukoto-ui" ]; then
@@ -87,7 +87,7 @@ else
     UI=no
     # Never leave an old UI that may speak an outdated D-Bus API.
     rm -f "$BIN/furikaerukoto-ui"
-    echo "skipped furikaerukoto-ui (build failed; needs Qt 6 and Kirigami)" >&2
+    echo "skipped furikaerukoto-ui (build failed; needs Qt 6)" >&2
 fi
 
 if [ "$UI" = yes ]; then
