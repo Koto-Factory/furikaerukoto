@@ -1,6 +1,6 @@
 # 0012. Window buttons hover as small shapes
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-14
 - **Issue:** #75
 - **Amends:** 0010 ("our own round buttons in the TabPill style")
