@@ -1,6 +1,6 @@
 # 0010. Custom title bar: the header is the title bar
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0011
 - **Date:** 2026-12-14
 - **Issue:** #75
 - **Amends:** 0008 (look)

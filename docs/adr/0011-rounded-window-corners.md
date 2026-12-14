@@ -1,6 +1,6 @@
 # 0011. Rounded window corners
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-14
 - **Issue:** #75
 - **Amends:** 0010 ("no shadow or rounded corners of our own")
