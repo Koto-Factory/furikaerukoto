@@ -1,0 +1,29 @@
+# pacman install hook for furikaerukoto-git (ADR 0010). It only prints:
+# the unit is per user, and starting it records and may open the picker.
+
+_unit=app-fyi.yoroi.Furikaerukoto.service
+
+post_install() {
+  cat <<EOF
+==> To start the replay daemon now and at every login, run as your user:
+      systemctl --user enable --now $_unit
+    The first start asks which screen to record.
+==> Replacing scripts/install-user.sh? Run 'scripts/install-user.sh --uninstall'
+    from the checkout first: files in ~/.local override this package.
+EOF
+}
+
+post_upgrade() {
+  cat <<EOF
+==> A running daemon keeps the old build until it restarts:
+      systemctl --user restart $_unit
+EOF
+}
+
+pre_remove() {
+  cat <<EOF
+==> Stop and disable the daemon as your user before removing it:
+      systemctl --user disable --now $_unit
+    Config, state and clips stay in your home directory.
+EOF
+}
