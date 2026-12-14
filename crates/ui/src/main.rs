@@ -1,23 +1,50 @@
-//! `furikaerukoto-ui`: Kirigami status and settings window. A thin D-Bus
-//! client of the daemon (ADR 0001); it never captures or writes clips.
+//! `furikaerukoto-ui`: the furikaerukoto window (ADR 0008). A thin client of
+//! the daemon (ADR 0001); it never captures or writes clips.
+//!
+//! `--demo` fills the library with sample clips, `--demo-popup` shows a
+//! preview of the save popup instead of the window. Both exist until the
+//! backend does (#69, #70). `--screenshot PATH` saves what the window shows
+//! as a PNG and quits.
 
 #![warn(clippy::pedantic)]
 
 mod bridge;
 mod config;
 mod dbus;
+mod demo;
 mod follow;
+mod library;
+mod library_bridge;
 mod model;
+mod popup;
+mod popup_bridge;
+mod time;
 mod watch;
 
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
+use cxx_qt_lib::{
+    QGuiApplication, QMap, QMapPair_QString_QVariant, QQmlApplicationEngine, QString, QUrl,
+    QVariant,
+};
+
+use crate::demo::Mode;
 
 /// App ID: matches the bus name and `fyi.yoroi.Furikaerukoto.desktop`
 /// (ADRs 0001 and 0005).
 const APP_ID: &str = "fyi.yoroi.Furikaerukoto";
-const MAIN_QML: &str = "qrc:/qt/qml/fyi/yoroi/Furikaerukoto/qml/Main.qml";
+const QML_ROOT: &str = "qrc:/qt/qml/fyi/yoroi/Furikaerukoto/qml/";
 
 fn main() {
+    let mode = match Mode::from_args(std::env::args().skip(1)) {
+        Ok(mode) => mode,
+        Err(arg) => {
+            eprintln!(
+                "furikaerukoto-ui: unknown argument {arg:?} (known: --demo, --demo-popup, --screenshot PATH)"
+            );
+            std::process::exit(2);
+        }
+    };
+    mode.clone().install();
+
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();
 
@@ -31,6 +58,11 @@ fn main() {
             .set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
 
+    let root = if mode.demo_popup {
+        "PopupPreview.qml"
+    } else {
+        "Main.qml"
+    };
     if let Some(mut engine) = engine.as_mut() {
         engine
             .as_mut()
@@ -39,7 +71,15 @@ fn main() {
                 std::process::exit(1);
             })
             .release();
-        engine.load(&QUrl::from(MAIN_QML));
+        if let Some(path) = &mode.screenshot {
+            let mut props = QMap::<QMapPair_QString_QVariant>::default();
+            props.insert(
+                QString::from("screenshotPath"),
+                QVariant::from(&QString::from(path.as_str())),
+            );
+            engine.as_mut().set_initial_properties(&props);
+        }
+        engine.load(&QUrl::from(format!("{QML_ROOT}{root}").as_str()));
     }
 
     if let Some(app) = app.as_mut() {

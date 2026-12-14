@@ -1,0 +1,190 @@
+// The clip library (#67): clips grouped by day on the left, the selected
+// clip on the right. Data and actions come from ClipLibrary.
+import QtQuick
+import QtQuick.Controls.Basic as Controls
+import QtQuick.Layouts
+import fyi.yoroi.Furikaerukoto
+
+FocusScope {
+    id: page
+
+    // The page is on screen and the window is active: re-read the clips
+    // (also rolls the headings over at midnight).
+    property bool active: false
+    property string selectedPath: ""
+
+    readonly property var flat: {
+        const all = [];
+        for (const g of library.groups)
+            for (const c of g.clips)
+                all.push(c);
+        return all;
+    }
+    readonly property var selectedClip: {
+        for (const c of flat)
+            if (c.path === selectedPath)
+                return c;
+        return null;
+    }
+    readonly property int columns: Math.max(1,
+        Math.floor((scroller.width + Theme.gridGap) / (Theme.cardWidth + Theme.gridGap)))
+
+    onActiveChanged: if (active) { library.refresh(); forceActiveFocus(); }
+    onFlatChanged: if (selectedClip === null) selectedPath = flat.length > 0 ? flat[0].path : ""
+
+    ClipLibrary {
+        id: library
+    }
+
+    function moveSelection(step) {
+        if (flat.length === 0)
+            return;
+        let i = flat.findIndex(c => c.path === selectedPath);
+        i = Math.max(0, Math.min(flat.length - 1, (i < 0 ? 0 : i + step)));
+        selectedPath = flat[i].path;
+    }
+
+    Keys.onLeftPressed: moveSelection(-1)
+    Keys.onRightPressed: moveSelection(1)
+    Keys.onUpPressed: moveSelection(-columns)
+    Keys.onDownPressed: moveSelection(columns)
+    Keys.onReturnPressed: if (selectedClip) library.play(selectedPath)
+    Keys.onEnterPressed: if (selectedClip) library.play(selectedPath)
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: Theme.pagePadding
+        anchors.rightMargin: Theme.pagePadding
+        anchors.topMargin: Theme.spacing + Theme.tinySpacing
+        spacing: Theme.columnGap
+
+        // The grid; its scroll bar sits in the gap to the details panel.
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: library.count > 0
+
+        Controls.ScrollBar {
+            id: bar
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: parent.right
+            anchors.leftMargin: (Theme.columnGap - width) / 2
+            orientation: Qt.Vertical
+            policy: Controls.ScrollBar.AsNeeded
+            contentItem: Rectangle {
+                implicitWidth: Theme.smallSpacing - 2
+                radius: width / 2
+                color: bar.pressed ? Theme.accentSoft : Theme.accent
+                opacity: bar.active ? 1 : 0.5
+            }
+        }
+
+        Flickable {
+            id: scroller
+            anchors.fill: parent
+            contentWidth: width
+            contentHeight: groupsColumn.implicitHeight + Theme.pagePadding
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            Controls.ScrollBar.vertical: bar
+
+            Column {
+                id: groupsColumn
+                width: scroller.width
+                spacing: Theme.sectionGap + Theme.spacing
+
+                Repeater {
+                    model: library.groups
+
+                    Column {
+                        id: group
+                        required property var modelData
+                        width: groupsColumn.width
+                        spacing: Theme.sectionGap
+
+                        Row {
+                            spacing: Theme.spacing + 2
+                            Text {
+                                id: headingText
+                                text: group.modelData.heading
+                                font.family: Theme.displayFamily
+                                font.pixelSize: Theme.sizeHeading
+                                color: Theme.text
+                                Accessible.role: Accessible.Heading
+                            }
+                            Text {
+                                anchors.baseline: headingText.baseline
+                                text: group.modelData.subtitle
+                                font.family: Theme.textFamily
+                                font.pixelSize: Theme.sizeBody
+                                font.weight: Theme.weightBold
+                                font.features: { "tnum": 1 }
+                                color: Theme.textMuted
+                            }
+                        }
+
+                        Grid {
+                            columns: page.columns
+                            columnSpacing: Theme.gridGap
+                            rowSpacing: Theme.gridGap
+
+                            Repeater {
+                                model: group.modelData.clips
+                                ClipCard {
+                                    required property var modelData
+                                    entry: modelData
+                                    selected: modelData.path === page.selectedPath
+                                    onClicked: {
+                                        page.selectedPath = modelData.path;
+                                        page.forceActiveFocus();
+                                    }
+                                    onPlayRequested: library.play(modelData.path)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+
+        // Empty library.
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: library.count === 0
+
+            Column {
+                anchors.centerIn: parent
+                spacing: Theme.smallSpacing
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "no clips yet"
+                    font.family: Theme.displayFamily
+                    font.pixelSize: Theme.sizeHeading
+                    color: Theme.text
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "press the save hotkey in a game, and the moment lands here"
+                    font.family: Theme.textFamily
+                    font.pixelSize: Theme.sizeBody
+                    font.weight: Theme.weightBold
+                    color: Theme.textMuted
+                }
+            }
+        }
+
+        DetailsPanel {
+            Layout.alignment: Qt.AlignTop
+            Layout.preferredWidth: Theme.panelWidth
+            visible: page.selectedClip !== null
+            entry: page.selectedClip
+            onPlayRequested: path => library.play(path)
+            onTrimRequested: path => library.trim(path)
+            onCopyRequested: path => library.copyFile(path)
+            onShowRequested: path => library.showInFolder(path)
+        }
+    }
+}

@@ -1,49 +1,115 @@
-// Every colour, size and spacing the window uses. Components read only from
-// here, never literal values; this file reads from Kirigami so the window
-// follows the system theme.
+// Every colour, font, size, radius and spacing the UI uses (ADR 0008).
+// Components read only from here, never literal values. Values follow the
+// design concept in docs/design/.
 pragma Singleton
 
 import QtQuick
-import org.kde.kirigami as Kirigami
 
 QtObject {
-    // Window
-    readonly property int windowWidth: Kirigami.Units.gridUnit * 30
-    readonly property int windowHeight: Kirigami.Units.gridUnit * 26
-    readonly property int windowMinimumWidth: Kirigami.Units.gridUnit * 20
-    readonly property int windowMinimumHeight: Kirigami.Units.gridUnit * 16
+    id: theme
 
-    // Spacing
-    readonly property int spacing: Kirigami.Units.largeSpacing
-    readonly property int smallSpacing: Kirigami.Units.smallSpacing
+    // Fonts, bundled as Qt resources (fonts/, OFL).
+    readonly property FontLoader _regular: FontLoader { source: "../fonts/MPLUSRounded1c-Regular.ttf" }
+    readonly property FontLoader _medium: FontLoader { source: "../fonts/MPLUSRounded1c-Medium.ttf" }
+    readonly property FontLoader _bold: FontLoader { source: "../fonts/MPLUSRounded1c-Bold.ttf" }
+    readonly property FontLoader _extraBold: FontLoader { source: "../fonts/MPLUSRounded1c-ExtraBold.ttf" }
+    readonly property FontLoader _pop: FontLoader { source: "../fonts/MochiyPopOne-Regular.ttf" }
 
-    // State indicator
-    readonly property int indicatorSize: Kirigami.Units.iconSizes.small
-    readonly property real indicatorRadius: indicatorSize / 2
-    readonly property real stateFontSize: Kirigami.Theme.defaultFont.pointSize * 1.25
-    readonly property int stateFontWeight: Font.Bold
+    readonly property string textFamily: _regular.font.family
+    readonly property string displayFamily: _pop.font.family
 
-    // Colours, by meaning
-    readonly property color recordingColor: Kirigami.Theme.positiveTextColor
-    readonly property color busyColor: Kirigami.Theme.neutralTextColor
-    readonly property color errorColor: Kirigami.Theme.negativeTextColor
-    readonly property color inactiveColor: Kirigami.Theme.disabledTextColor
-    readonly property color secondaryTextColor: Kirigami.Theme.disabledTextColor
+    // Weights used with textFamily.
+    readonly property int weightRegular: Font.Normal
+    readonly property int weightMedium: Font.Medium
+    readonly property int weightBold: Font.Bold
+    readonly property int weightHeavy: Font.ExtraBold
 
-    // The indicator colour for a `DaemonStatus.stateKind`.
-    function stateColor(kind) {
-        switch (kind) {
-        case "recording":
-            return recordingColor;
-        case "starting":
-        case "connecting":
-            return busyColor;
-        case "error":
-        case "unreachable":
-        case "unknown":
-            return errorColor;
-        default:
-            return inactiveColor;
-        }
-    }
+    // Text sizes (pixels).
+    readonly property int sizeSmall: 12
+    readonly property int sizeLabel: 13
+    readonly property int sizeBody: 14
+    readonly property int sizeCardTitle: 15
+    readonly property int sizeButton: 16
+    readonly property int sizeBrand: 20
+    readonly property int sizeSubheading: 22
+    readonly property int sizePanelHeading: 26
+    readonly property int sizeHeading: 28
+    readonly property real brandSubtitleSpacing: 1.4
+
+    // Colours.
+    readonly property color background: "#0F142B"
+    readonly property color backgroundDot: "#1E1D2B"
+    readonly property color panel: "#141C35"
+    readonly property color panelGlass: Qt.rgba(20 / 255, 28 / 255, 53 / 255, 0.6)
+    readonly property color glassBorder: Qt.rgba(237 / 255, 237 / 255, 237 / 255, 0.18)
+    readonly property color glassBorderStrong: Qt.rgba(237 / 255, 237 / 255, 237 / 255, 0.3)
+    readonly property color badgeGlass: Qt.rgba(15 / 255, 20 / 255, 43 / 255, 0.5)
+    readonly property color accent: "#504C7F"
+    readonly property color accentSoft: "#776D8F"
+    readonly property color ink: "#1E1D2B"
+    readonly property color text: "#EDEDED"
+    readonly property color textMuted: "#A6A6A6"
+    readonly property color danger: "#E39AAB"
+    readonly property color gameColor: "#E39AAB"
+    readonly property color micColor: "#93CFA8"
+
+    // Dotted background.
+    readonly property int dotSpacing: 32
+    readonly property real dotRadius: 3
+
+    // Layout.
+    readonly property int windowWidth: 1280
+    readonly property int windowHeight: 880
+    readonly property int windowMinimumWidth: 960
+    readonly property int windowMinimumHeight: 600
+    readonly property int pagePadding: 40
+    readonly property int headerHeight: 80
+    readonly property int columnGap: 32
+    readonly property int gridGap: 24
+    readonly property int sectionGap: 20
+    readonly property int spacing: 12
+    readonly property int smallSpacing: 8
+    readonly property int tinySpacing: 4
+
+    // Shapes.
+    readonly property int borderWidth: 3
+    readonly property int hairline: 1
+    readonly property int radiusCard: 20
+    readonly property int radiusPanel: 24
+    readonly property int radiusThumb: 12
+    readonly property int radiusLogo: 11
+
+    // Header.
+    readonly property int logoSize: 40
+    readonly property int tabWidth: 120
+    readonly property int tabHeight: 44
+
+    // Clip cards.
+    readonly property int cardWidth: 256
+    readonly property int cardPadding: 10
+    readonly property int thumbWidth: 236
+    readonly property int thumbHeight: 133
+    readonly property int playBadgeSize: 44
+
+    // Details panel.
+    readonly property int panelWidth: 352
+    readonly property int panelPadding: 24
+    readonly property int buttonHeight: 52
+    readonly property int rowPadding: 8
+    readonly property int rowRule: 2
+
+    // Save popup.
+    readonly property int toastWidth: 400
+    readonly property int toastHeight: 128
+    readonly property int toastPadding: 16
+    readonly property int toastThumbWidth: 160
+    readonly property int toastThumbHeight: 90
+    readonly property int toastBar: 6
+    readonly property int toastMargin: 40
+    readonly property int toastTitleSize: 24
+    readonly property int toastSeconds: 4
+
+    // Motion (milliseconds).
+    readonly property int fast: 120
+    readonly property int normal: 220
 }
