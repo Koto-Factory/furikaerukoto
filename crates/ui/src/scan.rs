@@ -89,6 +89,18 @@ fn read_clip(path: &Path, local: &dyn Fn(i64) -> Option<LocalDateTime>) -> Optio
     })
 }
 
+/// A just-saved clip's length and size, for the save popup (#70). Either is
+/// `None` if it cannot be read.
+#[must_use]
+pub fn clip_facts(path: &Path) -> (Option<u64>, Option<u64>) {
+    let size = fs::metadata(path).ok().map(|m| m.len());
+    let duration = fs::File::open(path)
+        .ok()
+        .and_then(|mut file| mp4::read_info(&mut file).ok())
+        .map(|i| i.duration_ms);
+    (duration, size)
+}
+
 /// The directory to watch for `dir`: itself if it exists, else its nearest
 /// existing ancestor, so the window notices when the daemon creates it with
 /// the first save. `None` if no ancestor is a directory.
@@ -183,6 +195,25 @@ mod tests {
     }
 
     const DAY: u64 = 86_400;
+
+    #[test]
+    fn facts_of_a_saved_clip() {
+        let dir = TempDir::new();
+        let bytes = mp4(5 * DAY, 30_500);
+        let path = dir.write("a.mp4", &bytes, 0);
+        assert_eq!(
+            clip_facts(Path::new(&path)),
+            (Some(30_500), Some(bytes.len() as u64))
+        );
+    }
+
+    #[test]
+    fn facts_of_an_unreadable_or_missing_clip() {
+        let dir = TempDir::new();
+        let path = dir.write("broken.mp4", b"not an mp4", 0);
+        assert_eq!(clip_facts(Path::new(&path)), (None, Some(10)));
+        assert_eq!(clip_facts(&dir.0.join("gone.mp4")), (None, None));
+    }
 
     #[test]
     fn missing_folder_has_no_clips() {
