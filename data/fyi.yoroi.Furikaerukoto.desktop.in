@@ -6,8 +6,7 @@ Comment=Save the last minute of your screen as a clip
 # @bindir@ is replaced with an absolute path at install time: the portal
 # rejects the app ID (Registry.Register: "App info not found") if GLib
 # cannot find Exec's program, and the portal's PATH may not have it.
-# Opens the window (#17). Without the UI, install-user.sh points Exec at
-# the daemon and hides the entry.
+# Opens the window (#17); the Arch package always builds it (ADR 0010).
 Exec="@bindir@/furikaerukoto-ui"
 Icon=fyi.yoroi.Furikaerukoto
 StartupNotify=true

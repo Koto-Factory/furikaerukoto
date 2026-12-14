@@ -1,0 +1,103 @@
+# Maintainer: Daniel Fürst
+#
+# Builds furikaerukoto from the git checkout this file lives in (ADR 0010):
+#
+#   cd packaging/arch && makepkg -si
+#
+# Only committed changes are packaged (git archive of HEAD). The repository
+# is private, so this is not an AUR package yet (#28).
+
+pkgname=furikaerukoto-git
+_name=furikaerukoto
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Instant replay for Wayland: save the last minute of your screen as a clip'
+arch=('x86_64')
+url='https://github.com/Daniel-Fuerst/furikaerukoto'
+license=('GPL-3.0-or-later' 'OFL-1.1')
+depends=(
+  'gcc-libs'
+  'glibc'
+  'gst-libav'
+  'gst-plugin-pipewire'
+  'gst-plugin-va'
+  'gst-plugins-bad-libs'
+  'gst-plugins-base-libs'
+  'gst-plugins-good'
+  'gstreamer'
+  'qt6-base'
+  'qt6-declarative'
+)
+makedepends=('cargo' 'git')
+optdepends=('layer-shell-qt: save popup over games (KDE, Hyprland, Sway)')
+provides=("$_name")
+conflicts=("$_name")
+install="$_name.install"
+options=('!lto')
+
+_appid=fyi.yoroi.Furikaerukoto
+
+# The checkout that holds this PKGBUILD (a worktree works too).
+_repo() {
+  git -C "$startdir" rev-parse --show-toplevel
+}
+
+prepare() {
+  rm -rf "$srcdir/$_name"
+  mkdir "$srcdir/$_name"
+  git -C "$(_repo)" archive --format=tar HEAD | tar -x -C "$srcdir/$_name"
+  git -C "$(_repo)" rev-parse HEAD >"$srcdir/$_name/.commit"
+
+  cd "$srcdir/$_name"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+pkgver() {
+  git -C "$(_repo)" describe --long --tags --abbrev=7 "$(cat "$srcdir/$_name/.commit")" |
+    sed 's/^v//; s/\([^-]*-g\)/r\1/; s/-/./g'
+}
+
+build() {
+  cd "$srcdir/$_name"
+  export CARGO_TARGET_DIR=target
+  # cxx-qt's generated C++ headers would otherwise leave build paths
+  # (__FILE__) in furikaerukoto-ui.
+  export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$srcdir=."
+  cargo build --frozen --release \
+    -p furikaerukoto-daemon -p furikaerukoto-cli -p furikaerukoto-ui
+}
+
+check() {
+  cd "$srcdir/$_name"
+  export CARGO_TARGET_DIR=target
+  # Pure logic only; the other crates' tests need a test bus and GStreamer
+  # encoders and run in CI.
+  cargo test --frozen --release -p furikaerukoto-core --lib --tests
+}
+
+# Data files carry @bindir@ for the absolute program path (ADR 0005).
+_install_bindir() { # mode src dst
+  install -Dm"$1" /dev/null "$3"
+  sed 's#@bindir@#/usr/bin#g' "$2" >"$3"
+}
+
+package() {
+  cd "$srcdir/$_name"
+
+  local bin
+  for bin in furikaerukoto furikaerukoto-daemon furikaerukoto-ui; do
+    install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
+  done
+
+  _install_bindir 644 "data/systemd/app-$_appid.service" \
+    "$pkgdir/usr/lib/systemd/user/app-$_appid.service"
+  _install_bindir 644 "data/dbus/$_appid.service" \
+    "$pkgdir/usr/share/dbus-1/services/$_appid.service"
+  _install_bindir 644 "data/$_appid.desktop.in" \
+    "$pkgdir/usr/share/applications/$_appid.desktop"
+  install -Dm644 "data/icons/hicolor/scalable/apps/$_appid.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_appid.svg"
+
+  # The UI bundles the fonts; GPL-3.0-or-later is a common license.
+  install -Dm644 crates/ui/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

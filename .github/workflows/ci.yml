@@ -53,6 +53,34 @@ jobs:
           cache-key: dev
       - run: cargo test --workspace --all-targets --locked
 
+  package:
+    # Lints the Arch PKGBUILD (#28, ADR 0010). The package's install layout
+    # is tested in `test` (crates/daemon/tests/install_files.rs); a full
+    # makepkg build would repeat that job's compile.
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git base-devel namcap
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: namcap
+        # One finding is expected: the package is built from the checkout
+        # that holds the PKGBUILD, so it reads $startdir on purpose
+        # (ADR 0010). Any other finding fails the job.
+        shell: bash
+        run: |
+          namcap packaging/arch/PKGBUILD > namcap.txt
+          cat namcap.txt
+          if grep -vxF 'PKGBUILD (furikaerukoto-git) E: File referenced in $startdir' namcap.txt; then
+            echo "::error::namcap reported findings other than the expected \$startdir one"
+            exit 1
+          fi
+      - name: makepkg --printsrcinfo
+        # makepkg refuses to run as root.
+        run: |
+          useradd -m builder
+          chown -R builder packaging/arch
+          su builder -c 'cd packaging/arch && makepkg --printsrcinfo'
+
   bench:
     # Report only: hosted runners are too noisy to gate on wall-clock time.
     # Gating is decided in a later ADR.

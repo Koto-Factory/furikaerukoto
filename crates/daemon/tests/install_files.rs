@@ -1,5 +1,5 @@
-//! The files `scripts/install-user.sh` installs agree with each other and
-//! with the daemon's identity (ADR 0001, 0005; #18). No systemd needed.
+//! The files the Arch package installs agree with each other and with the
+//! daemon's identity (ADR 0001, 0005, 0010; #18, #28). No systemd needed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -86,56 +86,129 @@ fn desktop_entry_uses_the_app_icon() {
     assert!(icon.trim_start().starts_with("<svg"), "{icon}");
 }
 
-#[test]
-fn install_script_is_valid_shell() {
-    let script = repo().join("scripts/install-user.sh");
-    let out = Command::new("sh").arg("-n").arg(&script).output().unwrap();
+const BINARIES: [&str; 3] = ["furikaerukoto", "furikaerukoto-daemon", "furikaerukoto-ui"];
+
+/// Runs the PKGBUILD's `package()` against fake release binaries and
+/// returns the package root. No cargo build, no makepkg, no root.
+fn packaged(name: &str) -> PathBuf {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pkg-{name}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let checkout = tmp.join("src/furikaerukoto");
+    let release = checkout.join("target/release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::create_dir_all(checkout.join("crates/ui/fonts")).unwrap();
+    std::os::unix::fs::symlink(repo().join("data"), checkout.join("data")).unwrap();
+    std::os::unix::fs::symlink(
+        repo().join("crates/ui/fonts/OFL.txt"),
+        checkout.join("crates/ui/fonts/OFL.txt"),
+    )
+    .unwrap();
+    for bin in BINARIES {
+        std::fs::write(release.join(bin), "#!/bin/sh\n").unwrap();
+    }
+    let pkgdir = tmp.join("pkg");
+    std::fs::create_dir_all(&pkgdir).unwrap();
+
+    let out = Command::new("bash")
+        .args(["-euc", "source \"$1\"; cd \"$srcdir\"; package", "bash"])
+        .arg(repo().join("packaging/arch/PKGBUILD"))
+        .env("srcdir", tmp.join("src"))
+        .env("pkgdir", &pkgdir)
+        .env("startdir", repo().join("packaging/arch"))
+        .output()
+        .unwrap();
     assert!(
         out.status.success(),
-        "{}",
+        "package() failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let text = std::fs::read_to_string(&script).unwrap();
-    for path in [
-        "$REPO/data/$APP_ID.desktop.in",
-        "$REPO/data/systemd/$UNIT",
-        "$REPO/data/dbus/$APP_ID.service",
-        "$REPO/data/icons/hicolor/scalable/apps/$APP_ID.svg",
+    pkgdir
+}
+
+fn installed(pkgdir: &Path, path: &str) -> String {
+    std::fs::read_to_string(pkgdir.join(path.trim_start_matches('/')))
+        .unwrap_or_else(|e| panic!("{path} not packaged: {e}"))
+}
+
+/// A program named in an installed file must be in the package.
+fn assert_packaged_program(pkgdir: &Path, quoted: &str) {
+    let program = quoted.trim_matches('"');
+    assert!(program.starts_with("/usr/bin/"), "{quoted}");
+    let meta = std::fs::metadata(pkgdir.join(program.trim_start_matches('/')))
+        .unwrap_or_else(|e| panic!("{program} not packaged: {e}"));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(meta.permissions().mode() & 0o777, 0o755, "{program}");
+}
+
+#[test]
+fn package_installs_binaries_and_data_files_under_usr() {
+    let pkgdir = packaged("layout");
+    for bin in BINARIES {
+        assert_packaged_program(&pkgdir, &format!("/usr/bin/{bin}"));
+    }
+    let unit = installed(&pkgdir, &format!("/usr/lib/systemd/user/{}", unit_name()));
+    let dbus = installed(
+        &pkgdir,
+        &format!("/usr/share/dbus-1/services/{BUS_NAME}.service"),
+    );
+    let desktop = installed(
+        &pkgdir,
+        &format!("/usr/share/applications/{BUS_NAME}.desktop"),
+    );
+    installed(
+        &pkgdir,
+        &format!("/usr/share/icons/hicolor/scalable/apps/{BUS_NAME}.svg"),
+    );
+    installed(&pkgdir, "/usr/share/licenses/furikaerukoto-git/OFL.txt");
+
+    for text in [&unit, &dbus, &desktop] {
+        assert!(!text.contains("@bindir@"), "{text}");
+    }
+    // The portal rejects the app ID unless Exec names an installed
+    // program (ADR 0005); the menu entry opens the window.
+    assert_eq!(value(&desktop, "Exec"), "\"/usr/bin/furikaerukoto-ui\"");
+    assert_eq!(
+        value(&unit, "ExecStart"),
+        "\"/usr/bin/furikaerukoto-daemon\""
+    );
+    assert_eq!(value(&dbus, "Exec"), "\"/usr/bin/furikaerukoto-daemon\"");
+    for exec in [
+        value(&desktop, "Exec"),
+        value(&unit, "ExecStart"),
+        value(&dbus, "Exec"),
     ] {
-        assert!(text.contains(path), "script does not install {path}");
+        assert_packaged_program(&pkgdir, &exec);
     }
 }
 
-/// Without the UI the entry must still name an installed program, or the
-/// portal rejects the app ID (ADR 0005); it is hidden then. Runs the same
-/// sed script `install-user.sh` applies.
+/// The package must not enable or start the unit: starting it records and
+/// may open the screen picker (ADR 0010).
 #[test]
-fn entry_without_ui_execs_the_daemon_hidden() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let template = read(&format!("data/{BUS_NAME}.desktop.in")).replace("@bindir@", "/my bin");
-    let mut sed = std::process::Command::new("sed")
-        .args(["-f", &format!("{root}/scripts/desktop-without-ui.sed")])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("sed");
-    std::io::Write::write_all(&mut sed.stdin.take().unwrap(), template.as_bytes()).unwrap();
-    let out = sed.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let entry = String::from_utf8(out.stdout).unwrap();
+fn package_ships_no_enablement_symlinks() {
+    let pkgdir = packaged("no-enable");
+    let user_units = pkgdir.join("usr/lib/systemd/user");
+    let entries: Vec<String> = std::fs::read_dir(&user_units)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, [unit_name()]);
+}
 
-    let lines: Vec<&str> = entry.lines().collect();
-    let exec: Vec<&&str> = lines.iter().filter(|l| l.starts_with("Exec=")).collect();
-    assert_eq!(exec, [&"Exec=\"/my bin/furikaerukoto-daemon\""], "{entry}");
-    assert_eq!(
-        lines.iter().filter(|l| **l == "NoDisplay=true").count(),
-        1,
-        "{entry}"
-    );
-    assert_eq!(lines[0], "[Desktop Entry]");
-    assert_eq!(
-        lines[1], "NoDisplay=true",
-        "inside [Desktop Entry]: {entry}"
-    );
-    assert!(!entry.contains("StartupNotify"), "{entry}");
+#[test]
+fn pkgbuild_and_install_hook_are_valid_bash() {
+    for file in [
+        "packaging/arch/PKGBUILD",
+        "packaging/arch/furikaerukoto.install",
+    ] {
+        let out = Command::new("bash")
+            .arg("-n")
+            .arg(repo().join(file))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

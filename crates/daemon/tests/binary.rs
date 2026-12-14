@@ -217,8 +217,7 @@ fn desktop_template_execs_an_absolute_installed_binary() {
         .filter_map(|l| l.strip_prefix("Exec="))
         .collect();
     // Quoted, so an install path with spaces still loads. The menu entry
-    // opens the window (#17); install-user.sh falls back to the daemon,
-    // hidden, when the UI is not built.
+    // opens the window (#17); the package always builds it (ADR 0010).
     assert_eq!(exec, ["\"@bindir@/furikaerukoto-ui\""]);
     assert!(!template.contains("NoDisplay"));
 }
