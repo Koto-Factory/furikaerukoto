@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -83,7 +84,29 @@ impl ScreenCast {
     }
 }
 
-/// Registers the app ID, then opens a ScreenCast session for one monitor with
+/// Set once `Registry.Register` succeeded on ashpd's shared connection,
+/// which lives as long as the process.
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// Runs `register` unless an earlier call succeeded (`done`). The portal
+/// accepts one registration per connection and rejects a second one with
+/// "Connection already associated with an application ID", so every start
+/// after the first (ADR 0014) must skip it. A failed registration is tried
+/// again on the next call.
+async fn register_once<F, Fut>(done: &AtomicBool, register: F) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    if done.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    register().await?;
+    done.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Registers the app ID (once per process), then opens a ScreenCast session for one monitor with
 /// the cursor embedded, persisted until revoked (`persist_mode = 2`).
 /// Shows the portal dialog unless `restore_token` is accepted.
 ///
@@ -92,12 +115,14 @@ impl ScreenCast {
 /// [`PortalError::ScreenCast`] if the request fails or is cancelled.
 pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, PortalError> {
     glib::MainContext::new().block_on(async {
-        let app_id = APP_ID
-            .parse()
-            .map_err(|e: ashpd::Error| PortalError::Register(e.to_string()))?;
-        ashpd::register_host_app(app_id)
-            .await
-            .map_err(|e| PortalError::Register(e.to_string()))?;
+        register_once(&REGISTERED, || async {
+            let app_id = APP_ID.parse().map_err(|e: ashpd::Error| e.to_string())?;
+            ashpd::register_host_app(app_id)
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(PortalError::Register)?;
         let cast = |e: ashpd::Error| PortalError::ScreenCast(e.to_string());
         let proxy = Screencast::new().await.map_err(cast)?;
         let session = proxy
@@ -275,6 +300,59 @@ pub fn run_save_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::atomic::AtomicUsize;
+
+    fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        glib::MainContext::new().block_on(f)
+    }
+
+    /// A registration that counts its calls and returns `result`.
+    fn counting(
+        calls: &AtomicUsize,
+        result: Result<(), String>,
+    ) -> impl FnOnce() -> std::future::Ready<Result<(), String>> + '_ {
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(result)
+        }
+    }
+
+    /// The portal accepts `Register` once per connection; a second start
+    /// on the same (process-wide) connection must not register again.
+    #[test]
+    fn registers_only_once_after_success() {
+        let done = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        assert_eq!(
+            block(register_once(&done, counting(&calls, Ok(())))),
+            Ok(())
+        );
+        let before = calls.load(Ordering::SeqCst);
+        assert_eq!(
+            block(register_once(
+                &done,
+                || -> std::future::Ready<Result<(), String>> { panic!("registered twice") }
+            )),
+            Ok(())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn a_failed_registration_is_tried_again() {
+        let done = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        assert_eq!(
+            block(register_once(&done, counting(&calls, Err("no app".into())))),
+            Err("no app".to_owned())
+        );
+        assert_eq!(
+            block(register_once(&done, counting(&calls, Ok(())))),
+            Ok(())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn missing_shortcut_portal_names_the_fallback() {
