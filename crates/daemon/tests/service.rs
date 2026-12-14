@@ -4,7 +4,7 @@
 mod support;
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +26,8 @@ use zbus::{Connection, fdo};
 )]
 trait Furikaerukoto {
     fn save(&self) -> zbus::Result<String>;
+    fn start(&self) -> zbus::Result<()>;
+    fn stop(&self) -> zbus::Result<()>;
     #[zbus(property)]
     fn state(&self) -> zbus::Result<String>;
     #[zbus(property)]
@@ -40,11 +42,14 @@ trait Furikaerukoto {
     fn save_failed(&self, reason: String) -> zbus::Result<()>;
 }
 
-/// A recorder whose snapshot and save result the test sets.
+/// A recorder whose snapshot and save result the test sets. `start` and
+/// `stop` are counted and change the state as the real one does at once.
 #[derive(Default)]
 struct FakeRecorder {
     status: Mutex<RecorderStatus>,
     save_result: Mutex<Option<Result<PathBuf, SaveError>>>,
+    starts: AtomicUsize,
+    stops: AtomicUsize,
 }
 
 impl FakeRecorder {
@@ -79,6 +84,25 @@ impl Recorder for FakeRecorder {
             .unwrap()
             .clone()
             .expect("test did not set a save result")
+    }
+
+    fn start(&self) {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        let _ = self
+            .status
+            .lock()
+            .unwrap()
+            .status
+            .apply(Event::StartRequested);
+    }
+
+    fn stop(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+        self.update(|s| {
+            let _ = s.status.apply(Event::Stopped);
+            s.buffered = Duration::ZERO;
+            s.buffered_bytes = 0;
+        });
     }
 }
 
@@ -150,7 +174,7 @@ fn method_error_name(e: &zbus::Error) -> &str {
 }
 
 #[test]
-fn introspection_shows_the_interface_without_start_and_stop() {
+fn introspection_shows_the_interface() {
     run(|| async {
         let f = Fixture::new(Arc::new(IdleRecorder)).await;
         let xml = fdo::IntrospectableProxy::builder(&f.client)
@@ -165,6 +189,8 @@ fn introspection_shows_the_interface_without_start_and_stop() {
         assert!(xml.contains(r#"<interface name="fyi.yoroi.Furikaerukoto1">"#));
         for member in [
             r#"<method name="Save">"#,
+            r#"<method name="Start">"#,
+            r#"<method name="Stop">"#,
             r#"<property name="State" type="s" access="read""#,
             r#"<property name="BufferedSeconds" type="d" access="read""#,
             r#"<property name="BufferedBytes" type="t" access="read""#,
@@ -174,8 +200,6 @@ fn introspection_shows_the_interface_without_start_and_stop() {
         ] {
             assert!(xml.contains(member), "missing {member} in\n{xml}");
         }
-        assert!(!xml.contains(r#"<method name="Start">"#));
-        assert!(!xml.contains(r#"<method name="Stop">"#));
     });
 }
 
@@ -447,5 +471,50 @@ fn save_notifications_are_skipped_while_the_popup_is_present() {
             texts.contains(&("Clip saved", "/clips/notified.mp4")),
             "{texts:?}"
         );
+    });
+}
+
+/// ADR 0014: `Start` asks the recorder to start and returns at once; the
+/// new state is reported before the call returns.
+#[test]
+fn start_asks_the_recorder_and_reports_starting() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::default());
+        let f = Fixture::new(Arc::clone(&rec)).await;
+        let p = f.proxy().await;
+
+        p.start().await.unwrap();
+        assert_eq!(rec.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(p.state().await.unwrap(), "starting");
+    });
+}
+
+/// `Stop` stops the recorder; the state and the emptied buffer are
+/// reported before the call returns.
+#[test]
+fn stop_asks_the_recorder_and_reports_idle_and_an_empty_buffer() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(30.0, 4096));
+        let f = Fixture::new(Arc::clone(&rec)).await;
+        let p = f.proxy().await;
+
+        p.stop().await.unwrap();
+        assert_eq!(rec.stops.load(Ordering::SeqCst), 1);
+        assert_eq!(p.state().await.unwrap(), "idle");
+        assert_eq!(p.buffered_bytes().await.unwrap(), 0);
+        assert_eq!(p.buffered_seconds().await.unwrap(), 0.0);
+    });
+}
+
+/// Start while recording and Stop while idle are no-ops, never errors.
+#[test]
+fn start_and_stop_never_fail() {
+    run(|| async {
+        let f = Fixture::new(Arc::new(IdleRecorder)).await;
+        let p = f.proxy().await;
+        p.stop().await.unwrap();
+        p.start().await.unwrap();
+        p.start().await.unwrap();
+        assert_eq!(p.state().await.unwrap(), "idle");
     });
 }

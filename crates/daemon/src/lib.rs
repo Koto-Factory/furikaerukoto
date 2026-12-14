@@ -2,13 +2,15 @@
 //! `/fyi/yoroi/Furikaerukoto` on the bus name `fyi.yoroi.Furikaerukoto`
 //! (ADR 0001, `docs/dbus.md`), plus the clip-file and config helpers.
 
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: `trim` needs one `allow` for its glibc call.
+#![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 
 pub mod clip_files;
 pub mod notify;
 pub mod recorder;
 pub mod token;
+pub mod trim;
 
 use std::fmt;
 use std::future::Future;
@@ -57,8 +59,8 @@ impl From<SaveError> for ServiceError {
     }
 }
 
-/// The recorder until capture (#9) and save (#10) exist: always idle, and
-/// `save` fails with [`SaveError::NotRecording`].
+/// A recorder that never records: always idle, `save` fails with
+/// [`SaveError::NotRecording`], `start` and `stop` do nothing. For tests.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IdleRecorder;
 
@@ -70,6 +72,10 @@ impl Recorder for IdleRecorder {
     fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
         std::future::ready(Err(SaveError::NotRecording))
     }
+
+    fn start(&self) {}
+
+    fn stop(&self) {}
 }
 
 /// The served object. Property values come from the last snapshot taken by
@@ -179,6 +185,28 @@ impl<R: Recorder> Service<R> {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<String, ServiceError> {
         self.save_and_signal(&emitter).await
+    }
+
+    /// Starts recording from `idle` or `error` (ADR 0014); a no-op while
+    /// starting or recording. Returns once the start is under way.
+    async fn start(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.recorder.start();
+        self.update(&emitter).await?;
+        Ok(())
+    }
+
+    /// Stops recording: ends the screen cast and drops the buffer. A no-op
+    /// while idle.
+    async fn stop(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.recorder.stop();
+        self.update(&emitter).await?;
+        Ok(())
     }
 
     /// `idle`, `starting`, `recording` or `error`.
@@ -365,4 +393,54 @@ pub async fn follow_name(
         }
     }
     Ok(())
+}
+
+/// Owned by the app (the tray process, ADR 0014) while it runs.
+pub const APP_BUS_NAME: &str = "fyi.yoroi.Furikaerukoto.App";
+
+/// Recording follows the app (ADR 0014): once [`APP_BUS_NAME`] has had an
+/// owner, losing it (Quit or a crash) means the daemon should stop and
+/// exit. A daemon that never saw the app (CLI only, `systemctl`) keeps
+/// running.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AppWatch {
+    seen: bool,
+}
+
+impl AppWatch {
+    /// Feeds whether the app's name has an owner now; `true` means the app
+    /// is gone and the daemon should exit.
+    pub fn app_gone(&mut self, owned: bool) -> bool {
+        let gone = self.seen && !owned;
+        self.seen |= owned;
+        gone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppWatch;
+
+    #[test]
+    fn never_seen_is_never_gone() {
+        let mut w = AppWatch::default();
+        assert!(!w.app_gone(false));
+        assert!(!w.app_gone(false));
+    }
+
+    #[test]
+    fn gone_after_the_owner_leaves() {
+        let mut w = AppWatch::default();
+        assert!(!w.app_gone(true));
+        assert!(w.app_gone(false));
+    }
+
+    #[test]
+    fn present_at_start_then_gone() {
+        let mut w = AppWatch::default();
+        assert!(!w.app_gone(false), "not there yet");
+        assert!(!w.app_gone(true));
+        assert!(!w.app_gone(true));
+        assert!(w.app_gone(false));
+    }
 }

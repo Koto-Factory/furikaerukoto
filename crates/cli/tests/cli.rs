@@ -7,6 +7,7 @@ mod support;
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,8 @@ const CLI: &str = env!("CARGO_BIN_EXE_furikaerukoto");
 struct FakeRecorder {
     status: Mutex<RecorderStatus>,
     save_result: Mutex<Option<Result<PathBuf, SaveError>>>,
+    starts: Arc<AtomicUsize>,
+    stops: Arc<AtomicUsize>,
 }
 
 impl FakeRecorder {
@@ -66,6 +69,14 @@ impl Recorder for FakeRecorder {
             .unwrap()
             .clone()
             .expect("test did not set a save result")
+    }
+
+    fn start(&self) {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn stop(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -256,4 +267,44 @@ fn usage_errors_exit_2_without_touching_the_bus() {
             "{args:?}: {err}"
         );
     }
+}
+
+/// ADR 0014: `start` and `stop` call the daemon's `Start` and `Stop`.
+#[test]
+fn start_and_stop_call_the_daemon() {
+    let recorder = FakeRecorder::default();
+    let (starts, stops) = (Arc::clone(&recorder.starts), Arc::clone(&recorder.stops));
+    let daemon = Daemon::serve(recorder);
+
+    let out = daemon.cli(&["start"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!((stdout(&out).as_str(), stderr(&out).as_str()), ("", ""));
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+    let out = daemon.cli(&["stop"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!((stdout(&out).as_str(), stderr(&out).as_str()), ("", ""));
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+}
+
+/// `stop` never starts the daemon just to stop it; with no daemon there is
+/// nothing recording, so it succeeds. `start` may activate it.
+#[test]
+fn stop_does_not_activate_the_daemon_and_succeeds_without_one() {
+    let marker = std::env::temp_dir().join(format!(
+        "furikaerukoto-cli-stop-activated-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&marker);
+    let bus =
+        PrivateBus::with_activation(&format!("/bin/sh -c 'touch {}; exit 1'", marker.display()));
+
+    let out = cli(bus.address(), &["stop"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!marker.exists(), "stop activated the daemon");
+
+    let out = cli(bus.address(), &["start"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(marker.exists(), "start did not activate the daemon");
+    let _ = std::fs::remove_file(&marker);
 }

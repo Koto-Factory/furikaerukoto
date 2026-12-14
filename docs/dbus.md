@@ -19,6 +19,8 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Kind | Member | Type | Description |
 |---|---|---|---|
 | Method | `Save` | `() → s path` | Saves the buffer as a clip and returns its path. |
+| Method | `Start` | `() → ()` | Starts recording from `idle` or `error`; a no-op otherwise. Returns at once. |
+| Method | `Stop` | `() → ()` | Stops recording, ends the screen cast and drops the buffer; a no-op while `idle`. |
 | Property | `State` | `s` | `idle`, `starting`, `recording` or `error`. Read-only. |
 | Property | `BufferedSeconds` | `d` | Span of the buffer in seconds. Read-only. |
 | Property | `BufferedBytes` | `t` | Bytes held by the buffer. Read-only. |
@@ -26,8 +28,35 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Signal | `ClipSaved` | `(s path)` | A clip was saved and is in place at `path`. |
 | Signal | `SaveFailed` | `(s reason)` | A save failed. |
 
-`Start` and `Stop` are not part of the interface in v0.1: capture starts when
-the daemon launches (ADR 0006).
+Capture starts when the daemon launches (ADR 0006). `Start` and `Stop`
+pause and resume it (ADR 0014):
+
+- `Start` returns as soon as the start is under way: `State` is `starting`
+  when the call returns, and becomes `recording` or `error` later (the
+  portal may keep its dialog open for minutes). Every start reads
+  `config.toml` again and opens a new screen cast with the stored restore
+  token, so no picker shows while the permission stands. It is also the
+  retry after `error`.
+- `Stop` returns with `State` `idle` and an empty buffer. The screen
+  sharing indicator goes off and the buffer's memory is freed in the
+  background, once a save that still holds the buffer has finished. After
+  the teardown the daemon calls glibc's `malloc_trim(0)`, so the freed pages
+  go back to the system; without it, a stopped daemon kept almost all of its
+  recording memory (#82). A
+  `Stop` while a start waits for the portal wins: the capture that comes up
+  afterwards is torn down.
+- Neither fails: `Start` while starting or recording and `Stop` while idle
+  do nothing.
+- The global shortcut stays bound while stopped; a press then fails with
+  `NotRecording`, like `Save`.
+
+### Exit with the app
+
+Once the app (ADR 0014) has owned `fyi.yoroi.Furikaerukoto.App`, the daemon
+follows that name with `NameOwnerChanged`. When it loses its owner (Quit or
+a crash of the app), the daemon stops capture, closes the screen cast and
+exits with status 0, so systemd does not restart it. A daemon that never saw
+the app (CLI only, `systemctl`) keeps running.
 
 ### Properties
 
@@ -82,18 +111,18 @@ bus) also exits with status 1 and a message.
 ## Recorder
 
 The service talks to the recorder through `furikaerukoto_core::recorder::Recorder`
-(a status snapshot and `save`). The daemon serves `CaptureRecorder`
+(a status snapshot, `save`, `start` and `stop`). The daemon serves `CaptureRecorder`
 (`crates/daemon/src/recorder.rs`, #48):
 
-- At launch, after it owns the bus name, it reads `config.toml`, resolves the
-  clip directory, registers the app ID and opens the ScreenCast portal
-  (ADR 0005), then starts the capture pipeline (ADR 0006). `State` goes
-  `idle` → `starting` → `recording`.
+- At launch, after it owns the bus name, and on every `Start`, it reads
+  `config.toml`, resolves the clip directory, registers the app ID and opens
+  the ScreenCast portal (ADR 0005), then starts the capture pipeline
+  (ADR 0006). `State` goes `idle` → `starting` → `recording`.
 - Any failure (invalid config, `Registry.Register`, the user cancelling the
   picker, the pipeline) gives `error` with the reason in `LastError`,
-  followed by `; restart furikaerukoto-daemon to try again`. There is no
-  retry. A pipeline that fails or ends later does the same; its buffer is
-  dropped.
+  followed by `; start recording again to retry`. The daemon does not retry
+  on its own: `Start` does (ADR 0014). A pipeline that fails or ends later
+  does the same; its buffer is dropped.
 - `Save` takes the clip at the moment of the call (ADR 0002 selection, packet
   references cloned under the lock), then remuxes it on its own thread into
   a hidden `.saving-*.mp4` in the clip directory and moves it to its final
@@ -130,8 +159,9 @@ Settings → Shortcuts → furikaerukoto, where the key can be changed. A press
 saves exactly like `Save`, including the `ClipSaved` / `SaveFailed`
 signals; the result is logged. Presses within 0.5 s count as one.
 If the confirmation dialog is cancelled, or the portal later closes the
-shortcut session, the daemon logs it and keeps recording; restarting it
-binds the shortcut again.
+shortcut session, the daemon logs it and keeps recording; the next
+successful start (`Stop`, then `Start`) or a restart binds the shortcut
+again. Stopping recording keeps a bound shortcut.
 
 Without the portal (other desktops, older portals) the daemon logs
 
@@ -249,6 +279,8 @@ With the daemon running, the CLI (#12) covers `Save` and the properties:
 ```bash
 furikaerukoto save     # prints the clip path; exit 1 on failure
 furikaerukoto status   # state, buffer length and memory use
+furikaerukoto stop     # stop recording and free the buffer
+furikaerukoto start    # start recording again (starts the daemon if needed)
 ```
 
 Exit status: 0 on success, 1 if the daemon failed or is not running, 2 for a
@@ -257,9 +289,11 @@ from one snapshot. `status` sends it with `NO_AUTO_START`, so it never starts
 the daemon (starting it starts recording, ADR 0006). `save` allows D-Bus
 activation, so once the activation file is installed (#18), `save` starts a
 missing daemon; that first save fails with `NotRecording` because the buffer
-is still empty.
+is still empty. `start` allows activation too (a new daemon starts recording
+on its own). `stop` sends `NO_AUTO_START` and succeeds when no daemon runs:
+nothing is recording then.
 
-Or with `busctl` (`--auto-start=no` on reads, or they start the daemon once the activation file is installed; only `Save` should, ADR 0006):
+Or with `busctl` (`--auto-start=no` on reads, or they start the daemon once the activation file is installed; only `Save` and `Start` should, ADR 0006 and 0014):
 
 ```bash
 busctl --user --auto-start=no introspect fyi.yoroi.Furikaerukoto /fyi/yoroi/Furikaerukoto
