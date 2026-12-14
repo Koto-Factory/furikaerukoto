@@ -17,7 +17,9 @@ use furikaerukoto_core::recorder::Recorder;
 use furikaerukoto_core::status::State;
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 use furikaerukoto_daemon::token::token_path;
-use furikaerukoto_daemon::{refresh, save_and_signal, serve, set_notifications};
+use furikaerukoto_daemon::{
+    POPUP_BUS_NAME, follow_name, popup_present, refresh, save_and_signal, serve, set_notifications,
+};
 use zbus::connection::Builder;
 
 /// How often recorder snapshots are turned into `PropertiesChanged`.
@@ -32,6 +34,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    follow_popup(&conn);
 
     // The portal dialog may stay open for minutes: start on its own thread
     // while this one keeps the properties current.
@@ -74,6 +78,26 @@ fn save_shortcut(registered: Registered, conn: &zbus::Connection) {
     if let Err(e) = result {
         eprintln!("furikaerukoto-daemon: {e}");
     }
+}
+
+/// Keeps the popup flag current from `NameOwnerChanged` on a thread of its
+/// own (ADR 0013). If following fails, the flag stays unset and every save
+/// is notified, which is the safe side.
+fn follow_popup(conn: &zbus::Connection) {
+    let conn = conn.clone();
+    std::thread::spawn(move || {
+        let result = zbus::block_on(async {
+            let flag = popup_present::<CaptureRecorder>(&conn).await?;
+            follow_name(&conn, POPUP_BUS_NAME, |present| {
+                flag.store(present, std::sync::atomic::Ordering::Relaxed);
+                true
+            })
+            .await
+        });
+        if let Err(e) = result {
+            eprintln!("furikaerukoto-daemon: cannot follow the save popup: {e}");
+        }
+    });
 }
 
 /// Turns desktop notifications on or off (#19); a failure is logged.
