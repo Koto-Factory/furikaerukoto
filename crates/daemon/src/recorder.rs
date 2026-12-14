@@ -450,13 +450,15 @@ impl Teardown {
         std::thread::spawn(move || self.run_here());
     }
 
-    /// The same, on this thread. The buffer's memory is freed once the
-    /// last save that still holds the capture has finished.
+    /// The same, on this thread, then gives the freed memory back to the
+    /// system (#82). A save that still holds the capture keeps its buffer
+    /// until it finishes; that memory goes back with the next teardown.
     fn run_here(self) {
         drop(self.capture);
         if let Some(cast) = self.cast {
             cast.close();
         }
+        crate::trim::release_free_memory();
     }
 }
 

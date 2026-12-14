@@ -39,7 +39,10 @@ pause and resume it (ADR 0014):
   retry after `error`.
 - `Stop` returns with `State` `idle` and an empty buffer. The screen
   sharing indicator goes off and the buffer's memory is freed in the
-  background, once a save that still holds the buffer has finished. A
+  background, once a save that still holds the buffer has finished. After
+  the teardown the daemon calls glibc's `malloc_trim(0)`, so the freed pages
+  go back to the system; without it, a stopped daemon kept almost all of its
+  recording memory (#82). A
   `Stop` while a start waits for the portal wins: the capture that comes up
   afterwards is torn down.
 - Neither fails: `Start` while starting or recording and `Stop` while idle

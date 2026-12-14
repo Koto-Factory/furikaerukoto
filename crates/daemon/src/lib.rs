@@ -2,13 +2,15 @@
 //! `/fyi/yoroi/Furikaerukoto` on the bus name `fyi.yoroi.Furikaerukoto`
 //! (ADR 0001, `docs/dbus.md`), plus the clip-file and config helpers.
 
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: `trim` needs one `allow` for its glibc call.
+#![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 
 pub mod clip_files;
 pub mod notify;
 pub mod recorder;
 pub mod token;
+pub mod trim;
 
 use std::fmt;
 use std::future::Future;
