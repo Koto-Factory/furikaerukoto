@@ -135,9 +135,9 @@ tests.
 ## Installing
 
 The Arch package (`packaging/arch/PKGBUILD`, ADR 0010) installs the binaries
-to `/usr/bin`, plus the `.desktop` file, the systemd user units
-`app-fyi.yoroi.Furikaerukoto.service` and `furikaerukoto-popup.service`
-(ADR 0013) and the D-Bus activation file, all with absolute paths. It neither enables nor starts the unit.
+to `/usr/bin`, plus the `.desktop` file, the systemd user unit
+`app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
+with absolute paths. It neither enables nor starts the unit.
 
 ```bash
 (cd packaging/arch && makepkg -si)
@@ -209,15 +209,46 @@ logs the failure and carries on; notifications never delay a save.
 While the save popup is up (below), it reports saves instead: the daemon
 skips the saved and failed notifications, never the capture-stopped one.
 
+## The app
+
+`furikaerukoto-ui` without arguments is the app (ADRs 0014, 0015, #83). It
+lives in the tray and shows the window; `--background` (for autostart)
+shows only the tray icon. At start it calls `Start` with D-Bus activation,
+which launches the daemon in `app-fyi.yoroi.Furikaerukoto.service`. Its
+bus name is what the daemon follows to stop with it (above), so quitting
+the app, or the app crashing, stops recording and the daemon.
+
+The tray icon: a left click opens or closes the window; the menu shows the
+status (`Recording · 58 s`, `Paused`, an error), Pause / Resume recording
+(`Stop` / `Start`), Save clip, Open furikaerukoto and Quit. Quit is also in
+the window (Ctrl+Q, and on the settings page). Closing the window returns
+to the tray. Without a tray (`StatusNotifierWatcher` missing) the app shows
+the window and quits when it is closed.
+
+The window is a child process, `furikaerukoto-ui --window`: closing it
+returns all its memory, which a window destroyed inside a running Qt
+process does not (spike #81). It ends with the app (`PR_SET_PDEATHSIG`).
+`--window` started by hand, `--demo` and `--screenshot` run the window
+alone, without the app.
+
+Private interfaces (not API, may change):
+
+| Bus name | Object | Interface | Methods |
+|---|---|---|---|
+| `fyi.yoroi.Furikaerukoto.App` | `/fyi/yoroi/Furikaerukoto/App` | `fyi.yoroi.Furikaerukoto.App1` | `Activate()`: show or raise the window; `Quit()` |
+| `fyi.yoroi.Furikaerukoto.Window` | `/fyi/yoroi/Furikaerukoto/Window` | `fyi.yoroi.Furikaerukoto.Window1` | `Raise()` |
+
+A second launch finds `…App` taken, calls `Activate()` on the running app
+and exits with status 0.
+
 ## Save popup
 
-The popup process (`furikaerukoto-ui --popup`, ADR 0013, #70) shows the
-save popup as a layer-shell overlay at the top right of the active monitor
-for every `ClipSaved` and `SaveFailed`, whatever started the save. It reads
-the clip's length and size from the file. It runs as the user unit
-`furikaerukoto-popup.service`, which the daemon's unit wants: it starts and
-stops with the daemon. It never starts the daemon and keeps running when the
-daemon leaves the bus.
+The app shows the save popup (ADR 0013, #70) as a layer-shell overlay at
+the top right of the active monitor for every `ClipSaved` and `SaveFailed`,
+whatever started the save. It reads the clip's length and size from the
+file. The overlay exists only while a popup shows. (Until #83 this was a
+separate process, `furikaerukoto-ui --popup` in `furikaerukoto-popup.service`;
+both are gone.)
 
 | | |
 |---|---|
@@ -227,25 +258,19 @@ daemon leaves the bus.
 The daemon follows that name's `NameOwnerChanged` and skips save
 notifications while it has an owner. So each save is reported once: by the
 popup where layer-shell works (KDE, Hyprland, Sway), by a notification
-elsewhere, with the popup off, or when the popup process is not running.
+elsewhere, with the popup off, or when the app is not running (`furikaerukoto
+save` from a shortcut without the app).
 
 Everything is event-driven, nothing polls: saves arrive as signals, the
 daemon's presence as `NameOwnerChanged`, and changes to `config.toml` as
 file-system events (inotify on the config folder and file).
-`[popup] enabled = false` applies at once: the process releases the name
-and stays idle. To also free its memory (about 25 MB PSS idle, about 80 MB
-once a popup was shown: Qt keeps its graphics caches), mask the unit:
+`[popup] enabled = false` applies at once: the app releases the name.
 
-```bash
-systemctl --user mask --now furikaerukoto-popup.service
-```
-
-At start the process asks the compositor once whether it offers
+At start the app asks the compositor once whether it offers
 `zwlr_layer_shell_v1` (a Wayland registry roundtrip). Without it (GNOME, an
-X11 session), or without `layer-shell-qt`, it logs why and exits with
-status 0: layer-shell-qt would otherwise open the overlay as an ordinary
-window. A second popup process finds the name taken and exits with status 0
-too. Neither is restarted, and the daemon keeps notifying.
+X11 session), or without `layer-shell-qt`, it logs why and shows no popup:
+layer-shell-qt would otherwise open the overlay as an ordinary window. The
+daemon then keeps notifying.
 
 ## Trying it
 
