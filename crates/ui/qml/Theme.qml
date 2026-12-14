@@ -91,6 +91,7 @@ QtObject {
     readonly property int windowGlyphStroke: 2
     readonly property int windowGlyphRadius: 2
     readonly property int resizeMargin: 6
+    readonly property real windowShapeStartScale: 0.85
 
     // Clip cards.
     readonly property int cardWidth: 256

@@ -1,4 +1,6 @@
-// A round title-bar button: minimise, maximise, restore or close (ADR 0010).
+// A title-bar button: minimise, maximise, restore or close (ADR 0010). On
+// hover a small shape grows behind its glyph: sunny, cookie or clover
+// (ADR 0012).
 import QtQuick
 import QtQuick.Shapes
 import QtQuick.Controls.Basic as Controls
@@ -10,8 +12,29 @@ Controls.AbstractButton {
     property string kind: "close"
 
     readonly property bool closing: kind === "close"
-    readonly property color glyphColor: button.hovered || button.down
+    readonly property bool lit: hovered || down
+    readonly property color glyphColor: lit
         ? (closing ? Theme.background : Theme.text) : Theme.textMuted
+
+    // The hover shape: a circle with `waves` soft waves of relative `depth`
+    // around its edge, turned by `turn` radians (ADR 0012).
+    readonly property int waves: kind === "minimise" ? 8 : closing ? 4 : 6
+    readonly property real depth: kind === "minimise" ? 0.07 : closing ? 0.2 : 0.09
+    readonly property real turn: closing ? Math.PI / 4 : 0
+    // Leaves room for the focus ring's stroke inside the button.
+    readonly property real shapeRadius: (Math.min(width, height) - Theme.borderWidth) / 2
+    readonly property var outline: {
+        const steps = 96;
+        const cx = width / 2;
+        const cy = height / 2;
+        const points = [];
+        for (let i = 0; i <= steps; ++i) {
+            const t = 2 * Math.PI * i / steps;
+            const r = shapeRadius * (1 - depth + depth * Math.cos(waves * (t - turn)));
+            points.push(Qt.point(cx + r * Math.cos(t), cy + r * Math.sin(t)));
+        }
+        return points;
+    }
 
     implicitWidth: Theme.windowButtonSize
     implicitHeight: Theme.windowButtonSize
@@ -22,14 +45,39 @@ Controls.AbstractButton {
     Accessible.role: Accessible.Button
     Accessible.name: kind
 
-    background: Rectangle {
-        radius: width / 2
-        color: !button.hovered && !button.down ? "transparent"
-            : button.closing ? (button.down ? Qt.darker(Theme.danger, 1.2) : Theme.danger)
-            : button.down ? Qt.darker(Theme.accent, 1.3) : Theme.accent
-        border.width: Theme.borderWidth
-        border.color: button.visualFocus ? Theme.text : "transparent"
-        Behavior on color { ColorAnimation { duration: Theme.fast } }
+    background: Item {
+        // The hover shape: fades in and grows to full size.
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            opacity: button.lit ? 1 : 0
+            scale: button.lit ? 1 : Theme.windowShapeStartScale
+            Behavior on opacity { NumberAnimation { duration: Theme.fast } }
+            Behavior on scale { NumberAnimation { duration: Theme.fast; easing.type: Easing.OutCubic } }
+
+            ShapePath {
+                strokeColor: "transparent"
+                fillColor: button.closing
+                    ? (button.down ? Qt.darker(Theme.danger, 1.2) : Theme.danger)
+                    : (button.down ? Qt.darker(Theme.accent, 1.3) : Theme.accent)
+                PathPolyline { path: button.outline }
+            }
+        }
+
+        // Keyboard focus: the same shape, outlined.
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            visible: button.visualFocus
+
+            ShapePath {
+                strokeColor: Theme.text
+                strokeWidth: Theme.borderWidth
+                fillColor: "transparent"
+                joinStyle: ShapePath.RoundJoin
+                PathPolyline { path: button.outline }
+            }
+        }
     }
 
     contentItem: Item {
