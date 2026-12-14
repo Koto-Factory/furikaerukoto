@@ -36,9 +36,15 @@ Daniel decided the product questions on 2026-12-14; this ADR records them.
   as "no name yet".
 - **Playback** opens the clip in the desktop's default player until the
   trim editor (#21) brings a built-in player.
+- **Save popup** is an overlay on the desktop, not a window: a
+  layer-shell surface (`layer-shell-qt`, QML module `org.kde.layershell`)
+  on the overlay layer, anchored to the top right of the active monitor,
+  exactly the size of the card, with no keyboard focus. It is mapped only
+  while it shows. On compositors without layer-shell (GNOME) there is no
+  popup; the desktop notification (#19) still reports the save.
 
 How the UI gets clip files and metadata, and which process shows the save
-popup over games, are not decided here (#69, #70). ADR 0001 says every UI
+popup on real saves, are not decided here (#69, #70). ADR 0001 says every UI
 feature needs a D-Bus API first; #69 decides whether reading the clip
 folder directly is an exception.
 
@@ -47,8 +53,10 @@ folder directly is an exception.
 - The look is the same on every desktop and does not follow the KDE colour
   scheme. Light mode and accessibility (contrast, focus, keyboard) are our
   own work.
-- One runtime dependency fewer (`kirigami`); the binary grows by the font
+- One runtime dependency swapped: `kirigami` out, `layer-shell-qt` in
+  (already required by Plasma itself); the binary grows by the font
   subsets (a few hundred KB).
+- The popup works on KDE, Hyprland and Sway, not on GNOME.
 - Every component (buttons, tabs, scroll bars) is ours to build and keep.
 - Renamed clips keep their name anywhere the file goes (file manager,
   uploads), but the save time must come from the file, not from its name.
