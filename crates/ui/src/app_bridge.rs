@@ -126,6 +126,55 @@ pub mod qobject {
 /// process gets it back.
 static ORIGINAL_THEME: OnceLock<Option<String>> = OnceLock::new();
 
+/// The app's connection, which owns `fyi.yoroi.Furikaerukoto.App`.
+static APP_CONNECTION: OnceLock<zbus::Connection> = OnceLock::new();
+
+/// Where `App1` calls go: to the `AppHost` once it exists, queued before.
+#[derive(Default)]
+struct Inbox {
+    host: Option<cxx_qt::CxxQtThread<qobject::AppHost>>,
+    queued: Vec<AppRequest>,
+}
+
+static INBOX: std::sync::Mutex<Inbox> = std::sync::Mutex::new(Inbox {
+    host: None,
+    queued: Vec::new(),
+});
+
+fn deliver(request: AppRequest) {
+    let mut inbox = INBOX
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &inbox.host {
+        Some(thread) => {
+            let _ = thread.queue(move |host| host.request(request));
+        }
+        None => inbox.queued.push(request),
+    }
+}
+
+/// Single instance (ADR 0014), before Qt starts: takes the app's bus name,
+/// or asks the running app to show its window. `false`: another app runs
+/// and this process should exit.
+///
+/// # Errors
+/// A message if the session bus cannot be used.
+pub fn claim_app_name() -> Result<bool, String> {
+    let claimed = zbus::block_on(async {
+        let conn = zbus::Connection::session().await?;
+        let claim = app_bus::claim_app(&conn, deliver).await?;
+        Ok::<_, zbus::Error>((conn, claim))
+    });
+    match claimed {
+        Ok((conn, Claim::Owned)) => {
+            let _ = APP_CONNECTION.set(conn);
+            Ok(true)
+        }
+        Ok((_, Claim::AlreadyRunning)) => Ok(false),
+        Err(e) => Err(format!("cannot take the app's bus name: {e}")),
+    }
+}
+
 /// Called by `main` in the app process before Qt starts.
 pub fn prepare_app_process() {
     let _ = ORIGINAL_THEME.set(std::env::var("QT_QPA_PLATFORMTHEME").ok());
@@ -162,38 +211,33 @@ impl Default for AppHostRust {
 impl qobject::AppHost {
     fn start(mut self: Pin<&mut Self>, show_window: bool, tray: bool) {
         self.as_mut().rust_mut().slot = WindowSlot::new(tray);
+        let Some(conn) = APP_CONNECTION.get().cloned() else {
+            // `main` claims the name before Qt starts; nothing else gets here.
+            eprintln!("furikaerukoto-ui: the app started without its bus name");
+            return;
+        };
+        self.as_mut().rust_mut().conn = Some(conn.clone());
+
+        // Requests that came in before this object existed, then the rest.
         let thread = self.qt_thread();
+        let queued = {
+            let mut inbox = INBOX
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inbox.host = Some(thread);
+            std::mem::take(&mut inbox.queued)
+        };
+        if show_window {
+            self.as_mut().request(AppRequest::Activate);
+        }
+        for request in queued {
+            self.as_mut().request(request);
+        }
+
+        // Launches the daemon if it is not running (ADR 0014).
         std::thread::spawn(move || {
-            let result = zbus::block_on(async {
-                let conn = zbus::Connection::session().await?;
-                let requests = thread.clone();
-                let claim = app_bus::claim_app(&conn, move |request| {
-                    let _ = requests.queue(move |host| host.request(request));
-                })
-                .await?;
-                Ok::<_, zbus::Error>((conn, claim))
-            });
-            match result {
-                Ok((_, Claim::AlreadyRunning)) => {
-                    eprintln!("furikaerukoto-ui: already running; showed its window");
-                    let _ = thread.queue(qobject::AppHost::quit_requested);
-                }
-                Ok((conn, Claim::Owned)) => {
-                    // Launches the daemon if it is not running (ADR 0014).
-                    if let Err(e) = zbus::block_on(app_bus::start_recording(&conn)) {
-                        eprintln!("furikaerukoto-ui: cannot start recording: {e}");
-                    }
-                    let _ = thread.queue(move |mut host| {
-                        host.as_mut().rust_mut().conn = Some(conn);
-                        if show_window {
-                            host.request(AppRequest::Activate);
-                        }
-                    });
-                }
-                Err(e) => {
-                    eprintln!("furikaerukoto-ui: cannot take the app's bus name: {e}");
-                    std::process::exit(1);
-                }
+            if let Err(e) = zbus::block_on(app_bus::start_recording(&conn)) {
+                eprintln!("furikaerukoto-ui: cannot start recording: {e}");
             }
         });
     }

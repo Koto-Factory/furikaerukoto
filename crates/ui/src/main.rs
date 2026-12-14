@@ -63,7 +63,22 @@ fn main() {
     let role = mode.role();
     match role {
         // Before Qt reads the platform theme.
-        Role::App { .. } => app_bridge::prepare_app_process(),
+        Role::App { .. } => {
+            // A second launch shows the running app's window and ends here,
+            // before it builds a tray of its own.
+            match app_bridge::claim_app_name() {
+                Ok(true) => {}
+                Ok(false) => {
+                    eprintln!("furikaerukoto-ui: already running; showed its window");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("furikaerukoto-ui: {e}");
+                    std::process::exit(1);
+                }
+            }
+            app_bridge::prepare_app_process();
+        }
         Role::Window if mode.window => app_bridge::prepare_window_process(),
         Role::Window | Role::PopupPreview => {}
     }
