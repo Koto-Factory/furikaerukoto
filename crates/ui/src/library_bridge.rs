@@ -1,8 +1,8 @@
 //! `ClipLibrary` in the QML module: the library's day groups as a list of
 //! maps QML reads directly (#67). It reads the clip folder itself (#69,
 //! ADR 0009) on a worker thread, again after every `ClipSaved` from the
-//! daemon and whenever the folder changes; `--demo` shows sample clips
-//! instead.
+//! daemon and whenever the folder changes (`QFileSystemWatcher`, which uses
+//! inotify: events, no polling); `--demo` shows sample clips instead.
 
 // cxx-qt generates `unsafe` FFI glue; see `bridge.rs`. No hand-written
 // unsafe code here.
@@ -12,8 +12,6 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use cxx_qt::{CxxQtType, Threading};
 
@@ -25,12 +23,9 @@ use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 use crate::demo::{Mode, sample_clips};
 use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
 use crate::model::Event;
-use crate::scan::{FolderChanges, folder_stamp, scan};
+use crate::scan::{scan, watch_target};
 use crate::time::{local_time, today};
 use crate::watch;
-
-/// How often the folder is checked for changes made by other programs.
-const POLL: Duration = Duration::from_secs(2);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -70,6 +65,14 @@ pub mod qobject {
         fn trim(self: &ClipLibrary, path: &QString);
     }
 
+    unsafe extern "C++" {
+        include!("furikaerukoto-ui/cpp/folder_watcher.h");
+        /// Watches `path` (only it; empty: nothing) and calls `refresh` on
+        /// the Qt thread whenever entries in it are added, removed or
+        /// renamed. The watcher is a child of `library`.
+        fn watch_folder(library: Pin<&mut ClipLibrary>, path: &QString);
+    }
+
     impl cxx_qt::Threading for ClipLibrary {}
     impl cxx_qt::Initialize for ClipLibrary {}
 }
@@ -79,8 +82,6 @@ pub mod qobject {
 pub struct ClipLibraryRust {
     groups: QVariant,
     count: i32,
-    /// The folder the last refresh read; the poll thread watches it.
-    folder: Arc<Mutex<Option<PathBuf>>>,
     /// Counts refreshes, so a slow scan never overwrites a newer one.
     generation: u64,
 }
@@ -89,7 +90,6 @@ impl cxx_qt::Initialize for qobject::ClipLibrary {
     fn initialize(self: Pin<&mut Self>) {
         if !Mode::current().demo {
             self.follow_clip_saved();
-            self.poll_folder();
         }
         self.refresh();
     }
@@ -122,9 +122,11 @@ impl qobject::ClipLibrary {
             return;
         }
         let folder = clip_folder();
-        if let Ok(mut current) = self.rust().folder.lock() {
-            current.clone_from(&folder);
-        }
+        // Re-aimed on every refresh: the config may name another folder now,
+        // and the folder may have been created or deleted meanwhile.
+        let target = folder.as_deref().and_then(watch_target);
+        let target = target.as_deref().and_then(|t| t.to_str()).unwrap_or("");
+        qobject::watch_folder(self.as_mut(), &QString::from(target));
         self.as_mut().rust_mut().generation += 1;
         let generation = self.rust().generation;
         let thread = self.qt_thread();
@@ -162,26 +164,6 @@ impl qobject::ClipLibrary {
             });
             if let Err(e) = result {
                 eprintln!("furikaerukoto-ui: the library does not hear about new clips: {e}");
-            }
-        });
-    }
-
-    /// Refreshes when the folder changes: Dolphin, uploads, renames. The
-    /// folder's modification time moves on every create, rename and delete.
-    fn poll_folder(&self) {
-        let thread = self.qt_thread();
-        let folder = Arc::clone(&self.rust().folder);
-        std::thread::spawn(move || {
-            let stamp = || {
-                let dir = folder.lock().ok()?.clone()?;
-                folder_stamp(&dir)
-            };
-            let mut changes = FolderChanges::new(stamp());
-            loop {
-                std::thread::sleep(POLL);
-                if changes.update(stamp()) && thread.queue(qobject::ClipLibrary::refresh).is_err() {
-                    return; // the window is gone
-                }
             }
         });
     }
