@@ -1,4 +1,5 @@
-// The window: header with tabs, one page per tab (ADR 0008).
+// The window: header with tabs, one page per tab (ADR 0008). It has no
+// native frame; the header is its title bar (ADR 0010).
 import QtQuick
 import QtQuick.Layouts
 import fyi.yoroi.Furikaerukoto
@@ -7,6 +8,7 @@ Window {
     id: root
 
     title: "furikaerukoto"
+    flags: Qt.Window | Qt.FramelessWindowHint
     width: Theme.windowWidth
     height: Theme.windowHeight
     minimumWidth: Theme.windowMinimumWidth
@@ -56,6 +58,12 @@ Window {
                 note: "settings are coming soon"
             }
         }
+    }
+
+    // Above the content, so the edges win over what lies under them.
+    ResizeEdges {
+        anchors.fill: parent
+        window: root
     }
 
     Shortcut { sequence: "Ctrl+1"; onActivated: root.currentTab = 0 }

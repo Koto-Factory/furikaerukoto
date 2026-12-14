@@ -3,10 +3,12 @@
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 18] = [
+const QML: [&str; 20] = [
     "qml/Main.qml",
     "qml/AppHeader.qml",
     "qml/TabPill.qml",
+    "qml/WindowButton.qml",
+    "qml/ResizeEdges.qml",
     "qml/PillButton.qml",
     "qml/GlassPanel.qml",
     "qml/DotBackground.qml",
