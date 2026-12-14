@@ -11,6 +11,7 @@
 mod bridge;
 mod dbus;
 mod demo;
+mod file_manager;
 mod follow;
 mod library;
 mod library_bridge;
@@ -18,6 +19,8 @@ mod model;
 mod popup;
 mod popup_bridge;
 mod scan;
+#[cfg(test)]
+mod test_bus;
 mod thumbs;
 mod time;
 mod watch;

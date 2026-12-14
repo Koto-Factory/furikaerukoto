@@ -24,6 +24,7 @@ use furikaerukoto_core::config::Config;
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 
 use crate::demo::{Mode, sample_clips};
+use crate::file_manager;
 use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
 use crate::model::Event;
 use crate::scan::{scan, watch_target};
@@ -75,6 +76,12 @@ pub mod qobject {
         /// the Qt thread whenever entries in it are added, removed or
         /// renamed. The watcher is a child of `library`.
         fn watch_folder(library: Pin<&mut ClipLibrary>, path: &QString);
+
+        include!("furikaerukoto-ui/cpp/desktop.h");
+        /// Opens a local file or folder in its default application.
+        fn open_local_file(path: &QString) -> bool;
+        /// Puts a local file on the clipboard as `text/uri-list`.
+        fn copy_file_to_clipboard(path: &QString);
     }
 
     impl cxx_qt::Threading for ClipLibrary {}
@@ -269,19 +276,39 @@ impl qobject::ClipLibrary {
         }
     }
 
+    /// Opens the clip in the default player (ADR 0008).
     #[allow(clippy::unused_self)]
     fn play(&self, path: &QString) {
-        not_yet("play", path);
+        if !qobject::open_local_file(path) {
+            eprintln!("furikaerukoto-ui: no application opened {path}");
+        }
     }
 
     #[allow(clippy::unused_self)]
     fn copy_file(&self, path: &QString) {
-        not_yet("copy file", path);
+        qobject::copy_file_to_clipboard(path);
     }
 
-    #[allow(clippy::unused_self)]
+    /// Shows the clip selected in the file manager; if none offers
+    /// `FileManager1`, opens its folder instead.
     fn show_in_folder(&self, path: &QString) {
-        not_yet("show in folder", path);
+        let clip = PathBuf::from(path.to_string());
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let shown = zbus::block_on(async {
+                let conn = zbus::Connection::session().await?;
+                file_manager::show_item(&conn, &clip).await
+            });
+            if let Err(e) = shown {
+                eprintln!("furikaerukoto-ui: no file manager answered ({e}); opening the folder");
+                let folder = clip.parent().map(|p| p.to_string_lossy().into_owned());
+                let _ = thread.queue(move |_| {
+                    if let Some(folder) = folder {
+                        qobject::open_local_file(&QString::from(folder.as_str()));
+                    }
+                });
+            }
+        });
     }
 
     #[allow(clippy::unused_self)]
