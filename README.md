@@ -33,7 +33,7 @@ scripts/install-user.sh
 ```
 
 This builds a release, installs to `~/.local/bin`, and installs the `.desktop` file,
-the systemd user unit and the D-Bus service. It enables the unit, which starts at your
+the app icon, the systemd user unit and the D-Bus service. It enables the unit, which starts at your
 next login. It doesn't start it now. To start it now:
 
 ```bash

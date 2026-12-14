@@ -9,7 +9,7 @@ Comment=Save the last minute of your screen as a clip
 # Opens the window (#17). Without the UI, install-user.sh points Exec at
 # the daemon and hides the entry.
 Exec="@bindir@/furikaerukoto-ui"
-Icon=media-record
+Icon=fyi.yoroi.Furikaerukoto
 StartupNotify=true
 Terminal=false
 Categories=AudioVideo;Video;Recorder;
