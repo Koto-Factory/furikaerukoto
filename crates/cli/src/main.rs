@@ -30,6 +30,8 @@ fn main() -> ExitCode {
         match command {
             Command::Save => client::save(&conn).await.map(|path| format!("{path}\n")),
             Command::Status => client::status(&conn).await.map(|s| format_status(&s)),
+            Command::Start => client::start(&conn).await.map(|()| String::new()),
+            Command::Stop => client::stop(&conn).await.map(|()| String::new()),
             Command::Help => unreachable!("handled above"),
         }
     });

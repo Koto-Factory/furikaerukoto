@@ -14,6 +14,8 @@ usage: furikaerukoto <command>
 commands:
   save    save the buffer as a clip and print its path
   status  show recording state, buffer length and memory use
+  start   start recording (starts the daemon if needed)
+  stop    stop recording and free the buffer
   help    show this help
 ";
 
@@ -24,6 +26,10 @@ pub enum Command {
     Save,
     /// `status`
     Status,
+    /// `start`
+    Start,
+    /// `stop`
+    Stop,
     /// `help`, `-h`, `--help`
     Help,
 }
@@ -63,6 +69,8 @@ where
     let command = match args.next().ok_or(UsageError::Missing)?.as_str() {
         "save" => Command::Save,
         "status" => Command::Status,
+        "start" => Command::Start,
+        "stop" => Command::Stop,
         "help" | "-h" | "--help" => Command::Help,
         other => return Err(UsageError::Unknown(other.to_owned())),
     };
@@ -146,6 +154,7 @@ pub mod client {
     )]
     trait Furikaerukoto {
         fn save(&self) -> zbus::Result<String>;
+        fn start(&self) -> zbus::Result<()>;
     }
 
     /// Calls `Save` and returns the clip's path.
@@ -161,6 +170,57 @@ pub mod client {
             .await
             .map_err(|e| describe(&e))?;
         proxy.save().await.map_err(|e| describe(&e))
+    }
+
+    /// Calls `Start` (ADR 0014). May start the daemon through D-Bus
+    /// activation; a new daemon starts recording on its own.
+    ///
+    /// # Errors
+    ///
+    /// A message for the user.
+    pub async fn start(conn: &Connection) -> Result<(), String> {
+        let proxy = FurikaerukotoProxy::builder(conn)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .map_err(|e| describe(&e))?;
+        proxy.start().await.map_err(|e| describe(&e))
+    }
+
+    /// Calls `Stop` with `NO_AUTO_START`: a daemon is never started just to
+    /// stop it. With no daemon nothing records, so that is a success.
+    ///
+    /// # Errors
+    ///
+    /// A message for the user.
+    pub async fn stop(conn: &Connection) -> Result<(), String> {
+        let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(conn)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
+            .interface(INTERFACE)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .map_err(|e| describe(&e))?;
+        match proxy
+            .call_with_flags::<_, _, ()>("Stop", MethodFlags::NO_AUTO_START, &())
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) if is_not_running_error(&e) => Ok(()),
+            Err(e) => Err(describe(&e)),
+        }
+    }
+
+    fn is_not_running_error(e: &zbus::Error) -> bool {
+        match e {
+            zbus::Error::MethodError(name, _, _) => is_not_running(name),
+            zbus::Error::FDO(e) => matches!(
+                **e,
+                fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)
+            ),
+            _ => false,
+        }
     }
 
     /// Reads all properties in one `GetAll`, so they come from one snapshot.
@@ -246,9 +306,17 @@ mod tests {
     fn parses_the_commands() {
         assert_eq!(parse(["save"]), Ok(Command::Save));
         assert_eq!(parse(["status"]), Ok(Command::Status));
+        assert_eq!(parse(["start"]), Ok(Command::Start));
+        assert_eq!(parse(["stop"]), Ok(Command::Stop));
         for help in ["help", "-h", "--help"] {
             assert_eq!(parse([help]), Ok(Command::Help), "{help}");
         }
+    }
+
+    #[test]
+    fn usage_lists_start_and_stop() {
+        assert!(USAGE.contains("  start "), "{USAGE}");
+        assert!(USAGE.contains("  stop "), "{USAGE}");
     }
 
     #[test]
