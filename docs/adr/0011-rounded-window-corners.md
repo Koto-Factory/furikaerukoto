@@ -46,4 +46,6 @@ cards poking out of the corners.
 - Some compositors or drivers may show a translucent window badly (for
   example, black corners without alpha support). On those it falls back to
   dark square-ish corners, not to a broken window.
-- `--screenshot` renders the corners transparent in its PNG.
+- `--screenshot` renders the window square: under the offscreen platform an
+  item grab through a layer with an effect comes out empty (the save
+  popup's `--demo-popup --screenshot` is empty for the same reason).
