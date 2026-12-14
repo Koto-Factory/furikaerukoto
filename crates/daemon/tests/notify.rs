@@ -19,8 +19,9 @@ fn sends_a_notification_for_a_saved_clip() {
 
         let calls = server.calls();
         assert_eq!(calls.len(), 1);
-        let (app, _icon, summary, body, hints, _timeout) = &calls[0];
+        let (app, icon, summary, body, hints, _timeout) = &calls[0];
         assert_eq!(app, "furikaerukoto");
+        assert_eq!(icon, "fyi.yoroi.Furikaerukoto");
         assert_eq!(summary, "Clip saved");
         assert_eq!(body, "/clips/Clip_1.mp4");
         let entry: String = hints["desktop-entry"]

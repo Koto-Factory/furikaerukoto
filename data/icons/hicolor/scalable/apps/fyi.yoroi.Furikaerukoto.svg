@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>furikaerukoto</title>
+  <rect id="tile" width="256" height="256" rx="64" fill="#1f1519"/>
+  <g id="petals" fill="#e0607e">
+    <ellipse cx="128" cy="77" rx="28" ry="47"/>
+    <ellipse cx="128" cy="77" rx="28" ry="47" transform="rotate(72 128 128)"/>
+    <ellipse cx="128" cy="77" rx="28" ry="47" transform="rotate(144 128 128)"/>
+    <ellipse cx="128" cy="77" rx="28" ry="47" transform="rotate(216 128 128)"/>
+    <ellipse cx="128" cy="77" rx="28" ry="47" transform="rotate(288 128 128)"/>
+  </g>
+  <circle id="hole" cx="128" cy="128" r="24" fill="#1f1519"/>
+  <circle id="rec-dot" cx="128" cy="128" r="15" fill="#6fd49a"/>
+</svg>

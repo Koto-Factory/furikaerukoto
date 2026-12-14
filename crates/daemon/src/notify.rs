@@ -58,7 +58,7 @@ pub async fn send(conn: &Connection, notice: &Notice) -> zbus::Result<u32> {
             &(
                 "furikaerukoto",
                 0u32,
-                "media-record",
+                "fyi.yoroi.Furikaerukoto",
                 summary,
                 body.as_str(),
                 Vec::<&str>::new(),

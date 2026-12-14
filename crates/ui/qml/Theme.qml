@@ -77,7 +77,6 @@ QtObject {
     readonly property int radiusCard: 20
     readonly property int radiusPanel: 24
     readonly property int radiusThumb: 12
-    readonly property int radiusLogo: 11
     readonly property int radiusWindow: 15
 
     // Header.
