@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use furikaerukoto_daemon::BUS_NAME;
+use furikaerukoto_daemon::{BUS_NAME, POPUP_BUS_NAME};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -36,6 +36,43 @@ fn value(text: &str, key: &str) -> String {
 
 fn unit_name() -> String {
     format!("app-{BUS_NAME}.service")
+}
+
+/// The popup process's unit (ADR 0013). Not `app-<ID>`: it opens no portal,
+/// and a second `app-fyi.yoroi.Furikaerukoto…` unit would make the portal's
+/// cgroup lookup ambiguous.
+const POPUP_UNIT: &str = "furikaerukoto-popup.service";
+
+/// The `=`-separated values of `key`, split on spaces.
+fn words(text: &str, key: &str) -> Vec<String> {
+    value(text, key)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_daemon_brings_the_popup_along() {
+    let daemon = read(&format!("data/systemd/{}", unit_name()));
+    assert!(words(&daemon, "Wants").contains(&POPUP_UNIT.to_owned()));
+    let popup = read(&format!("data/systemd/{POPUP_UNIT}"));
+    assert_eq!(
+        value(&popup, "ExecStart"),
+        "\"@bindir@/furikaerukoto-ui\" --popup"
+    );
+    // Stopped and restarted with the daemon; after it, so its first read
+    // finds the daemon on the bus.
+    assert_eq!(words(&popup, "PartOf"), [unit_name()]);
+    assert!(words(&popup, "After").contains(&unit_name()));
+    assert_eq!(value(&popup, "Requisite"), "graphical-session.target");
+    // Exit 0 (no layer-shell, duplicate) must not be restarted.
+    assert_eq!(value(&popup, "Restart"), "on-failure");
+    // Its bus name comes and goes with `[popup] enabled`: no Type=dbus.
+    assert!(!popup.contains("BusName"), "{popup}");
+    assert!(
+        popup.contains(POPUP_BUS_NAME),
+        "the unit says which name it owns"
+    );
 }
 
 #[test]
@@ -160,6 +197,12 @@ fn package_installs_binaries_and_data_files_under_usr() {
         &format!("/usr/share/icons/hicolor/scalable/apps/{BUS_NAME}.svg"),
     );
     installed(&pkgdir, "/usr/share/licenses/furikaerukoto-git/OFL.txt");
+    let popup = installed(&pkgdir, &format!("/usr/lib/systemd/user/{POPUP_UNIT}"));
+    assert!(!popup.contains("@bindir@"), "{popup}");
+    assert_eq!(
+        value(&popup, "ExecStart"),
+        "\"/usr/bin/furikaerukoto-ui\" --popup"
+    );
 
     for text in [&unit, &dbus, &desktop] {
         assert!(!text.contains("@bindir@"), "{text}");
@@ -187,11 +230,12 @@ fn package_installs_binaries_and_data_files_under_usr() {
 fn package_ships_no_enablement_symlinks() {
     let pkgdir = packaged("no-enable");
     let user_units = pkgdir.join("usr/lib/systemd/user");
-    let entries: Vec<String> = std::fs::read_dir(&user_units)
+    let mut entries: Vec<String> = std::fs::read_dir(&user_units)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(entries, [unit_name()]);
+    entries.sort();
+    assert_eq!(entries, [unit_name(), POPUP_UNIT.to_owned()]);
 }
 
 #[test]
