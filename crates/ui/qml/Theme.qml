@@ -84,6 +84,13 @@ QtObject {
     readonly property int tabWidth: 120
     readonly property int tabHeight: 44
 
+    // Window buttons and edges (ADR 0010).
+    readonly property int windowButtonSize: 36
+    readonly property int windowGlyphSize: 12
+    readonly property int windowGlyphStroke: 2
+    readonly property int windowGlyphRadius: 2
+    readonly property int resizeMargin: 6
+
     // Clip cards.
     readonly property int cardWidth: 256
     readonly property int cardPadding: 10
