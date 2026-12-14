@@ -15,6 +15,8 @@ pub struct Mode {
     pub demo: bool,
     /// `--demo-popup`: show the save popup preview instead of the window.
     pub demo_popup: bool,
+    /// `--popup`: no window; show the save popup on real saves (ADR 0013).
+    pub popup: bool,
     /// `--screenshot PATH`: render, save a PNG to `PATH` and quit (run with
     /// `QT_QPA_PLATFORM=offscreen` to need no display).
     pub screenshot: Option<String>,
@@ -34,6 +36,7 @@ impl Mode {
             match arg.as_str() {
                 "--demo" => mode.demo = true,
                 "--demo-popup" => mode.demo_popup = true,
+                "--popup" => mode.popup = true,
                 "--screenshot" => mode.screenshot = Some(args.next().ok_or(arg)?),
                 _ => return Err(arg),
             }
@@ -168,7 +171,14 @@ mod tests {
             Ok(Mode {
                 demo: true,
                 demo_popup: true,
-                screenshot: None
+                ..Mode::default()
+            })
+        );
+        assert_eq!(
+            args(&["--popup"]),
+            Ok(Mode {
+                popup: true,
+                ..Mode::default()
             })
         );
         assert_eq!(args(&["--demo", "-x"]), Err("-x".to_owned()));

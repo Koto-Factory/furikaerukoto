@@ -26,10 +26,15 @@ Item {
     Connections {
         target: toast.notice
         function onArrived() {
-            toast.active = true;
-            toast.state = "shown";
-            countdown.restart();
+            toast.show();
         }
+    }
+
+    // Shows the notice's current texts and restarts the countdown.
+    function show() {
+        toast.active = true;
+        toast.state = "shown";
+        countdown.restart();
     }
 
     states: State {

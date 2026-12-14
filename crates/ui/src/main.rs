@@ -2,8 +2,9 @@
 //! the daemon (ADR 0001); it never captures clips. It reads the clip folder
 //! itself and renames or trashes clips the user picks (ADR 0009).
 //!
-//! `--demo` fills the library with sample clips, `--demo-popup` shows a
-//! preview of the save popup instead of the window (until #70).
+//! `--popup` runs the popup process instead of the window: the save popup on
+//! real saves (ADR 0013). `--demo` fills the library with sample clips,
+//! `--demo-popup` shows a preview of the save popup.
 //! `--screenshot PATH` saves what the window shows as a PNG and quits.
 
 #![warn(clippy::pedantic)]
@@ -19,6 +20,7 @@ mod library_bridge;
 mod model;
 mod popup;
 mod popup_bridge;
+mod popup_host;
 mod scan;
 #[cfg(test)]
 mod test_bus;
@@ -44,7 +46,7 @@ fn main() {
         Ok(mode) => mode,
         Err(arg) => {
             eprintln!(
-                "furikaerukoto-ui: unknown argument {arg:?} (known: --demo, --demo-popup, --screenshot PATH)"
+                "furikaerukoto-ui: unknown argument {arg:?} (known: --popup, --demo, --demo-popup, --screenshot PATH)"
             );
             std::process::exit(2);
         }
@@ -64,7 +66,9 @@ fn main() {
             .set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
 
-    let root = if mode.demo_popup {
+    let root = if mode.popup {
+        "PopupHost.qml"
+    } else if mode.demo_popup {
         "PopupPreview.qml"
     } else {
         "Main.qml"

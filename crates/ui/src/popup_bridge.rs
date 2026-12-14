@@ -1,6 +1,8 @@
-//! `SaveNotice` in the QML module: the texts of the save popup (#68). Until
-//! the backend shows it on real saves (#70), only the `--demo-popup` preview
-//! feeds it.
+//! `SaveNotice` in the QML module: the texts of the save popup (#68).
+//! `--demo-popup` feeds it samples; in the popup process (`--popup`,
+//! ADR 0013) `follow` feeds it the daemon's `ClipSaved` / `SaveFailed`
+//! signals. Everything here is event-driven: D-Bus signals and file-system
+//! events (inotify) for the config, no polling.
 
 // cxx-qt generates `unsafe` FFI glue; see `bridge.rs`. No hand-written
 // unsafe code here.
@@ -8,14 +10,24 @@
 // The generated constructor boxes the (small) Rust struct.
 #![allow(clippy::unnecessary_box_returns)]
 
+use std::path::Path;
 use std::pin::Pin;
 
-use cxx_qt::CxxQtType;
+use cxx_qt::{CxxQtType, Threading};
 
 use cxx_qt_lib::QString;
 
+use furikaerukoto_core::locations::{config_path, load};
+
 use crate::demo::sample_results;
 use crate::popup::{SaveResult, popup_view};
+use crate::popup_host::{Host, NameChange, save_result};
+use crate::scan::{clip_facts, watch_target};
+use crate::watch;
+
+/// Owned while the popup can show; the daemon then skips save
+/// notifications (ADR 0013).
+const POPUP_BUS_NAME: &str = "fyi.yoroi.Furikaerukoto.Popup";
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -38,10 +50,38 @@ pub mod qobject {
         #[qinvokable]
         fn show_sample(self: Pin<&mut SaveNotice>, index: i32);
 
+        /// Follows the daemon's saves and the config (`--popup`). Call
+        /// once, after the overlay is known to load.
+        #[qinvokable]
+        fn follow(self: Pin<&mut SaveNotice>);
+
+        /// Whether the compositor offers layer-shell; without it the
+        /// overlay would open as an ordinary window, so there is no popup.
+        #[qinvokable]
+        fn layer_shell_available(self: &SaveNotice) -> bool;
+
+        /// The config file or its folder changed: read `[popup]` again.
+        #[qinvokable]
+        fn config_changed(self: Pin<&mut SaveNotice>);
+
         /// A new result arrived; the popup shows itself.
         #[qsignal]
         fn arrived(self: Pin<&mut SaveNotice>);
     }
+
+    unsafe extern "C++" {
+        include!("furikaerukoto-ui/cpp/config_watcher.h");
+        /// Watches `dir` and `file` (empty: not) and calls `configChanged`
+        /// on the Qt thread on every change. The watcher is a child of
+        /// `notice`.
+        fn watch_config(notice: Pin<&mut SaveNotice>, dir: &QString, file: &QString);
+
+        include!("furikaerukoto-ui/cpp/layer_shell.h");
+        /// One Wayland registry roundtrip: is `zwlr_layer_shell_v1` there?
+        fn compositor_has_layer_shell() -> bool;
+    }
+
+    impl cxx_qt::Threading for SaveNotice {}
 }
 
 /// Backing data of [`qobject::SaveNotice`].
@@ -51,6 +91,10 @@ pub struct SaveNoticeRust {
     title: QString,
     detail: QString,
     place: QString,
+    /// `[popup] enabled`, as last read.
+    host: Host,
+    /// The session bus, once `follow` ran; holds the popup's bus name.
+    conn: Option<zbus::Connection>,
 }
 
 macro_rules! set {
@@ -79,5 +123,114 @@ impl qobject::SaveNotice {
         set!(self, detail, detail_changed, QString::from(&v.detail));
         set!(self, place, place_changed, QString::from(&v.place));
         self.arrived();
+    }
+}
+
+impl qobject::SaveNotice {
+    fn follow(mut self: Pin<&mut Self>) {
+        if self.rust().conn.is_some() {
+            return;
+        }
+        let conn = match zbus::block_on(zbus::Connection::session()) {
+            Ok(conn) => conn,
+            Err(e) => {
+                eprintln!("furikaerukoto-ui: popup: cannot connect to the session bus: {e}");
+                std::process::exit(1);
+            }
+        };
+        self.as_mut().rust_mut().conn = Some(conn.clone());
+        self.as_mut().config_changed();
+
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = zbus::block_on(watch::watch(&conn, |event| {
+                // The file is complete once `ClipSaved` is sent (ADR 0009).
+                match save_result(&event, clip_facts) {
+                    Some(result) => thread.queue(move |notice| notice.deliver(&result)).is_ok(),
+                    None => true,
+                }
+            }));
+            if let Err(e) = result {
+                eprintln!("furikaerukoto-ui: popup: cannot follow the daemon: {e}");
+                std::process::exit(1);
+            }
+        });
+    }
+
+    #[allow(clippy::unused_self)]
+    fn layer_shell_available(&self) -> bool {
+        qobject::compositor_has_layer_shell()
+    }
+
+    /// Shows a save result, if the popup is on.
+    fn deliver(self: Pin<&mut Self>, result: &SaveResult) {
+        if self.rust().host.shows() {
+            let home = std::env::var("HOME").ok();
+            self.show(result, home.as_deref());
+        }
+    }
+
+    fn config_changed(mut self: Pin<&mut Self>) {
+        let path = config_path(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        );
+        // Aimed before reading, so a change right after the read is seen.
+        let dir = path
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(watch_target);
+        let file = path.as_deref().filter(|p| p.is_file());
+        let as_qstring = |p: Option<&Path>| QString::from(p.and_then(Path::to_str).unwrap_or(""));
+        qobject::watch_config(
+            self.as_mut(),
+            &as_qstring(dir.as_deref()),
+            &as_qstring(file),
+        );
+
+        let enabled = match path.as_deref().map(load) {
+            Some(Ok(config)) => Some(config.popup.enabled),
+            Some(Err(e)) => {
+                eprintln!("furikaerukoto-ui: popup: {e}; keeping the last setting");
+                None
+            }
+            None => None,
+        };
+
+        let change = self.as_mut().rust_mut().host.config(enabled);
+        let Some(conn) = self.rust().conn.clone() else {
+            return;
+        };
+        match change {
+            Some(NameChange::Take) => take_name(&conn),
+            Some(NameChange::Release) => {
+                if let Err(e) = zbus::block_on(conn.release_name(POPUP_BUS_NAME)) {
+                    eprintln!("furikaerukoto-ui: popup: cannot release {POPUP_BUS_NAME}: {e}");
+                }
+                eprintln!("furikaerukoto-ui: popup off ([popup] enabled = false)");
+            }
+            None => {}
+        }
+    }
+}
+
+/// Takes the popup's bus name. Another popup process owning it means this
+/// one is a duplicate: it quits, so a save never shows two popups.
+fn take_name(conn: &zbus::Connection) {
+    use zbus::fdo::{RequestNameFlags, RequestNameReply};
+    match zbus::block_on(
+        conn.request_name_with_flags(POPUP_BUS_NAME, RequestNameFlags::DO_NOT_QUEUE),
+    ) {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
+            eprintln!("furikaerukoto-ui: popup on");
+        }
+        Ok(_) | Err(zbus::Error::NameTaken) => {
+            eprintln!("furikaerukoto-ui: popup: another popup process is running; quitting");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            // Without the name the daemon keeps notifying: both report.
+            eprintln!("furikaerukoto-ui: popup: cannot own {POPUP_BUS_NAME}: {e}");
+        }
     }
 }

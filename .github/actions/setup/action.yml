@@ -13,12 +13,13 @@ runs:
       # Runtime-only plugins (gst-plugin-va, gst-plugin-pipewire) are not needed.
       # UI (#17): qt6-base and qt6-declarative to build (qmake6, moc,
       # qmlcachegen), which also holds the QML runtime; layer-shell-qt for the
-      # save popup overlay (ADR 0008).
+      # save popup overlay (ADR 0008); wayland (libwayland-client) for the
+      # popup's layer-shell check (#70, already a qt6-base dependency).
       shell: bash
       run: >-
         pacman -S --noconfirm --needed pkgconf gstreamer gst-plugins-base-libs
         gst-plugins-good gst-plugins-bad gst-plugins-bad-libs gst-libav
-        qt6-base qt6-declarative layer-shell-qt
+        qt6-base qt6-declarative layer-shell-qt wayland
     - name: Install toolchain
       shell: bash
       run: |

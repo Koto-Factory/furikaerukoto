@@ -52,6 +52,8 @@ pub struct Config {
     pub clips: ClipsConfig,
     /// `[notifications]`
     pub notifications: NotificationsConfig,
+    /// `[popup]`
+    pub popup: PopupConfig,
 }
 
 /// `[buffer]`: how much history is kept and how much memory it may use.
@@ -101,6 +103,19 @@ pub struct NotificationsConfig {
 }
 
 impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// `[popup]`: the save popup overlay (#70, ADR 0013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PopupConfig {
+    /// Whether the popup process shows it.
+    pub enabled: bool,
+}
+
+impl Default for PopupConfig {
     fn default() -> Self {
         Self { enabled: true }
     }
@@ -286,7 +301,14 @@ fn directory(v: Value<'_>) -> Result<PathBuf, String> {
 const UNKNOWN: &str = "unknown key";
 
 /// Top-level tables of the file.
-const TABLES: [&str; 5] = ["buffer", "video", "audio", "clips", "notifications"];
+const TABLES: [&str; 6] = [
+    "buffer",
+    "video",
+    "audio",
+    "clips",
+    "notifications",
+    "popup",
+];
 
 /// Checks a top-level entry: it must be one of [`TABLES`] and a table.
 fn table(name: &str, v: Value<'_>) -> Result<(), String> {
@@ -349,6 +371,7 @@ impl Config {
             ("audio", "microphone") => self.audio.microphone = boolean(v)?,
             ("clips", "directory") => self.clips.directory = Some(directory(v)?),
             ("notifications", "enabled") => self.notifications.enabled = boolean(v)?,
+            ("popup", "enabled") => self.popup.enabled = boolean(v)?,
             _ => return Err(UNKNOWN.into()),
         }
         Ok(())
@@ -619,6 +642,7 @@ mod tests {
         set(&mut c, "audio", "microphone", Value::Boolean(false));
         set(&mut c, "clips", "directory", Value::String("/clips"));
         set(&mut c, "notifications", "enabled", Value::Boolean(false));
+        set(&mut c, "popup", "enabled", Value::Boolean(false));
         assert_eq!(
             c,
             Config {
@@ -643,6 +667,7 @@ mod tests {
                     directory: Some(PathBuf::from("/clips"))
                 },
                 notifications: NotificationsConfig { enabled: false },
+                popup: PopupConfig { enabled: false },
             }
         );
     }
@@ -737,6 +762,8 @@ microphone = true
 directory = "/home/d/Clips"
 [notifications]
 enabled = false
+[popup]
+enabled = false
 "#;
         let c = Config::from_toml(text).unwrap();
         assert_eq!(c.buffer.seconds, 120);
@@ -755,6 +782,20 @@ enabled = false
         assert!(c.audio.microphone);
         assert_eq!(c.clips.directory, Some(PathBuf::from("/home/d/Clips")));
         assert!(!c.notifications.enabled);
+        assert!(!c.popup.enabled);
+    }
+
+    #[test]
+    fn popup_is_on_by_default() {
+        assert!(Config::default().popup.enabled);
+        assert!(Config::from_toml("").unwrap().popup.enabled);
+    }
+
+    #[test]
+    fn popup_enabled_must_be_a_boolean() {
+        let e = Config::from_toml("[popup]\nenabled = \"no\"\n").unwrap_err();
+        assert_eq!(e.key.as_deref(), Some("popup.enabled"));
+        assert_eq!(e.line, Some(2));
     }
 
     #[test]

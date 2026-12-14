@@ -20,6 +20,7 @@ use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::State;
 use notify::Notice;
 use zbus::connection::Builder;
+use zbus::export::futures_core::Stream;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, interface};
 
@@ -29,6 +30,9 @@ pub const BUS_NAME: &str = "fyi.yoroi.Furikaerukoto";
 pub const OBJECT_PATH: &str = "/fyi/yoroi/Furikaerukoto";
 /// Interface name, major version included.
 pub const INTERFACE: &str = "fyi.yoroi.Furikaerukoto1";
+/// Owned by the popup process while it can show the save popup (ADR 0013).
+/// A marker only: nothing is served under it.
+pub const POPUP_BUS_NAME: &str = "fyi.yoroi.Furikaerukoto.Popup";
 
 /// Errors returned by the interface's methods.
 #[derive(Debug, zbus::DBusError)]
@@ -76,6 +80,9 @@ pub struct Service<R: Recorder> {
     /// Desktop notifications (#19); off until the daemon turns them on
     /// (at start, then per `[notifications] enabled`).
     notifications: AtomicBool,
+    /// The popup process owns [`POPUP_BUS_NAME`]: it reports saves, so
+    /// save notifications are skipped (ADR 0013).
+    popup_present: Arc<AtomicBool>,
 }
 
 impl<R: Recorder> Service<R> {
@@ -86,6 +93,7 @@ impl<R: Recorder> Service<R> {
             recorder,
             reported,
             notifications: AtomicBool::new(false),
+            popup_present: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -119,6 +127,10 @@ impl<R: Recorder> Service<R> {
     /// property update. Failures are logged.
     fn notify(&self, emitter: &SignalEmitter<'_>, notice: Notice) {
         if !self.notifications.load(Ordering::Relaxed) {
+            return;
+        }
+        let save_result = matches!(notice, Notice::Saved(_) | Notice::SaveFailed(_));
+        if save_result && self.popup_present.load(Ordering::Relaxed) {
             return;
         }
         let conn = emitter.connection().clone();
@@ -302,5 +314,55 @@ pub async fn set_notifications<R: Recorder>(conn: &Connection, enabled: bool) ->
         .await
         .notifications
         .store(enabled, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The flag that says whether the popup process owns [`POPUP_BUS_NAME`]
+/// (ADR 0013); while it is set, save notifications are skipped. Kept
+/// current by [`follow_name`] in the daemon.
+///
+/// # Errors
+/// If the service is not served on `conn`.
+pub async fn popup_present<R: Recorder>(conn: &Connection) -> zbus::Result<Arc<AtomicBool>> {
+    let iface = conn
+        .object_server()
+        .interface::<_, Service<R>>(OBJECT_PATH)
+        .await?;
+    Ok(Arc::clone(&iface.get().await.popup_present))
+}
+
+/// Follows whether `name` has an owner: calls `on_change` with the current
+/// answer once, then on every change, driven by `NameOwnerChanged` (no
+/// polling). Returns when `on_change` returns `false` or the connection
+/// closes.
+///
+/// # Errors
+/// If the match rule cannot be added or the first `NameHasOwner` fails.
+pub async fn follow_name(
+    conn: &Connection,
+    name: &str,
+    mut on_change: impl FnMut(bool) -> bool,
+) -> zbus::Result<()> {
+    let dbus = zbus::fdo::DBusProxy::new(conn).await?;
+    // Subscribed before the first read, so no change in between is missed.
+    let mut changes = dbus
+        .receive_name_owner_changed_with_args(&[(0, name)])
+        .await?;
+    let well_known = zbus::names::BusName::try_from(name)?;
+    let mut owned = dbus.name_has_owner(well_known).await?;
+    if !on_change(owned) {
+        return Ok(());
+    }
+    while let Some(signal) =
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut changes).poll_next(cx)).await
+    {
+        let now = signal.args()?.new_owner().is_some();
+        if now != owned {
+            owned = now;
+            if !on_change(owned) {
+                return Ok(());
+            }
+        }
+    }
     Ok(())
 }

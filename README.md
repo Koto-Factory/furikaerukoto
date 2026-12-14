@@ -137,9 +137,13 @@ microphone = true
 
 [notifications]
 enabled = true
+
+[popup]
+enabled = true           # the save popup overlay; applies at once
 ```
 
-The daemon reads the config at start. Restart it after a change. Unknown keys are
+The daemon reads the config at start. Restart it after a change (the popup follows
+`[popup]` changes on its own). Unknown keys are
 errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
 1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
 puts the daemon in `error`, and `furikaerukoto status` shows the key and line.

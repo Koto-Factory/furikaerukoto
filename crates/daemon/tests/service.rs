@@ -4,13 +4,14 @@
 mod support;
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::Event;
 use furikaerukoto_daemon::{
-    BUS_NAME, IdleRecorder, OBJECT_PATH, Service, refresh, save_and_signal, serve,
+    BUS_NAME, IdleRecorder, OBJECT_PATH, Service, popup_present, refresh, save_and_signal, serve,
     set_notifications,
 };
 use support::{FakeNotifications, PrivateBus, next, run};
@@ -392,6 +393,58 @@ fn saves_and_capture_failure_notify_when_enabled() {
         );
         assert!(
             texts.contains(&("Replay recording stopped", "stream ended")),
+            "{texts:?}"
+        );
+    });
+}
+
+/// ADR 0013: while the popup process owns its name, saves are reported by
+/// the popup, not by a notification; capture stopping still notifies.
+#[test]
+fn save_notifications_are_skipped_while_the_popup_is_present() {
+    run(|| async {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("dbus-daemon not found: skipping");
+            return;
+        };
+        let notes = FakeNotifications::serve(&bus).await;
+        let rec = Arc::new(FakeRecorder::recording(5.0, 1));
+        let server = serve(Builder::address(bus.address()), Arc::clone(&rec))
+            .await
+            .unwrap();
+        set_notifications::<FakeRecorder>(&server, true)
+            .await
+            .unwrap();
+
+        let popup = popup_present::<FakeRecorder>(&server).await.unwrap();
+        popup.store(true, Ordering::Relaxed);
+        rec.will_save(Ok(PathBuf::from("/clips/popup.mp4")));
+        save_and_signal::<FakeRecorder>(&server).await.unwrap();
+        rec.will_save(Err(SaveError::Failed("disk full".into())));
+        let _ = save_and_signal::<FakeRecorder>(&server).await;
+        rec.update(|s| {
+            s.status
+                .apply(Event::Failed("stream ended".into()))
+                .map(|_| ())
+                .unwrap()
+        });
+        refresh::<FakeRecorder>(&server).await.unwrap();
+
+        popup.store(false, Ordering::Relaxed);
+        rec.will_save(Ok(PathBuf::from("/clips/notified.mp4")));
+        let _ = save_and_signal::<FakeRecorder>(&server).await;
+
+        // Skipped notices are never sent at all, so once the two expected
+        // ones are in, no other can follow.
+        let calls = notes.wait_for(2);
+        let texts: Vec<(&str, &str)> = calls.iter().map(|c| (c.2.as_str(), c.3.as_str())).collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        assert!(
+            texts.contains(&("Replay recording stopped", "stream ended")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.contains(&("Clip saved", "/clips/notified.mp4")),
             "{texts:?}"
         );
     });
