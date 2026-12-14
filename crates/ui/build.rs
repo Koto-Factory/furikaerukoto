@@ -3,7 +3,8 @@
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 21] = [
+const QML: [&str; 22] = [
+    "qml/SpikeTray.qml",
     "qml/Main.qml",
     "qml/AppHeader.qml",
     "qml/TabPill.qml",

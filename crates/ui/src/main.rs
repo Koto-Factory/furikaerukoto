@@ -53,6 +53,8 @@ fn main() {
     };
     mode.clone().install();
 
+    // SPIKE #81: FURIKAERUKOTO_SPIKE_TRAY=1 loads SpikeTray.qml.
+    let spike_tray = std::env::var_os("FURIKAERUKOTO_SPIKE_TRAY").is_some();
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();
 
@@ -66,7 +68,9 @@ fn main() {
             .set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
 
-    let root = if mode.popup {
+    let root = if spike_tray {
+        "SpikeTray.qml"
+    } else if mode.popup {
         "PopupHost.qml"
     } else if mode.demo_popup {
         "PopupPreview.qml"
