@@ -5,7 +5,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use furikaerukoto_core::mp4;
 use furikaerukoto_core::naming::LocalDateTime;
@@ -87,6 +87,32 @@ fn read_clip(path: &Path, local: &dyn Fn(i64) -> Option<LocalDateTime>) -> Optio
         video,
         audio_tracks,
     })
+}
+
+/// When the folder last changed: its modification time, which moves on
+/// every create, rename and delete inside it. `None` if it is missing.
+#[must_use]
+pub fn folder_stamp(dir: &Path) -> Option<SystemTime> {
+    fs::metadata(dir).and_then(|m| m.modified()).ok()
+}
+
+/// Tells whether the folder changed between two polls.
+#[derive(Debug)]
+pub struct FolderChanges {
+    last: Option<SystemTime>,
+}
+
+impl FolderChanges {
+    /// Starts from the stamp the last scan saw.
+    #[must_use]
+    pub fn new(stamp: Option<SystemTime>) -> Self {
+        Self { last: stamp }
+    }
+
+    /// Records `stamp`; `true` if it differs from the last one.
+    pub fn update(&mut self, stamp: Option<SystemTime>) -> bool {
+        std::mem::replace(&mut self.last, stamp) != stamp
+    }
 }
 
 #[cfg(test)]
@@ -237,6 +263,27 @@ mod tests {
                 audio_tracks: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn folder_changes_when_its_stamp_moves_appears_or_vanishes() {
+        let t = |s| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+        let mut changes = FolderChanges::new(t(10));
+        assert!(!changes.update(t(10)));
+        assert!(changes.update(t(11)));
+        assert!(!changes.update(t(11)));
+        assert!(changes.update(None));
+        assert!(!changes.update(None));
+        assert!(changes.update(t(11)));
+    }
+
+    #[test]
+    fn stamp_is_the_folder_modification_time() {
+        let dir = TempDir::new();
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(5 * DAY);
+        fs::File::open(&dir.0).unwrap().set_modified(when).unwrap();
+        assert_eq!(folder_stamp(&dir.0), Some(when));
+        assert_eq!(folder_stamp(&dir.0.join("missing")), None);
     }
 
     #[test]
