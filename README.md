@@ -28,16 +28,31 @@ Package names for Arch are in [docs/dependencies.md](docs/dependencies.md).
 
 ## Install
 
+Arch Linux and derivatives (CachyOS, EndeavourOS, …). From a clone of this repository:
+
 ```bash
-scripts/install-user.sh
+cd packaging/arch
+makepkg -si
 ```
 
-This builds a release, installs to `~/.local/bin`, and installs the `.desktop` file,
-the app icon, the systemd user unit and the D-Bus service. It enables the unit, which starts at your
-next login. It doesn't start it now. To start it now:
+This builds the committed state of your checkout (uncommitted changes are left out) and
+installs the package `furikaerukoto-git`: the binaries in `/usr/bin`, the `.desktop`
+file, the app icon, the systemd user unit and the D-Bus service ([ADR 0010](docs/adr/0010-arch-package-install-layout.md)).
+`makepkg -s` installs the build dependencies; with `rustup` instead of the `rust`
+package, use `makepkg -si --nodeps` after installing the runtime dependencies
+yourself. To update, pull and run `makepkg -si` again.
+
+**Coming from `scripts/install-user.sh`?** Remove the old install first, because files in
+`~/.local` override the package's:
 
 ```bash
-systemctl --user start app-fyi.yoroi.Furikaerukoto.service
+scripts/install-user.sh --uninstall
+```
+
+The package doesn't enable or start the daemon. To start it now and at every login:
+
+```bash
+systemctl --user enable --now app-fyi.yoroi.Furikaerukoto.service
 ```
 
 The first start shows the screen picker. Your choice is remembered (the portal's
@@ -56,7 +71,8 @@ To stop and uninstall (config, state and clips are kept; the portal permission a
 KDE shortcut entry stay too):
 
 ```bash
-scripts/install-user.sh --uninstall
+systemctl --user disable --now app-fyi.yoroi.Furikaerukoto.service
+sudo pacman -R furikaerukoto-git
 ```
 
 ## Usage

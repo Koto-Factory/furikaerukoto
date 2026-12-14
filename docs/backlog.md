@@ -13,4 +13,4 @@ Ideas that are out of scope for v1 but must not be lost. Each one is a
 | Manual (non-replay) recording mode | #25 |
 | AV1 encoding option | #26 |
 | Custom visual theme (dark crimson/purple, clean minimal, technical-manual look) | #27 |
-| Packaging: AUR first | #28 |
+| Packaging: publish to the AUR once the repository is public (local Arch package: #28) | #28 |

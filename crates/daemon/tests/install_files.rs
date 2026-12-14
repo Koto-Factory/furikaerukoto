@@ -147,8 +147,14 @@ fn package_installs_binaries_and_data_files_under_usr() {
         assert_packaged_program(&pkgdir, &format!("/usr/bin/{bin}"));
     }
     let unit = installed(&pkgdir, &format!("/usr/lib/systemd/user/{}", unit_name()));
-    let dbus = installed(&pkgdir, &format!("/usr/share/dbus-1/services/{BUS_NAME}.service"));
-    let desktop = installed(&pkgdir, &format!("/usr/share/applications/{BUS_NAME}.desktop"));
+    let dbus = installed(
+        &pkgdir,
+        &format!("/usr/share/dbus-1/services/{BUS_NAME}.service"),
+    );
+    let desktop = installed(
+        &pkgdir,
+        &format!("/usr/share/applications/{BUS_NAME}.desktop"),
+    );
     installed(
         &pkgdir,
         &format!("/usr/share/icons/hicolor/scalable/apps/{BUS_NAME}.svg"),
@@ -161,7 +167,10 @@ fn package_installs_binaries_and_data_files_under_usr() {
     // The portal rejects the app ID unless Exec names an installed
     // program (ADR 0005); the menu entry opens the window.
     assert_eq!(value(&desktop, "Exec"), "\"/usr/bin/furikaerukoto-ui\"");
-    assert_eq!(value(&unit, "ExecStart"), "\"/usr/bin/furikaerukoto-daemon\"");
+    assert_eq!(
+        value(&unit, "ExecStart"),
+        "\"/usr/bin/furikaerukoto-daemon\""
+    );
     assert_eq!(value(&dbus, "Exec"), "\"/usr/bin/furikaerukoto-daemon\"");
     for exec in [
         value(&desktop, "Exec"),

@@ -105,17 +105,14 @@ tests.
 
 ## Installing
 
-`scripts/install-user.sh` builds release binaries and installs them to
-`~/.local/bin`, plus the `.desktop` file, the systemd user unit
+The Arch package (`packaging/arch/PKGBUILD`, ADR 0010) installs the binaries
+to `/usr/bin`, plus the `.desktop` file, the systemd user unit
 `app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
-with absolute paths. It enables the unit (the daemon starts with the next
-graphical session) but does not start it. `--uninstall` removes exactly
-those files; config, token and clips stay. It also removes the `.desktop` file, so a
-development `cargo run` fails `Register` until it is installed again.
+with absolute paths. It neither enables nor starts the unit.
 
 ```bash
-scripts/install-user.sh
-systemctl --user start app-fyi.yoroi.Furikaerukoto.service
+(cd packaging/arch && makepkg -si)
+systemctl --user enable --now app-fyi.yoroi.Furikaerukoto.service
 journalctl --user -u app-fyi.yoroi.Furikaerukoto.service -f
 ```
 
@@ -185,12 +182,12 @@ The daemon needs `fyi.yoroi.Furikaerukoto.desktop` installed, or
 `Registry.Register` fails and it stays in `error` (ADR 0005). Its `Exec`
 must name a program that exists (absolute path), or the portal rejects the
 app ID. The template's `Exec` is the window (`furikaerukoto-ui`), which
-`cargo build --release` builds too; `scripts/install-user.sh` points it at
-the daemon instead when the UI can't be built (it needs Qt 6), and hides
-the entry. The dev entry below shows up in the menu and opens the dev
+`cargo build --release` builds too. The dev entry below shows up in the menu and opens the dev
 build's window; if you build without the UI, point `Exec` at
 `furikaerukoto-daemon` and add `NoDisplay=true`, or `Register` fails with
-"App info not found". For a development build:
+"App info not found". The dev entry in `~/.local/share/applications`
+overrides the package's; delete it when you go back to the package. For a
+development build:
 
 ```bash
 cargo build --release

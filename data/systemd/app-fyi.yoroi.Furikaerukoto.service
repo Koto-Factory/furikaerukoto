@@ -1,7 +1,7 @@
 # systemd user unit for the replay daemon (#18, ADR 0001, 0005, 0006).
 # The name follows the app-<ID>.service convention, so the portal can
 # derive the app ID from the cgroup; the daemon also registers it itself.
-# @bindir@ is replaced at install time (scripts/install-user.sh).
+# @bindir@ is replaced at install time (packaging/arch/PKGBUILD).
 
 [Unit]
 Description=furikaerukoto instant-replay daemon
