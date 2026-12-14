@@ -106,9 +106,9 @@ tests.
 ## Installing
 
 The Arch package (`packaging/arch/PKGBUILD`, ADR 0010) installs the binaries
-to `/usr/bin`, plus the `.desktop` file, the systemd user unit
-`app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
-with absolute paths. It neither enables nor starts the unit.
+to `/usr/bin`, plus the `.desktop` file, the systemd user units
+`app-fyi.yoroi.Furikaerukoto.service` and `furikaerukoto-popup.service`
+(ADR 0013) and the D-Bus activation file, all with absolute paths. It neither enables nor starts the unit.
 
 ```bash
 (cd packaging/arch && makepkg -si)
@@ -175,6 +175,50 @@ fails, and when capture stops (`State` → `error`). Capture stopping is critica
 so it stays until dismissed; save results are normal. `[notifications] enabled = false` in
 `config.toml` turns them off. Without a notification server the daemon
 logs the failure and carries on; notifications never delay a save.
+
+While the save popup is up (below), it reports saves instead: the daemon
+skips the saved and failed notifications, never the capture-stopped one.
+
+## Save popup
+
+The popup process (`furikaerukoto-ui --popup`, ADR 0013, #70) shows the
+save popup as a layer-shell overlay at the top right of the active monitor
+for every `ClipSaved` and `SaveFailed`, whatever started the save. It reads
+the clip's length and size from the file. It runs as the user unit
+`furikaerukoto-popup.service`, which the daemon's unit wants: it starts and
+stops with the daemon. It never starts the daemon and keeps running when the
+daemon leaves the bus.
+
+| | |
+|---|---|
+| Bus name | `fyi.yoroi.Furikaerukoto.Popup` (a marker: no object, no interface) |
+| Owned | while `[popup] enabled` is on and the overlay can show |
+
+The daemon follows that name's `NameOwnerChanged` and skips save
+notifications while it has an owner. So each save is reported once: by the
+popup where layer-shell works (KDE, Hyprland, Sway), by a notification
+elsewhere, with the popup off, or when the popup process is not running.
+
+Everything is event-driven, nothing polls: saves arrive as signals, the
+daemon's presence as `NameOwnerChanged`, and changes to `config.toml` as
+file-system events (inotify on the config folder and file).
+`[popup] enabled = false` applies at once: the process releases the name
+and stays idle. To also free its memory (about 25 MB PSS idle, about 80 MB
+once a popup was shown: Qt keeps its graphics caches), mask the unit:
+
+```bash
+systemctl --user mask --now furikaerukoto-popup.service
+```
+
+Without `layer-shell-qt` the process logs it and exits with status 0; a
+second popup process finds the name taken and exits with status 0 too.
+Neither is restarted.
+
+Known gap: on a compositor without layer-shell (GNOME) but with
+`layer-shell-qt` installed, the overlay loads, and layer-shell-qt only logs
+a warning and leaves the window an ordinary xdg-shell toplevel
+(`LayerShellQt::Window::initializeShell`). It has no public API to detect
+this.
 
 ## Trying it
 
