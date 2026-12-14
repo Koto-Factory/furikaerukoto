@@ -7,17 +7,18 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install GStreamer, Qt and Kirigami
+    - name: Install GStreamer and Qt
       # Build: gstreamer + base libs (pkg-config). Tests: test sources, x265enc
       # (software HEVC, no GPU in CI), h265parse, avenc_aac, aacparse, mp4mux.
       # Runtime-only plugins (gst-plugin-va, gst-plugin-pipewire) are not needed.
       # UI (#17): qt6-base and qt6-declarative to build (qmake6, moc,
-      # qmlcachegen); kirigami is its QML runtime.
+      # qmlcachegen), which also holds the QML runtime; layer-shell-qt for the
+      # save popup overlay (ADR 0008).
       shell: bash
       run: >-
         pacman -S --noconfirm --needed pkgconf gstreamer gst-plugins-base-libs
         gst-plugins-good gst-plugins-bad gst-plugins-bad-libs gst-libav
-        qt6-base qt6-declarative kirigami
+        qt6-base qt6-declarative layer-shell-qt
     - name: Install toolchain
       shell: bash
       run: |

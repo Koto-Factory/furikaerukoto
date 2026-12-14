@@ -1,6 +1,6 @@
 [package]
 name = "furikaerukoto-ui"
-description = "Kirigami status and settings window"
+description = "Qt Quick window: clip library and save popup"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+furikaerukoto-core = { path = "../core" }
+jiff = "1.1.1"
 cxx = "1.0.206"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }

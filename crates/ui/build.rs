@@ -1,14 +1,45 @@
-//! Builds the cxx-qt bridge and the QML module `fyi.yoroi.Furikaerukoto`
-//! (QML files compiled into the binary as Qt resources).
+//! Builds the cxx-qt bridges and the QML module `fyi.yoroi.Furikaerukoto`
+//! (QML files and fonts compiled into the binary as Qt resources).
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
+const QML: [&str; 18] = [
+    "qml/Main.qml",
+    "qml/AppHeader.qml",
+    "qml/TabPill.qml",
+    "qml/PillButton.qml",
+    "qml/GlassPanel.qml",
+    "qml/DotBackground.qml",
+    "qml/Logo.qml",
+    "qml/PlayBadge.qml",
+    "qml/Thumbnail.qml",
+    "qml/ClipCard.qml",
+    "qml/DetailsPanel.qml",
+    "qml/DetailRow.qml",
+    "qml/LibraryPage.qml",
+    "qml/PlaceholderPage.qml",
+    "qml/SaveToast.qml",
+    "qml/PopupPreview.qml",
+    "qml/SaveOverlay.qml",
+    "qml/Screenshot.qml",
+];
+
 fn main() {
-    CxxQtBuilder::new_qml_module(QmlModule::new("fyi.yoroi.Furikaerukoto").qml_files([
-        QmlFile::from("qml/Main.qml"),
-        QmlFile::from("qml/StateIndicator.qml"),
-        QmlFile::from("qml/Theme.qml").singleton(true),
-    ]))
-    .files(["src/bridge.rs"])
-    .build();
+    let module = QmlModule::new("fyi.yoroi.Furikaerukoto")
+        .qml_files(QML.map(QmlFile::from))
+        .qml_file(QmlFile::from("qml/Theme.qml").singleton(true));
+    CxxQtBuilder::new_qml_module(module)
+        .files([
+            "src/bridge.rs",
+            "src/library_bridge.rs",
+            "src/popup_bridge.rs",
+        ])
+        .qrc_resources([
+            "fonts/MPLUSRounded1c-Regular.ttf",
+            "fonts/MPLUSRounded1c-Medium.ttf",
+            "fonts/MPLUSRounded1c-Bold.ttf",
+            "fonts/MPLUSRounded1c-ExtraBold.ttf",
+            "fonts/MochiyPopOne-Regular.ttf",
+        ])
+        .build();
 }

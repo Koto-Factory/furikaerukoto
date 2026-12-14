@@ -20,7 +20,8 @@ prototype ran; other compositors and GPUs are untested. Known problems are liste
 - A VA-API GPU that encodes HEVC or H.264.
 - GStreamer (developed and tested with 1.28) with `gst-plugins-base`, `-good`, `-bad`, `gst-libav`,
   `gst-plugin-va` and `gst-plugin-pipewire`.
-- For the window (optional): Qt 6 and Kirigami.
+- For the window (optional): Qt 6 (base and declarative); `layer-shell-qt` for the save
+  popup (KDE, Hyprland, Sway; on GNOME there is no popup, only the notification).
 - Rust 1.100 or newer to build (pinned in `rust-toolchain.toml`).
 
 Package names for Arch are in [docs/dependencies.md](docs/dependencies.md).
@@ -75,9 +76,12 @@ scripts/install-user.sh --uninstall
   If the daemon isn't running, `save` starts it (this may show the screen picker).
   That first save fails with "recording is not running": save again once it records.
   `status` never starts the daemon.
-- **Window:** "furikaerukoto" in the application menu shows the state and has a
-  Save button. Only if Qt 6 and Kirigami were there at install time; otherwise the menu
-  entry is hidden.
+- **Window:** "furikaerukoto" in the application menu opens the window (ADR 0008).
+  Being rebuilt: the clip library and the save popup exist as views
+  (`furikaerukoto-ui --demo`; `--demo-popup` shows the popup at the top right of the
+  active monitor), but don't react to real clips and saves yet (#69, #70);
+  the "now" and "settings" tabs are placeholders. Only if Qt 6 was there at install
+  time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
   `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same
   second). MP4 with HEVC or H.264 video, plus up to two AAC tracks titled "System" and
@@ -130,7 +134,7 @@ puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 | `crates/capture` | GStreamer capture, encode and remux pipelines; portals |
 | `crates/daemon` | systemd user service, D-Bus API, notifications |
 | `crates/cli` | `furikaerukoto` command-line client |
-| `crates/ui` | Kirigami status window |
+| `crates/ui` | Qt Quick window: clip library, save popup (ADR 0008) |
 | `data/` | `.desktop`, systemd unit and D-Bus service templates |
 | `docs/` | [Brief](docs/initial-brief.md), [ADRs](docs/adr/), [D-Bus API and behaviour](docs/dbus.md), [backlog](docs/backlog.md), [dependencies](docs/dependencies.md), [v0.1 handover](docs/handover-v0.1.md) |
 
