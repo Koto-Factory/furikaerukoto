@@ -77,11 +77,20 @@ QtObject {
     readonly property int radiusCard: 20
     readonly property int radiusPanel: 24
     readonly property int radiusThumb: 12
+    readonly property int radiusWindow: 15
 
     // Header.
     readonly property int logoSize: 40
     readonly property int tabWidth: 120
     readonly property int tabHeight: 44
+
+    // Window buttons and edges (ADR 0010).
+    readonly property int windowButtonSize: 36
+    readonly property int windowGlyphSize: 12
+    readonly property int windowGlyphStroke: 2
+    readonly property int windowGlyphRadius: 2
+    readonly property int resizeMargin: 6
+    readonly property real windowShapeStartScale: 0.85
 
     // Clip cards.
     readonly property int cardWidth: 256
