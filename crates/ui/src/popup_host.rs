@@ -1,4 +1,4 @@
-//! What the popup process (`--popup`, ADR 0013) does with each event. No Qt
+//! What the app's save popup (ADR 0013, in the app since ADR 0014) does with each event. No Qt
 //! and no D-Bus here: the bridge feeds events in and carries out what comes
 //! back.
 

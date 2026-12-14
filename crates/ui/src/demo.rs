@@ -10,16 +10,36 @@ use crate::popup::SaveResult;
 
 /// How the window was started.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)] // command-line flags
 pub struct Mode {
     /// `--demo`: the library shows sample clips.
     pub demo: bool,
     /// `--demo-popup`: show the save popup preview instead of the window.
     pub demo_popup: bool,
-    /// `--popup`: no window; show the save popup on real saves (ADR 0013).
-    pub popup: bool,
+    /// `--background`: the app starts in the tray, without its window
+    /// (autostart, ADR 0014).
+    pub background: bool,
+    /// `--window`: this process is the window, started by the app
+    /// (ADR 0015).
+    pub window: bool,
     /// `--screenshot PATH`: render, save a PNG to `PATH` and quit (run with
     /// `QT_QPA_PLATFORM=offscreen` to need no display).
     pub screenshot: Option<String>,
+}
+
+/// What a process of `furikaerukoto-ui` is (ADRs 0014 and 0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The resident app: tray, save popup, single-instance name.
+    App {
+        /// Open the window right away (not for autostart).
+        show_window: bool,
+    },
+    /// The window process. Also every demo and screenshot run, which
+    /// stand alone.
+    Window,
+    /// `--demo-popup`: the popup preview.
+    PopupPreview,
 }
 
 static MODE: OnceLock<Mode> = OnceLock::new();
@@ -36,7 +56,8 @@ impl Mode {
             match arg.as_str() {
                 "--demo" => mode.demo = true,
                 "--demo-popup" => mode.demo_popup = true,
-                "--popup" => mode.popup = true,
+                "--background" => mode.background = true,
+                "--window" => mode.window = true,
                 "--screenshot" => mode.screenshot = Some(args.next().ok_or(arg)?),
                 _ => return Err(arg),
             }
@@ -47,6 +68,20 @@ impl Mode {
     /// Sets the mode for this process; the first call wins.
     pub fn install(self) {
         let _ = MODE.set(self);
+    }
+
+    /// What this process is.
+    #[must_use]
+    pub fn role(&self) -> Role {
+        if self.demo_popup {
+            Role::PopupPreview
+        } else if self.window || self.demo || self.screenshot.is_some() {
+            Role::Window
+        } else {
+            Role::App {
+                show_window: !self.background,
+            }
+        }
     }
 
     /// The mode [`Mode::install`] set, or the default.
@@ -163,6 +198,22 @@ mod tests {
     }
 
     #[test]
+    fn roles() {
+        let role = |a: &[&str]| {
+            Mode::from_args(a.iter().map(|&s| s.to_owned()))
+                .unwrap()
+                .role()
+        };
+        assert_eq!(role(&[]), Role::App { show_window: true });
+        assert_eq!(role(&["--background"]), Role::App { show_window: false });
+        assert_eq!(role(&["--window"]), Role::Window);
+        // Demos and screenshots stand alone: no tray, no daemon start.
+        assert_eq!(role(&["--demo"]), Role::Window);
+        assert_eq!(role(&["--screenshot", "/tmp/a.png"]), Role::Window);
+        assert_eq!(role(&["--demo-popup"]), Role::PopupPreview);
+    }
+
+    #[test]
     fn flags() {
         let args = |a: &[&str]| Mode::from_args(a.iter().map(|&s| s.to_owned()));
         assert_eq!(args(&[]), Ok(Mode::default()));
@@ -175,12 +226,21 @@ mod tests {
             })
         );
         assert_eq!(
-            args(&["--popup"]),
+            args(&["--background"]),
             Ok(Mode {
-                popup: true,
+                background: true,
                 ..Mode::default()
             })
         );
+        assert_eq!(
+            args(&["--window"]),
+            Ok(Mode {
+                window: true,
+                ..Mode::default()
+            })
+        );
+        // The popup process is gone (ADR 0014).
+        assert_eq!(args(&["--popup"]), Err("--popup".to_owned()));
         assert_eq!(args(&["--demo", "-x"]), Err("-x".to_owned()));
         assert_eq!(
             args(&["--screenshot", "/tmp/a.png", "--demo"]),

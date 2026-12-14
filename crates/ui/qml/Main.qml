@@ -33,6 +33,20 @@ Window {
         path: root.screenshotPath
     }
 
+    // The app's end of this window process (ADR 0015).
+    WindowLink {
+        id: link
+        onRaiseRequested: {
+            if (root.visibility === Window.Minimized)
+                root.showNormal();
+            root.raise();
+            root.requestActivate();
+        }
+        onCloseRequested: root.close()
+    }
+
+    Component.onCompleted: link.connect()
+
     // The mask's shape; drawn only into the layer below.
     Rectangle {
         id: windowMask
@@ -86,6 +100,13 @@ Window {
                 PlaceholderPage {
                     title: "settings"
                     note: "settings are coming soon"
+
+                    PillButton {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "quit furikaerukoto"
+                        fill: Theme.ink
+                        onClicked: link.quitApp()
+                    }
                 }
             }
         }
@@ -111,4 +132,7 @@ Window {
     Shortcut { sequence: "Ctrl+1"; onActivated: root.currentTab = 0 }
     Shortcut { sequence: "Ctrl+2"; onActivated: root.currentTab = 1 }
     Shortcut { sequence: "Ctrl+3"; onActivated: root.currentTab = 2 }
+    // Quits the app, which stops recording (ADR 0014); closing the window
+    // only returns to the tray.
+    Shortcut { sequence: "Ctrl+Q"; onActivated: link.quitApp() }
 }

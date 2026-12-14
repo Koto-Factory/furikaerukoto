@@ -4,6 +4,7 @@
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
 const QML: [&str; 21] = [
+    "qml/App.qml",
     "qml/Main.qml",
     "qml/AppHeader.qml",
     "qml/TabPill.qml",
@@ -23,7 +24,6 @@ const QML: [&str; 21] = [
     "qml/SaveToast.qml",
     "qml/PopupPreview.qml",
     "qml/SaveOverlay.qml",
-    "qml/PopupHost.qml",
     "qml/Screenshot.qml",
 ];
 
@@ -36,12 +36,14 @@ fn main() {
             "src/bridge.rs",
             "src/library_bridge.rs",
             "src/popup_bridge.rs",
+            "src/app_bridge.rs",
         ])
         .cpp_files([
             "cpp/folder_watcher.cpp",
             "cpp/desktop.cpp",
             "cpp/config_watcher.cpp",
             "cpp/layer_shell.cpp",
+            "cpp/app_support.cpp",
         ])
         .qrc_resources([
             "fonts/MPLUSRounded1c-Regular.ttf",
@@ -49,6 +51,10 @@ fn main() {
             "fonts/MPLUSRounded1c-Bold.ttf",
             "fonts/MPLUSRounded1c-ExtraBold.ttf",
             "fonts/MochiyPopOne-Regular.ttf",
+            // The tray icon, rendered from
+            // data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
+            // (`rsvg-convert -w 128 -h 128`): a PNG needs no qt6-svg.
+            "icons/tray.png",
         ])
         .build();
     // The popup's layer-shell check (cpp/layer_shell.cpp, #70).

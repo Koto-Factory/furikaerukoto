@@ -1,0 +1,405 @@
+//! The app's and the window's own bus names (ADRs 0014 and 0015), and the
+//! daemon calls the tray makes. Private interfaces, not public API
+//! (`docs/dbus.md`).
+//!
+//! - The app owns [`APP_BUS_NAME`] (single instance) and serves
+//!   `fyi.yoroi.Furikaerukoto.App1` with `Activate()` and `Quit()`. Owning
+//!   the name is also what the daemon follows to stop with the app.
+//! - The window process owns [`WINDOW_BUS_NAME`] and serves
+//!   `fyi.yoroi.Furikaerukoto.Window1.Raise()`.
+
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
+use zbus::proxy::MethodFlags;
+use zbus::{Connection, interface};
+
+use crate::dbus::{BUS_NAME, INTERFACE, OBJECT_PATH};
+
+/// Owned by the app while it runs.
+pub const APP_BUS_NAME: &str = "fyi.yoroi.Furikaerukoto.App";
+/// Object path of `App1`.
+pub const APP_PATH: &str = "/fyi/yoroi/Furikaerukoto/App";
+/// The app's private interface.
+pub const APP_INTERFACE: &str = "fyi.yoroi.Furikaerukoto.App1";
+/// Owned by the window process while it runs.
+pub const WINDOW_BUS_NAME: &str = "fyi.yoroi.Furikaerukoto.Window";
+/// Object path of `Window1`.
+pub const WINDOW_PATH: &str = "/fyi/yoroi/Furikaerukoto/Window";
+/// The window's private interface.
+pub const WINDOW_INTERFACE: &str = "fyi.yoroi.Furikaerukoto.Window1";
+
+/// A request another process sent the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppRequest {
+    /// Show the window (a second launch, the menu entry).
+    Activate,
+    /// Quit the app (from the window).
+    Quit,
+}
+
+/// Whether this process became the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// It owns [`APP_BUS_NAME`] now.
+    Owned,
+    /// Another app runs; it was asked to show its window.
+    AlreadyRunning,
+}
+
+type Callback<T> = Box<dyn Fn(T) + Send + Sync>;
+
+struct AppService {
+    on_request: Callback<AppRequest>,
+}
+
+#[interface(name = "fyi.yoroi.Furikaerukoto.App1")]
+impl AppService {
+    /// Shows the window, or brings it to the front.
+    fn activate(&self) {
+        (self.on_request)(AppRequest::Activate);
+    }
+
+    /// Quits the app; recording stops with it.
+    fn quit(&self) {
+        (self.on_request)(AppRequest::Quit);
+    }
+}
+
+struct WindowService {
+    on_raise: Callback<()>,
+}
+
+#[interface(name = "fyi.yoroi.Furikaerukoto.Window1")]
+impl WindowService {
+    /// Brings the window to the front.
+    fn raise(&self) {
+        (self.on_raise)(());
+    }
+}
+
+/// Serves `App1` on `conn` and takes [`APP_BUS_NAME`]. If another process
+/// owns it, asks that one to `Activate` and returns
+/// [`Claim::AlreadyRunning`]. `on_request` runs on zbus's thread.
+///
+/// # Errors
+/// Bus errors.
+pub async fn claim_app(
+    conn: &Connection,
+    on_request: impl Fn(AppRequest) + Send + Sync + 'static,
+) -> zbus::Result<Claim> {
+    let service = AppService {
+        on_request: Box::new(on_request),
+    };
+    conn.object_server().at(APP_PATH, service).await?;
+    // zbus reports a taken name as `NameTaken`, not as the `Exists` reply.
+    let taken = match conn
+        .request_name_with_flags(APP_BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
+        .await
+    {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => false,
+        Ok(RequestNameReply::Exists | RequestNameReply::InQueue) | Err(zbus::Error::NameTaken) => {
+            true
+        }
+        Err(e) => return Err(e),
+    };
+    if !taken {
+        return Ok(Claim::Owned);
+    }
+    conn.object_server()
+        .remove::<AppService, _>(APP_PATH)
+        .await?;
+    call(
+        conn,
+        APP_BUS_NAME,
+        APP_PATH,
+        APP_INTERFACE,
+        "Activate",
+        MethodFlags::NO_AUTO_START,
+    )
+    .await?;
+    Ok(Claim::AlreadyRunning)
+}
+
+/// Calls `method` without arguments and without a reply value.
+async fn call(
+    conn: &Connection,
+    destination: &'static str,
+    path: &'static str,
+    interface: &'static str,
+    method: &str,
+    flags: MethodFlags,
+) -> zbus::Result<()> {
+    let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(conn)
+        .destination(destination)
+        .path(path)
+        .interface(interface)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await?;
+    proxy
+        .call_with_flags::<_, _, ()>(method, flags, &())
+        .await
+        .map(|_| ())
+}
+
+/// The name has no owner and nothing was (or could be) started for it.
+fn is_not_running(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        zbus::Error::FDO(e) => matches!(
+            **e,
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+        ),
+        _ => false,
+    }
+}
+
+/// Asks the running app to quit, without starting anything. `false` if no
+/// app runs.
+///
+/// # Errors
+/// Bus errors other than "nobody owns the name".
+pub async fn quit_app(conn: &Connection) -> zbus::Result<bool> {
+    match call(
+        conn,
+        APP_BUS_NAME,
+        APP_PATH,
+        APP_INTERFACE,
+        "Quit",
+        MethodFlags::NO_AUTO_START,
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(e) if is_not_running(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Serves `Window1` on `conn` and takes [`WINDOW_BUS_NAME`].
+///
+/// # Errors
+/// Bus errors, or the name is taken (another window runs).
+pub async fn serve_window(
+    conn: &Connection,
+    on_raise: impl Fn() + Send + Sync + 'static,
+) -> zbus::Result<()> {
+    let service = WindowService {
+        on_raise: Box::new(move |()| on_raise()),
+    };
+    conn.object_server().at(WINDOW_PATH, service).await?;
+    match conn
+        .request_name_with_flags(WINDOW_BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
+        .await?
+    {
+        RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => Ok(()),
+        RequestNameReply::Exists | RequestNameReply::InQueue => Err(zbus::Error::NameTaken),
+    }
+}
+
+/// Asks the window process to come to the front.
+///
+/// # Errors
+/// Bus errors, also when no window runs.
+pub async fn raise_window(conn: &Connection) -> zbus::Result<()> {
+    call(
+        conn,
+        WINDOW_BUS_NAME,
+        WINDOW_PATH,
+        WINDOW_INTERFACE,
+        "Raise",
+        MethodFlags::NO_AUTO_START,
+    )
+    .await
+}
+
+/// Calls the daemon's `Start` (ADR 0014). May start the daemon through
+/// D-Bus activation, which is how the app launches it.
+///
+/// # Errors
+/// Bus errors, also when activation fails.
+pub async fn start_recording(conn: &Connection) -> zbus::Result<()> {
+    call(
+        conn,
+        BUS_NAME,
+        OBJECT_PATH,
+        INTERFACE,
+        "Start",
+        MethodFlags::empty(),
+    )
+    .await
+}
+
+/// Calls the daemon's `Stop` with `NO_AUTO_START`: pausing never starts the
+/// daemon. No daemon means nothing records: `Ok`.
+///
+/// # Errors
+/// Other bus errors.
+pub async fn stop_recording(conn: &Connection) -> zbus::Result<()> {
+    match call(
+        conn,
+        BUS_NAME,
+        OBJECT_PATH,
+        INTERFACE,
+        "Stop",
+        MethodFlags::NO_AUTO_START,
+    )
+    .await
+    {
+        Err(e) if is_not_running(&e) => Ok(()),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::test_bus::PrivateBus;
+    use zbus::names::BusName;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        zbus::block_on(f)
+    }
+
+    #[test]
+    fn the_first_app_owns_the_name_and_a_second_one_activates_it() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let first = bus.connect();
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let claim = block(claim_app(&first, move |r| {
+            let _ = tx.lock().unwrap().send(r);
+        }));
+        assert_eq!(claim.unwrap(), Claim::Owned);
+
+        let second = bus.connect();
+        let claim = block(claim_app(&second, |_| {
+            panic!("the second app got a request")
+        }));
+        assert_eq!(claim.unwrap(), Claim::AlreadyRunning);
+        assert_eq!(rx.recv_timeout(WAIT), Ok(AppRequest::Activate));
+
+        // The first one still owns the name.
+        let dbus = block(zbus::fdo::DBusProxy::new(&second)).unwrap();
+        let owner = block(dbus.get_name_owner(BusName::try_from(APP_BUS_NAME).unwrap())).unwrap();
+        assert_eq!(owner.as_str(), first.unique_name().unwrap().as_str());
+    }
+
+    #[test]
+    fn quit_reaches_the_app() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let app = bus.connect();
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        block(claim_app(&app, move |r| {
+            let _ = tx.lock().unwrap().send(r);
+        }))
+        .unwrap();
+        let window = bus.connect();
+        assert!(block(quit_app(&window)).unwrap());
+        assert_eq!(rx.recv_timeout(WAIT), Ok(AppRequest::Quit));
+    }
+
+    #[test]
+    fn quit_without_an_app_reports_false() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        assert!(!block(quit_app(&bus.connect())).unwrap());
+    }
+
+    #[test]
+    fn raise_reaches_the_window() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let window = bus.connect();
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        block(serve_window(&window, move || {
+            let _ = tx.lock().unwrap().send(());
+        }))
+        .unwrap();
+        block(raise_window(&bus.connect())).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT), Ok(()));
+    }
+
+    #[test]
+    fn a_second_window_cannot_take_the_name() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let first = bus.connect();
+        block(serve_window(&first, || {})).unwrap();
+        assert!(block(serve_window(&bus.connect(), || {})).is_err());
+    }
+
+    /// The app launches the daemon by calling `Start` (ADR 0014); the test
+    /// bus "activates" it by touching a file.
+    #[test]
+    fn start_recording_activates_the_daemon() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        // The fake activation exits 1, so the call fails; it was made.
+        let _ = block(start_recording(&bus.connect()));
+        assert!(
+            bus.activated().exists(),
+            "Start did not activate the daemon"
+        );
+    }
+
+    #[test]
+    fn stop_recording_never_activates_and_succeeds_without_a_daemon() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        block(stop_recording(&bus.connect())).unwrap();
+        assert!(!bus.activated().exists(), "Stop activated the daemon");
+    }
+
+    /// The daemon's `Start` and `Stop`, counted.
+    struct Fake(mpsc::Sender<&'static str>);
+    #[interface(name = "fyi.yoroi.Furikaerukoto1")]
+    impl Fake {
+        fn start(&self) {
+            let _ = self.0.send("start");
+        }
+        fn stop(&self) {
+            let _ = self.0.send("stop");
+        }
+    }
+
+    /// Against a served daemon interface: the calls arrive.
+    #[test]
+    fn start_and_stop_reach_a_running_daemon() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let _daemon = block(
+            zbus::connection::Builder::address(bus.address.as_str())
+                .name(BUS_NAME)
+                .serve_at(OBJECT_PATH, Fake(tx))
+                .build(),
+        )
+        .unwrap();
+        let client = bus.connect();
+        block(start_recording(&client)).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT), Ok("start"));
+        block(stop_recording(&client)).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT), Ok("stop"));
+    }
+}

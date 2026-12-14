@@ -19,7 +19,8 @@ cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
 gstreamer = "0.25.4"
 gstreamer-app = "0.25.2"
-zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy"] }
+# `service`: the app's and the window's own interfaces (ADR 0015).
+zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 [build-dependencies]
 cxx-qt-build = "0.10"

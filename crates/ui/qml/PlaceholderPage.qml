@@ -6,8 +6,11 @@ Item {
 
     property string title: ""
     property string note: "coming soon"
+    // Items placed in the page go below the note.
+    default property alias extra: column.data
 
     Column {
+        id: column
         anchors.centerIn: parent
         spacing: Theme.smallSpacing
 
