@@ -9,7 +9,7 @@
 
 pkgname=furikaerukoto-git
 _name=furikaerukoto
-pkgver=0.1.0.r27.ged9f4c1
+pkgver=0.1.0
 pkgrel=1
 pkgdesc='Instant replay for Wayland: save the last minute of your screen as a clip'
 arch=('x86_64')
