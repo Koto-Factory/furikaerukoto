@@ -10,12 +10,15 @@
 // The generated constructor boxes the (small) Rust struct.
 #![allow(clippy::unnecessary_box_returns)]
 
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::mpsc;
 
 use cxx_qt::{CxxQtType, Threading};
 
-use cxx_qt_lib::{QHash, QHashPair_QString_QVariant, QList, QString, QVariant};
+use cxx_qt_lib::{QHash, QHashPair_QString_QVariant, QList, QString, QUrl, QVariant};
 
 use furikaerukoto_core::config::Config;
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
@@ -24,6 +27,7 @@ use crate::demo::{Mode, sample_clips};
 use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
 use crate::model::Event;
 use crate::scan::{scan, watch_target};
+use crate::thumbs::{self, cache_file, frame_at_ms, prune};
 use crate::time::{local_time, today};
 use crate::watch;
 
@@ -84,12 +88,37 @@ pub struct ClipLibraryRust {
     count: i32,
     /// Counts refreshes, so a slow scan never overwrites a newer one.
     generation: u64,
+    /// The clips shown.
+    clips: Vec<ClipInfo>,
+    /// Clip path → its finished thumbnail.
+    thumbnails: HashMap<String, PathBuf>,
+    /// Thumbnails already handed to the thumbnailer (made or failed): each
+    /// is tried once per run.
+    requested: HashSet<PathBuf>,
+    /// Queue of the thumbnail thread.
+    jobs: Option<mpsc::Sender<ThumbJob>>,
+}
+
+/// One thumbnail to make.
+struct ThumbJob {
+    clip: String,
+    at_ms: u64,
+    out: PathBuf,
+}
+
+/// What a scan found: the clips, each clip's thumbnail file (if there is a
+/// cache), and whether that file is already there.
+struct Scanned {
+    clips: Vec<ClipInfo>,
+    thumbnails: Vec<Option<PathBuf>>,
+    ready: Vec<bool>,
 }
 
 impl cxx_qt::Initialize for qobject::ClipLibrary {
-    fn initialize(self: Pin<&mut Self>) {
+    fn initialize(mut self: Pin<&mut Self>) {
         if !Mode::current().demo {
             self.follow_clip_saved();
+            self.as_mut().start_thumbnailer();
         }
         self.refresh();
     }
@@ -118,7 +147,8 @@ impl qobject::ClipLibrary {
     fn refresh(mut self: Pin<&mut Self>) {
         if Mode::current().demo {
             let today = today();
-            self.show(&sample_clips(today, "~/Videos/Clips"));
+            self.as_mut().rust_mut().clips = sample_clips(today, "~/Videos/Clips");
+            self.render();
             return;
         }
         let folder = clip_folder();
@@ -130,27 +160,85 @@ impl qobject::ClipLibrary {
         self.as_mut().rust_mut().generation += 1;
         let generation = self.rust().generation;
         let thread = self.qt_thread();
+        let cache = thumbs::cache_dir(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"));
         std::thread::spawn(move || {
-            let clips = folder.map_or_else(Vec::new, |dir| {
-                scan(&dir, &local_time).unwrap_or_else(|e| {
-                    eprintln!("furikaerukoto-ui: cannot read {}: {e}", dir.display());
-                    Vec::new()
-                })
-            });
+            let scanned = scan_with_thumbnails(folder.as_deref(), cache.as_deref());
             // Fails only if the window is gone.
-            let _ = thread.queue(move |obj| obj.scanned(generation, &clips));
+            let _ = thread.queue(move |obj| obj.scanned(generation, scanned));
         });
     }
 
     /// A scan finished; shown unless a newer one was started meanwhile.
-    fn scanned(self: Pin<&mut Self>, generation: u64, clips: &[ClipInfo]) {
-        if generation == self.rust().generation {
-            self.show(clips);
+    /// Missing thumbnails go to the thumbnail thread.
+    fn scanned(mut self: Pin<&mut Self>, generation: u64, scanned: Scanned) {
+        if generation != self.rust().generation {
+            return;
+        }
+        let mut ready = HashMap::new();
+        let mut jobs = Vec::new();
+        for ((clip, thumbnail), is_ready) in scanned
+            .clips
+            .iter()
+            .zip(scanned.thumbnails)
+            .zip(scanned.ready)
+        {
+            let Some(thumbnail) = thumbnail else { continue };
+            if is_ready {
+                ready.insert(clip.path.clone(), thumbnail);
+            } else if self.as_mut().rust_mut().requested.insert(thumbnail.clone()) {
+                jobs.push(ThumbJob {
+                    clip: clip.path.clone(),
+                    at_ms: frame_at_ms(clip.duration_ms),
+                    out: thumbnail,
+                });
+            }
+        }
+        if let Some(sender) = &self.rust().jobs {
+            for job in jobs {
+                let _ = sender.send(job);
+            }
+        }
+        let mut rust = self.as_mut().rust_mut();
+        rust.clips = scanned.clips;
+        rust.thumbnails = ready;
+        self.render();
+    }
+
+    /// Makes thumbnails one after another on its own thread (one `GStreamer`
+    /// pipeline at a time) and reports each finished one.
+    fn start_thumbnailer(mut self: Pin<&mut Self>) {
+        let (sender, jobs) = mpsc::channel::<ThumbJob>();
+        self.as_mut().rust_mut().jobs = Some(sender);
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            for job in jobs {
+                if !job.out.exists()
+                    && let Err(e) = thumbs::generate(Path::new(&job.clip), job.at_ms, &job.out)
+                {
+                    eprintln!("furikaerukoto-ui: no thumbnail: {e}");
+                    continue;
+                }
+                let ThumbJob { clip, out, .. } = job;
+                if thread
+                    .queue(move |obj| obj.thumbnail_ready(clip, out))
+                    .is_err()
+                {
+                    return; // the window is gone
+                }
+            }
+        });
+    }
+
+    /// A thumbnail is ready; shown if its clip is still listed.
+    fn thumbnail_ready(mut self: Pin<&mut Self>, clip: String, out: PathBuf) {
+        if self.rust().clips.iter().any(|c| c.path == clip) {
+            self.as_mut().rust_mut().thumbnails.insert(clip, out);
+            self.render();
         }
     }
 
     /// Refreshes on every `ClipSaved` from the daemon. Reads never start the
-    /// daemon (ADR 0006); without it the folder poll still sees changes.
+    /// daemon (ADR 0006); without it the folder watcher still sees changes.
     fn follow_clip_saved(&self) {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
@@ -168,10 +256,12 @@ impl qobject::ClipLibrary {
         });
     }
 
-    fn show(mut self: Pin<&mut Self>, clips: &[ClipInfo]) {
-        let view = library_view(clips, today());
-        let count = i32::try_from(clips.len()).unwrap_or(i32::MAX);
-        self.as_mut().rust_mut().groups = groups_variant(&view);
+    /// Publishes the clips and thumbnails held to QML.
+    fn render(mut self: Pin<&mut Self>) {
+        let view = library_view(&self.rust().clips, today());
+        let count = i32::try_from(self.rust().clips.len()).unwrap_or(i32::MAX);
+        let groups = groups_variant(&view, &self.rust().thumbnails);
+        self.as_mut().rust_mut().groups = groups;
         self.as_mut().groups_changed();
         if self.rust().count != count {
             self.as_mut().rust_mut().count = count;
@@ -218,8 +308,13 @@ fn text(s: &str) -> QVariant {
     QVariant::from(&QString::from(s))
 }
 
-fn card_variant(c: &ClipCard) -> QVariant {
+fn card_variant(c: &ClipCard, thumbnails: &HashMap<String, PathBuf>) -> QVariant {
+    let thumbnail = thumbnails
+        .get(&c.path)
+        .and_then(|p| p.to_str())
+        .map_or_else(QUrl::default, |p| QUrl::from_local_file(&QString::from(p)));
     map(&[
+        ("thumbnail", QVariant::from(&thumbnail)),
         ("path", text(&c.path)),
         ("name", text(&c.name)),
         ("named", QVariant::from(&c.named)),
@@ -233,12 +328,12 @@ fn card_variant(c: &ClipCard) -> QVariant {
 }
 
 /// `[{heading, subtitle, clips: [{path, name, …}]}]` for QML.
-fn groups_variant(groups: &[DayGroup]) -> QVariant {
+fn groups_variant(groups: &[DayGroup], thumbnails: &HashMap<String, PathBuf>) -> QVariant {
     let mut list = QList::<QVariant>::default();
     for g in groups {
         let mut clips = QList::<QVariant>::default();
         for c in &g.clips {
-            clips.append(card_variant(c));
+            clips.append(card_variant(c, thumbnails));
         }
         list.append(map(&[
             ("heading", text(&g.heading)),
@@ -247,4 +342,35 @@ fn groups_variant(groups: &[DayGroup]) -> QVariant {
         ]));
     }
     QVariant::from(&list)
+}
+
+/// Scans `folder` and finds each clip's thumbnail file in `cache`. After a
+/// successful scan, thumbnails of clips that are gone are removed.
+fn scan_with_thumbnails(folder: Option<&Path>, cache: Option<&Path>) -> Scanned {
+    let clips = folder.map_or_else(
+        || Ok(Vec::new()),
+        |dir| {
+            scan(dir, &local_time).map_err(|e| {
+                eprintln!("furikaerukoto-ui: cannot read {}: {e}", dir.display());
+            })
+        },
+    );
+    let scanned_ok = clips.is_ok() && folder.is_some();
+    let clips = clips.unwrap_or_default();
+    let thumbnails: Vec<Option<PathBuf>> = clips
+        .iter()
+        .map(|c| cache.and_then(|cache| cache_file(cache, Path::new(&c.path))))
+        .collect();
+    if scanned_ok && let Some(cache) = cache {
+        prune(cache, &thumbnails.iter().flatten().cloned().collect());
+    }
+    let ready = thumbnails
+        .iter()
+        .map(|t| t.as_ref().is_some_and(|t| t.exists()))
+        .collect();
+    Scanned {
+        clips,
+        thumbnails,
+        ready,
+    }
 }

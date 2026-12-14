@@ -8,8 +8,8 @@ and is added only after the lead approves it.
 | Crate | Used by | Why | License | Approved |
 |---|---|---|---|---|
 | `criterion` 0.8 (dev, `default-features = false`, `cargo_bench_support`) | `crates/core`, `crates/capture` benchmarks only | Benchmarks for push, eviction and keyframe lookup (#7) and save latency (#10); de facto standard (95 M downloads / 90 days). Maintenance checked 2026-12-13: last release 2026-02-04, PRs merged up to 2026-11-24, but one active maintainer. | Apache-2.0 OR MIT | 2026-12-13 |
-| `gstreamer` 0.25 | `crates/capture` | Pipelines, clock, segments / running time (ADR 0004) | MIT OR Apache-2.0 | 2026-12-13 |
-| `gstreamer-app` 0.25 | `crates/capture` | `appsink`/`appsrc`: packets into the ring buffer and out to the muxer | MIT OR Apache-2.0 | 2026-12-13 |
+| `gstreamer` 0.25 | `crates/capture`; `crates/ui` (thumbnails, #69) | Pipelines, clock, segments / running time (ADR 0004). The window decodes one frame per clip for its thumbnail (`filesrc ! qtdemux ! decodebin ! videoconvert ! videoscale ! jpegenc ! appsink`); no ffmpegthumbnailer, to keep dependencies low. | MIT OR Apache-2.0 | 2026-12-13; UI use 2026-12-14 (Daniel, same crate and version, #69) |
+| `gstreamer-app` 0.25 | `crates/capture`; `crates/ui` (thumbnails, #69) | `appsink`/`appsrc`: packets into the ring buffer and out to the muxer; in the window, `appsink` hands over the encoded thumbnail | MIT OR Apache-2.0 | 2026-12-13; UI use 2026-12-14 (Daniel, #69) |
 | `ashpd` 0.14 (`default-features = false`, `async-io`, `screencast`, `global_shortcuts`) | `crates/capture` | ScreenCast portal, restore token, `Registry.Register` (ADR 0005); GlobalShortcuts portal for the save hotkey (#11: feature added 2026-12-13, same crate, no new dependencies) | MIT | 2026-12-13; `global_shortcuts` 2026-12-13 (autopilot, #11) |
 | `toml` 1.2 (`default-features = false`, `std` + `parse`) | `crates/core` (config model, #16) | Parses `config.toml`. Used through `toml::de::DeTable`, which keeps byte spans of keys and values, so errors name the key and its line without serde. Pulls in `toml_parser`, `winnow`, `toml_datetime`, `serde_spanned` (not serde itself). Widely used: 1.29 B downloads, 382 M in 90 days. Maintenance checked 2026-12-13: last release 1.2.3 on 2026-11-25, PRs merged up to 2026-12-01 (toml-rs/toml). | MIT OR Apache-2.0 | 2026-12-13 (Daniel) |
 | `jiff` 1.1 (default features) | `crates/daemon` (`clip_files::local_now`); `crates/ui` (`time::today`, #67; `time::local_time`, clip save times, #69) | Local wall-clock time for clip names (#15), with the system tz database (`/etc/localtime`, `/usr/share/zoneinfo`); std has no time zones and `libc::localtime_r` would need `unsafe`. Maintenance checked 2026-12-13: 1.1.1 released 2026-12-09, PRs merged up to 2026-12-12 (BurntSushi); 359 M downloads, 170 M in 90 days. On Linux it builds only `jiff` and `jiff-core`; the other lockfile entries are platform-specific or optional. | Unlicense OR MIT | 2026-12-13 (delegated, lead session); UI use 2026-12-14 (same crate and version, #67) |
@@ -21,12 +21,12 @@ and is added only after the lead approves it.
 
 | Package | Used by | Why | Approved |
 |---|---|---|---|
-| `gstreamer`, `gst-plugins-base-libs` | `capture`, `daemon` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, `videoscale`, `audiorate`, test sources, `audioconvert` | 2026-12-13 |
+| `gstreamer`, `gst-plugins-base-libs` | `capture`, `daemon`, `ui` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, `videoscale`, `audiorate`, test sources, `audioconvert` | 2026-12-13 |
 | `gst-plugins-bad-libs` | `capture` (CI, runtime) | `h265parse`, `h264parse` | 2026-12-13 |
-| `gst-plugins-good` | `capture` (CI, runtime) | `aacparse`, `mp4mux` | 2026-12-13 |
-| `gst-libav` | `capture` (CI, runtime) | `avenc_aac` (AAC encoder, FFmpeg) | 2026-12-13 |
+| `gst-plugins-good` | `capture`, `ui` (CI, runtime) | `aacparse`, `mp4mux`; `qtdemux` and `jpegenc` for thumbnails (#69) | 2026-12-13 |
+| `gst-libav` | `capture`, `ui` (CI, runtime) | `avenc_aac` (AAC encoder, FFmpeg); `avdec_h265`/`avdec_h264` decode thumbnail frames where VA-API cannot (and in CI) (#69) | 2026-12-13 |
 | `gst-plugins-bad` (with `x265`, GPL-2.0-or-later, and `openh264`, BSD-2-Clause) | `capture` (CI only) | `x265enc` and `openh264enc`: software HEVC and H.264 encoders for tests, no GPU in CI. `openh264` is a hard dependency of Arch's `gst-plugins-bad`, so CI needs no new package (#48, 2026-12-13). | 2026-12-13 |
-| `gst-plugin-va` | `capture` (runtime) | `vapostproc`, `vah265enc`, `vah264enc`: zero-copy VA-API scale and encode | 2026-12-13 |
+| `gst-plugin-va` | `capture`, `ui` (runtime) | `vapostproc`, `vah265enc`, `vah264enc`: zero-copy VA-API scale and encode; `vah265dec`/`vah264dec` for thumbnail frames (#69) | 2026-12-13 |
 | `gst-plugin-pipewire` | `capture` (runtime) | `pipewiresrc` | 2026-12-13 |
 | `dbus` (test only) | `crates/daemon`, `crates/ui` tests | `dbus-daemon` for a private test bus, so D-Bus tests never touch the real session bus (#41). The UI tests give it an activation file to prove reads never start the daemon (#17). Installed in CI. | 2026-12-13 |
 | `qt6-base`, `qt6-declarative` | `ui` (build, CI, runtime) | Qt 6 Core, Gui, Qml and Quick (with `QtQuick.Controls.Basic`, `QtQuick.Effects`, `QtQuick.Shapes`, all in `qt6-declarative`), plus `qmake6`, `moc` and `qmlcachegen`, which `cxx-qt-build` runs. LGPL-3.0 (dynamically linked). Dev system: 6.12.1. | 2026-12-13 (autopilot, #17) |

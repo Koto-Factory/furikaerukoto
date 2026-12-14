@@ -18,6 +18,7 @@ mod model;
 mod popup;
 mod popup_bridge;
 mod scan;
+mod thumbs;
 mod time;
 mod watch;
 

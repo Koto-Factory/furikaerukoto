@@ -47,6 +47,7 @@ GlassPanel {
             Thumbnail {
                 anchors.fill: parent
                 seed: panel.entry ? panel.entry.path : ""
+                source: panel.entry ? panel.entry.thumbnail : ""
                 cornerRadius: Theme.radiusThumb + 2
             }
             PlayBadge {
