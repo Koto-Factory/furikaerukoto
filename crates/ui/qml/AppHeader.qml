@@ -1,4 +1,6 @@
-// The top bar: brand on the left, tabs on the right.
+// The top bar and the window's title bar (ADR 0010): brand on the left,
+// tabs and window buttons on the right. Dragging an empty part moves the
+// window; double-clicking it maximises or restores it.
 import QtQuick
 import QtQuick.Layouts
 
@@ -10,7 +12,35 @@ Item {
 
     signal tabActivated(int index)
 
+    readonly property var window: Window.window
+    readonly property bool maximised: window !== null
+        && window.visibility === Window.Maximized
+
+    function toggleMaximised() {
+        if (maximised)
+            window.showNormal();
+        else
+            window.showMaximized();
+    }
+
     implicitHeight: Theme.headerHeight
+
+    // Below the row, so the tabs and buttons take their own clicks.
+    Item {
+        id: dragArea
+
+        anchors.fill: parent
+
+        DragHandler {
+            target: null
+            grabPermissions: PointerHandler.CanTakeOverFromAnything
+            onActiveChanged: if (active && header.window) header.window.startSystemMove()
+        }
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            onDoubleTapped: header.toggleMaximised()
+        }
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -52,6 +82,24 @@ Item {
                     current: index === header.currentIndex
                     onClicked: header.tabActivated(index)
                 }
+            }
+        }
+
+        Row {
+            Layout.leftMargin: Theme.spacing
+            spacing: Theme.tinySpacing
+
+            WindowButton {
+                kind: "minimise"
+                onClicked: header.window.showMinimized()
+            }
+            WindowButton {
+                kind: header.maximised ? "restore" : "maximise"
+                onClicked: header.toggleMaximised()
+            }
+            WindowButton {
+                kind: "close"
+                onClicked: header.window.close()
             }
         }
     }
