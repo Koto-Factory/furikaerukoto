@@ -6,6 +6,7 @@
 #   ~/.local/share/applications/fyi.yoroi.Furikaerukoto.desktop    (ADR 0005)
 #   ~/.local/share/systemd/user/app-fyi.yoroi.Furikaerukoto.service (#18)
 #   ~/.local/share/dbus-1/services/fyi.yoroi.Furikaerukoto.service  (activation)
+#   ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
 #
 # Then enables the unit, so the daemon starts at the next login. It does
 # not start it now: starting it starts recording and may show the portal
@@ -30,10 +31,11 @@ TARGET=$REPO/target
 DESKTOP_FILE=$DATA/applications/$APP_ID.desktop
 UNIT_FILE=$DATA/systemd/user/$UNIT
 DBUS_FILE=$DATA/dbus-1/services/$APP_ID.service
+ICON_FILE=$DATA/icons/hicolor/scalable/apps/$APP_ID.svg
 
 uninstall() {
     systemctl --user disable --now "$UNIT" 2>/dev/null || true
-    rm -f "$UNIT_FILE" "$DBUS_FILE" "$DESKTOP_FILE" \
+    rm -f "$UNIT_FILE" "$DBUS_FILE" "$DESKTOP_FILE" "$ICON_FILE" \
         "$BIN/furikaerukoto" "$BIN/furikaerukoto-daemon" "$BIN/furikaerukoto-ui"
     systemctl --user daemon-reload
     echo "removed furikaerukoto (config, state and clips are kept)"
@@ -112,6 +114,9 @@ case $exec_line in
         exit 1
         ;;
 esac
+mkdir -p "$(dirname "$ICON_FILE")"
+install -m 644 "$REPO/data/icons/hicolor/scalable/apps/$APP_ID.svg" "$ICON_FILE"
+echo "installed $ICON_FILE"
 install_with_bindir "$REPO/data/systemd/$UNIT" "$UNIT_FILE"
 install_with_bindir "$REPO/data/dbus/$APP_ID.service" "$DBUS_FILE"
 

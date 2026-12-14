@@ -76,6 +76,16 @@ fn desktop_template_is_named_for_the_app_id() {
     assert_eq!(value(&desktop, "Type"), "Application");
 }
 
+/// The entry names the app's own icon, installed under the app ID into the
+/// hicolor theme, where icon lookup finds it.
+#[test]
+fn desktop_entry_uses_the_app_icon() {
+    let desktop = read(&format!("data/{BUS_NAME}.desktop.in"));
+    assert_eq!(value(&desktop, "Icon"), BUS_NAME);
+    let icon = read(&format!("data/icons/hicolor/scalable/apps/{BUS_NAME}.svg"));
+    assert!(icon.trim_start().starts_with("<svg"), "{icon}");
+}
+
 #[test]
 fn install_script_is_valid_shell() {
     let script = repo().join("scripts/install-user.sh");
@@ -90,6 +100,7 @@ fn install_script_is_valid_shell() {
         "$REPO/data/$APP_ID.desktop.in",
         "$REPO/data/systemd/$UNIT",
         "$REPO/data/dbus/$APP_ID.service",
+        "$REPO/data/icons/hicolor/scalable/apps/$APP_ID.svg",
     ] {
         assert!(text.contains(path), "script does not install {path}");
     }
