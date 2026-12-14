@@ -20,7 +20,7 @@ const QML: [&str; 18] = [
     "qml/PlaceholderPage.qml",
     "qml/SaveToast.qml",
     "qml/PopupPreview.qml",
-    "qml/GameBackdrop.qml",
+    "qml/SaveOverlay.qml",
     "qml/Screenshot.qml",
 ];
 

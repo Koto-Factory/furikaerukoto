@@ -1,6 +1,7 @@
 // The save popup (#68): "saved!" with length, size and folder, or "not
 // saved" with the reason. A bar along the bottom counts down until it hides;
-// hovering pauses it. Texts come from a SaveNotice.
+// hovering pauses it. Texts come from a SaveNotice. SaveOverlay puts it on
+// the desktop.
 import QtQuick
 import QtQuick.Effects
 import fyi.yoroi.Furikaerukoto
@@ -11,6 +12,11 @@ Item {
     required property SaveNotice notice
     property int seconds: Theme.toastSeconds
     readonly property bool shown: state === "shown"
+    // From arrival until the fade-out has finished.
+    property bool active: false
+
+    // The popup has faded out.
+    signal dismissed()
 
     implicitWidth: Theme.toastWidth
     implicitHeight: Theme.toastHeight
@@ -20,6 +26,7 @@ Item {
     Connections {
         target: toast.notice
         function onArrived() {
+            toast.active = true;
             toast.state = "shown";
             countdown.restart();
         }
@@ -27,19 +34,28 @@ Item {
 
     states: State {
         name: "shown"
-        PropertyChanges { toast.opacity: 1; slide.x: 0 }
+        PropertyChanges { toast.opacity: 1; toast.scale: 1 }
     }
     transitions: [
         Transition {
             to: "shown"
-            NumberAnimation { properties: "opacity,x"; duration: Theme.normal; easing.type: Easing.OutCubic }
+            NumberAnimation { properties: "opacity,scale"; duration: Theme.normal; easing.type: Easing.OutBack }
         },
         Transition {
             from: "shown"
-            NumberAnimation { properties: "opacity,x"; duration: Theme.normal; easing.type: Easing.InCubic }
+            SequentialAnimation {
+                NumberAnimation { properties: "opacity,scale"; duration: Theme.normal; easing.type: Easing.InCubic }
+                ScriptAction {
+                    script: {
+                        toast.active = false;
+                        toast.dismissed();
+                    }
+                }
+            }
         }
     ]
-    transform: Translate { id: slide; x: Theme.spacing * 2 }
+    // Pops in from slightly smaller; it stays inside its overlay surface.
+    scale: Theme.toastStartScale
 
     NumberAnimation {
         id: countdown

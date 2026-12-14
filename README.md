@@ -20,7 +20,8 @@ prototype ran; other compositors and GPUs are untested. Known problems are liste
 - A VA-API GPU that encodes HEVC or H.264.
 - GStreamer (developed and tested with 1.28) with `gst-plugins-base`, `-good`, `-bad`, `gst-libav`,
   `gst-plugin-va` and `gst-plugin-pipewire`.
-- For the window (optional): Qt 6 (base and declarative).
+- For the window (optional): Qt 6 (base and declarative); `layer-shell-qt` for the save
+  popup (KDE, Hyprland, Sway; on GNOME there is no popup, only the notification).
 - Rust 1.100 or newer to build (pinned in `rust-toolchain.toml`).
 
 Package names for Arch are in [docs/dependencies.md](docs/dependencies.md).
@@ -77,7 +78,8 @@ scripts/install-user.sh --uninstall
   `status` never starts the daemon.
 - **Window:** "furikaerukoto" in the application menu opens the window (ADR 0008).
   Being rebuilt: the clip library and the save popup exist as views
-  (`furikaerukoto-ui --demo`, `--demo-popup`), but don't read real clips yet (#69, #70);
+  (`furikaerukoto-ui --demo`; `--demo-popup` shows the popup at the top right of the
+  active monitor), but don't react to real clips and saves yet (#69, #70);
   the "now" and "settings" tabs are placeholders. Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as

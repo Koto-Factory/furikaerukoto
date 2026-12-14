@@ -1,59 +1,49 @@
-// `--demo-popup`: the save popup over a stand-in game. Space or click shows
-// the next sample (saved, then failed). How the real popup gets on top of
-// games is #70.
+// `--demo-popup`: shows the save popup on the desktop with the sample
+// results (saved, then failed), then quits. On real saves it is shown by
+// #70.
 import QtQuick
 import fyi.yoroi.Furikaerukoto
 
-Window {
+Item {
     id: root
 
     property int sample: 0
+    readonly property int samples: 2
     property string screenshotPath: ""
-
-    Screenshot {
-        target: root.contentItem
-        path: root.screenshotPath
-    }
-
-    title: "furikaerukoto: save popup preview"
-    width: 1280
-    height: 720
-    color: Theme.background
-    visible: true
 
     SaveNotice {
         id: notice
     }
 
+    Loader {
+        id: overlay
+        onLoaded: Qt.callLater(root.next)
+        onStatusChanged: if (status === Loader.Error) {
+            console.error("furikaerukoto-ui: no layer-shell overlay (layer-shell-qt missing?); the popup cannot be shown");
+            Qt.exit(1);
+        }
+        Component.onCompleted: setSource("SaveOverlay.qml", { notice: notice })
+    }
+
+    Connections {
+        target: overlay.item ? overlay.item.toast : null
+        function onDismissed() {
+            root.next();
+        }
+    }
+
+    Screenshot {
+        target: overlay.item ? overlay.item.contentItem : null
+        path: root.screenshotPath
+    }
+
     function next() {
+
+        if (sample >= samples) {
+            Qt.quit();
+            return;
+        }
         notice.showSample(sample);
         sample += 1;
     }
-
-    GameBackdrop {
-        anchors.fill: parent
-        focus: true
-        Keys.onSpacePressed: root.next()
-        TapHandler { onTapped: root.next() }
-    }
-
-    SaveToast {
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: Theme.toastMargin
-        notice: notice
-    }
-
-    Text {
-        anchors.left: parent.left
-        anchors.bottom: parent.bottom
-        anchors.margins: Theme.spacing
-        text: "space or click: next sample"
-        font.family: Theme.textFamily
-        font.pixelSize: Theme.sizeLabel
-        font.weight: Theme.weightBold
-        color: Theme.textMuted
-    }
-
-    Component.onCompleted: next()
 }

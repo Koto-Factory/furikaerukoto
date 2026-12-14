@@ -108,6 +108,7 @@ QtObject {
     readonly property int toastMargin: 40
     readonly property int toastTitleSize: 24
     readonly property int toastSeconds: 4
+    readonly property real toastStartScale: 0.9
 
     // Motion (milliseconds).
     readonly property int fast: 120

@@ -31,6 +31,7 @@ and is added only after the lead approves it.
 | `dbus` (test only) | `crates/daemon`, `crates/ui` tests | `dbus-daemon` for a private test bus, so D-Bus tests never touch the real session bus (#41). The UI tests give it an activation file to prove reads never start the daemon (#17). Installed in CI. | 2026-12-13 |
 | `qt6-base`, `qt6-declarative` | `ui` (build, CI, runtime) | Qt 6 Core, Gui, Qml and Quick (with `QtQuick.Controls.Basic`, `QtQuick.Effects`, `QtQuick.Shapes`, all in `qt6-declarative`), plus `qmake6`, `moc` and `qmlcachegen`, which `cxx-qt-build` runs. LGPL-3.0 (dynamically linked). Dev system: 6.12.1. | 2026-12-13 (autopilot, #17) |
 | ~~`kirigami`~~ | removed 2026-12-14 | The window is plain Qt Quick (ADR 0008, #66); no longer installed in CI. | — |
+| `layer-shell-qt` | `ui` (runtime; installed in CI) | QML module `org.kde.layershell`: the save popup is a layer-shell overlay at the top right of the active monitor, without focus (ADR 0008, #68). Loaded through a `Loader`, so the UI still runs without it (no popup then). Already required by `plasma-workspace`. GPL-2.0-or-later / LGPL-2.0-or-later (dynamically loaded QML plugin). Dev system: 6.8.4. | 2026-12-14 (Daniel) |
 
 ## Bundled assets
 
