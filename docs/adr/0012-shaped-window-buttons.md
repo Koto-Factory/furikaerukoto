@@ -19,8 +19,8 @@ circles.
   around its edge: radius `r(θ) = R · (1 − d + d · cos(n · (θ − φ)))`.
   - minimise: "sunny", 8 waves, depth 0.07;
   - maximise / restore: "cookie", 6 waves, depth 0.09;
-  - close: "clover", 4 waves, depth 0.2, turned 45° so the leaves sit
-    between the arms of the cross.
+  - close: "clover", 4 waves, depth 0.2, turned 45° so the leaves lie
+    along the arms of the cross.
 
   They are our own outlines drawn from this formula, in the spirit of M3,
   not copied from Material's assets. `R` is half of
