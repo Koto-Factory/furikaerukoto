@@ -12,8 +12,7 @@ PartOf=graphical-session.target
 # stuck in `error` that the later login won't restart.
 Requisite=graphical-session.target
 After=graphical-session.target pipewire.service xdg-desktop-portal.service
-# The save popup (ADR 0013) comes and goes with the daemon.
-Wants=pipewire.service furikaerukoto-popup.service
+Wants=pipewire.service
 # A crash loop would show the portal picker again and again.
 StartLimitIntervalSec=120
 StartLimitBurst=3

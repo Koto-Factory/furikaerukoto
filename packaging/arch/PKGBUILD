@@ -92,8 +92,6 @@ package() {
 
   _install_bindir 644 "data/systemd/app-$_appid.service" \
     "$pkgdir/usr/lib/systemd/user/app-$_appid.service"
-  _install_bindir 644 "data/systemd/$_name-popup.service" \
-    "$pkgdir/usr/lib/systemd/user/$_name-popup.service"
   _install_bindir 644 "data/dbus/$_appid.service" \
     "$pkgdir/usr/share/dbus-1/services/$_appid.service"
   _install_bindir 644 "data/$_appid.desktop.in" \
