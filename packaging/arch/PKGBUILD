@@ -60,6 +60,9 @@ pkgver() {
 build() {
   cd "$srcdir/$_name"
   export CARGO_TARGET_DIR=target
+  # cxx-qt's generated C++ headers would otherwise leave build paths
+  # (__FILE__) in furikaerukoto-ui.
+  export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$srcdir=."
   cargo build --frozen --release \
     -p furikaerukoto-daemon -p furikaerukoto-cli -p furikaerukoto-ui
 }
