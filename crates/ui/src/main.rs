@@ -1,14 +1,21 @@
-//! `furikaerukoto-ui`: the furikaerukoto window (ADR 0008). A thin client of
-//! the daemon (ADR 0001); it never captures clips. It reads the clip folder
-//! itself and renames or trashes clips the user picks (ADR 0009).
+//! `furikaerukoto-ui`: furikaerukoto. A thin client of the daemon (ADR 0001);
+//! it never captures clips. It reads the clip folder itself and renames or
+//! trashes clips the user picks (ADR 0009).
 //!
-//! `--popup` runs the popup process instead of the window: the save popup on
-//! real saves (ADR 0013). `--demo` fills the library with sample clips,
-//! `--demo-popup` shows a preview of the save popup.
-//! `--screenshot PATH` saves what the window shows as a PNG and quits.
+//! Without arguments it is the app (ADR 0014): it lives in the tray, keeps
+//! recording on while it runs, shows the save popup (ADR 0013) and opens
+//! the window. `--background` starts it without the window (autostart).
+//! The window runs in its own process, `--window`, started by the app
+//! (ADR 0015).
+//!
+//! `--demo` fills the library with sample clips, `--demo-popup` shows a
+//! preview of the save popup, `--screenshot PATH` saves what the window
+//! shows as a PNG and quits. These run the window alone, without the app.
 
 #![warn(clippy::pedantic)]
 
+mod app_bridge;
+mod app_bus;
 mod bridge;
 mod clip_ops;
 mod dbus;
@@ -28,13 +35,14 @@ mod thumbs;
 mod time;
 mod trash;
 mod watch;
+mod window_slot;
 
 use cxx_qt_lib::{
     QGuiApplication, QMap, QMapPair_QString_QVariant, QQmlApplicationEngine, QString, QUrl,
     QVariant,
 };
 
-use crate::demo::Mode;
+use crate::demo::{Mode, Role};
 
 /// App ID: matches the bus name and `fyi.yoroi.Furikaerukoto.desktop`
 /// (ADRs 0001 and 0005).
@@ -46,12 +54,34 @@ fn main() {
         Ok(mode) => mode,
         Err(arg) => {
             eprintln!(
-                "furikaerukoto-ui: unknown argument {arg:?} (known: --popup, --demo, --demo-popup, --screenshot PATH)"
+                "furikaerukoto-ui: unknown argument {arg:?} (known: --background, --window, --demo, --demo-popup, --screenshot PATH)"
             );
             std::process::exit(2);
         }
     };
     mode.clone().install();
+    let role = mode.role();
+    match role {
+        // Before Qt reads the platform theme.
+        Role::App { .. } => {
+            // A second launch shows the running app's window and ends here,
+            // before it builds a tray of its own.
+            match app_bridge::claim_app_name() {
+                Ok(true) => {}
+                Ok(false) => {
+                    eprintln!("furikaerukoto-ui: already running; showed its window");
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("furikaerukoto-ui: {e}");
+                    std::process::exit(1);
+                }
+            }
+            app_bridge::prepare_app_process();
+        }
+        Role::Window if mode.window => app_bridge::prepare_window_process(),
+        Role::Window | Role::PopupPreview => {}
+    }
 
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();
@@ -66,12 +96,10 @@ fn main() {
             .set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
 
-    let root = if mode.popup {
-        "PopupHost.qml"
-    } else if mode.demo_popup {
-        "PopupPreview.qml"
-    } else {
-        "Main.qml"
+    let root = match role {
+        Role::App { .. } => "App.qml",
+        Role::Window => "Main.qml",
+        Role::PopupPreview => "PopupPreview.qml",
     };
     if let Some(mut engine) = engine.as_mut() {
         engine
@@ -81,14 +109,17 @@ fn main() {
                 std::process::exit(1);
             })
             .release();
+        let mut props = QMap::<QMapPair_QString_QVariant>::default();
         if let Some(path) = &mode.screenshot {
-            let mut props = QMap::<QMapPair_QString_QVariant>::default();
             props.insert(
                 QString::from("screenshotPath"),
                 QVariant::from(&QString::from(path.as_str())),
             );
-            engine.as_mut().set_initial_properties(&props);
         }
+        if let Role::App { show_window } = role {
+            props.insert(QString::from("showWindow"), QVariant::from(&show_window));
+        }
+        engine.as_mut().set_initial_properties(&props);
         engine.load(&QUrl::from(format!("{QML_ROOT}{root}").as_str()));
     }
 

@@ -30,16 +30,12 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
     // The setup needs the connection (notifications), which needs the
-    // recorder: it is filled in right after `serve`.
+    // recorder: it is filled in right after `serve`. A start can come
+    // before that: when a `Start` call activates the daemon, the bus
+    // delivers it as soon as `serve` owns the name. Such a start waits.
     let bus: Arc<OnceLock<zbus::Connection>> = Arc::default();
     let setup_bus = Arc::clone(&bus);
-    let recorder = Arc::new(CaptureRecorder::new(move || {
-        setup(
-            setup_bus
-                .get()
-                .expect("connection set before the first start"),
-        )
-    }));
+    let recorder = Arc::new(CaptureRecorder::new(move || setup(setup_bus.wait())));
     let conn = match zbus::block_on(serve(Builder::session(), Arc::clone(&recorder))) {
         Ok(conn) => conn,
         Err(e) => {

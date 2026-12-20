@@ -283,6 +283,37 @@ fn failed_start_reports_error_and_how_to_recover() {
     assert_eq!(save(&recorder), Err(SaveError::NotRecording));
 }
 
+/// A start that panics (a bug) ends in `error` with a message, not in
+/// `starting` for good, and the next start runs.
+#[test]
+fn a_start_that_panics_ends_in_error_and_can_be_retried() {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&calls);
+    let recorder = CaptureRecorder::new(move || {
+        if counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            panic!("setup exploded");
+        }
+        Err("second start ran".into())
+    });
+    recorder.start();
+    wait_for_state(&recorder, State::Error);
+    let error = recorder.status().status.last_error().to_owned();
+    assert!(error.contains("setup exploded"), "{error}");
+    assert!(error.contains("start recording again"), "{error}");
+
+    recorder.start();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !recorder
+        .status()
+        .status
+        .last_error()
+        .starts_with("second start ran")
+    {
+        assert!(Instant::now() < deadline, "{:?}", recorder.status());
+        sleep(Duration::from_millis(50));
+    }
+}
+
 /// ADR 0014: Stop drops the buffer at once; Start records into a new one.
 #[test]
 fn stop_drops_the_buffer_and_start_records_again() {

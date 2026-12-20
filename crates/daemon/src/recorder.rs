@@ -187,9 +187,23 @@ impl CaptureRecorder {
         ticket
     }
 
+    /// Runs the start for `ticket`. A panic in it (a bug) fails the start
+    /// with its message instead of leaving the recorder `starting`.
+    fn run_start(&self, ticket: Ticket) {
+        let run = std::panic::AssertUnwindSafe(|| self.try_start(ticket));
+        if let Err(panic) = std::panic::catch_unwind(run) {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            self.start_failed(ticket, &format!("the start crashed: {message}"));
+        }
+    }
+
     /// Reads the setup, opens the sources and finishes the start for
     /// `ticket`. A start that a stop overtook tears its capture down.
-    fn run_start(&self, ticket: Ticket) {
+    fn try_start(&self, ticket: Ticket) {
         let setup = match (self.shared.setup)() {
             Ok(setup) => setup,
             Err(reason) => return self.start_failed(ticket, &reason),

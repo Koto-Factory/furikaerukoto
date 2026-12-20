@@ -149,6 +149,12 @@ pub struct View {
     pub last_clip: String,
     /// Why the last save failed; empty if none or the last save worked.
     pub last_failure: String,
+    /// The tray menu's status line (ADR 0014): `Recording · 58 s`,
+    /// `Paused`, `Error: …`.
+    pub tray_text: String,
+    /// Recording is on or starting: the tray offers "Pause recording";
+    /// otherwise "Resume recording".
+    pub active: bool,
 }
 
 /// The view for a state.
@@ -185,12 +191,45 @@ pub fn view(state: &UiState) -> View {
             view.error_text.clone_from(&status.last_error);
         }
     }
+    (view.tray_text, view.active) = tray_line(&state.daemon);
     match &state.outcome {
         Some(SaveOutcome::Saved(path)) => view.last_clip.clone_from(path),
         Some(SaveOutcome::Failed(reason)) => view.last_failure.clone_from(reason),
         None => {}
     }
     view
+}
+
+/// Longest error shown in the tray menu, in characters.
+const TRAY_ERROR_CHARS: usize = 80;
+
+/// The tray's status line and whether recording is on or starting.
+fn tray_line(daemon: &Daemon) -> (String, bool) {
+    match daemon {
+        Daemon::Connecting => ("Connecting…".into(), false),
+        Daemon::NotRunning => ("Not running".into(), false),
+        Daemon::Unreachable(_) => ("Cannot reach the recorder".into(), false),
+        Daemon::Running(status) => match status.state.as_str() {
+            "recording" => {
+                // Whole seconds: the tray updates once a second anyway.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let seconds = status.buffered_seconds.max(0.0) as u64;
+                (format!("Recording · {seconds} s"), true)
+            }
+            "starting" => ("Starting…".into(), true),
+            "idle" => ("Paused".into(), false),
+            "error" => {
+                let first = status.last_error.split(';').next().unwrap_or_default();
+                let mut text: String = first.chars().take(TRAY_ERROR_CHARS).collect();
+                if first.chars().count() > TRAY_ERROR_CHARS {
+                    text.pop();
+                    text.push('…');
+                }
+                (format!("Error: {text}"), false)
+            }
+            other => (format!("Unknown state “{other}”"), false),
+        },
+    }
 }
 
 /// Seconds with one decimal (`30.0 s`).
@@ -237,6 +276,68 @@ mod tests {
             state.apply(event);
         }
         state
+    }
+
+    fn running(state: &str, seconds: f64, error: &str) -> UiState {
+        after([Event::Snapshot(Status {
+            state: state.into(),
+            buffered_seconds: seconds,
+            buffered_bytes: 1,
+            last_error: error.into(),
+        })])
+    }
+
+    #[test]
+    fn tray_line_while_recording_counts_whole_seconds() {
+        let v = view(&running("recording", 58.9, ""));
+        assert_eq!(v.tray_text, "Recording · 58 s");
+        assert!(v.active);
+    }
+
+    #[test]
+    fn tray_line_for_each_state() {
+        let cases = [
+            (running("idle", 0.0, ""), "Paused", false),
+            (running("starting", 0.0, ""), "Starting…", true),
+            (after([]), "Connecting…", false),
+            (after([Event::DaemonGone]), "Not running", false),
+            (
+                after([Event::Unreachable("no bus".into())]),
+                "Cannot reach the recorder",
+                false,
+            ),
+        ];
+        for (state, text, active) in cases {
+            let v = view(&state);
+            assert_eq!(v.tray_text, text, "{state:?}");
+            assert_eq!(v.active, active, "{state:?}");
+        }
+    }
+
+    /// The error's first clause only: the hint after `;` is for the CLI.
+    #[test]
+    fn tray_line_for_an_error_is_short() {
+        let v = view(&running(
+            "error",
+            0.0,
+            "cannot register app id fyi.yoroi.Furikaerukoto with the portal; start recording again to retry",
+        ));
+        assert_eq!(
+            v.tray_text,
+            "Error: cannot register app id fyi.yoroi.Furikaerukoto with the portal"
+        );
+        assert!(!v.active);
+    }
+
+    #[test]
+    fn long_errors_are_cut_in_the_tray() {
+        let long = "x".repeat(200);
+        let v = view(&running("error", 0.0, &long));
+        assert_eq!(
+            v.tray_text.chars().count(),
+            "Error: ".len() + TRAY_ERROR_CHARS
+        );
+        assert!(v.tray_text.ends_with('…'));
     }
 
     #[test]

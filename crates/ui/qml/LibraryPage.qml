@@ -15,15 +15,17 @@ FocusScope {
     // The clip the last failed rename or trash was about.
     property string errorPath: ""
 
+    // Both guard against teardown: the bindings run once more while
+    // `library` is already gone, and threw TypeErrors on every exit.
     readonly property var flat: {
         const all = [];
-        for (const g of library.groups)
+        for (const g of (library?.groups ?? []))
             for (const c of g.clips)
                 all.push(c);
         return all;
     }
     readonly property var selectedClip: {
-        for (const c of flat)
+        for (const c of (flat ?? []))
             if (c.path === selectedPath)
                 return c;
         return null;

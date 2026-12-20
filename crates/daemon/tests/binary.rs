@@ -269,3 +269,62 @@ fn keeps_running_without_ever_seeing_the_app() {
         assert!(d.0.try_wait().unwrap().is_none());
     });
 }
+
+/// Ends the activated daemon (not our child) when the test ends.
+struct Activated(Option<u32>);
+
+impl Drop for Activated {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+    }
+}
+
+/// The app launches the daemon by calling `Start` (ADR 0014). The bus
+/// delivers that call as soon as the daemon owns its name, which once came
+/// before the daemon had its connection for the setup: the start panicked
+/// and the daemon stayed `starting` for good. Without a portal it must end
+/// in `error`, like a launch without the call.
+#[test]
+fn a_start_call_that_activates_the_daemon_runs_the_start() {
+    run(|| async {
+        let home = std::env::temp_dir().join(format!(
+            "furikaerukoto-activated-home-{}",
+            std::process::id()
+        ));
+        let bus = PrivateBus::with_activation(&format!(
+            "/usr/bin/env HOME={h} XDG_CONFIG_HOME={h}/config XDG_STATE_HOME={h}/state {DAEMON}",
+            h = home.display()
+        ));
+        let client = bus.connect().await;
+        let proxy = zbus::Proxy::new(&client, BUS_NAME, OBJECT_PATH, INTERFACE)
+            .await
+            .unwrap();
+        // Activates the daemon; the call is its first message.
+        proxy.call_method("Start", &()).await.unwrap();
+
+        let dbus = fdo::DBusProxy::new(&client).await.unwrap();
+        let pid = dbus
+            .get_connection_unix_process_id(BusName::try_from(BUS_NAME).unwrap())
+            .await
+            .ok();
+        let _daemon = Activated(pid);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = property(&client, "State").await;
+            if state == "error" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "still {state} after 10 s");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let error = property(&client, "LastError").await;
+        assert!(
+            error.starts_with("cannot register app id fyi.yoroi.Furikaerukoto with the portal"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    });
+}

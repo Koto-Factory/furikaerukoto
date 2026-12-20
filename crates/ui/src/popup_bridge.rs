@@ -1,5 +1,5 @@
 //! `SaveNotice` in the QML module: the texts of the save popup (#68).
-//! `--demo-popup` feeds it samples; in the popup process (`--popup`,
+//! `--demo-popup` feeds it samples; in the app (ADR 0014; until #83 the popup process,
 //! ADR 0013) `follow` feeds it the daemon's `ClipSaved` / `SaveFailed`
 //! signals. Everything here is event-driven: D-Bus signals and file-system
 //! events (inotify) for the config, no polling.
@@ -50,7 +50,7 @@ pub mod qobject {
         #[qinvokable]
         fn show_sample(self: Pin<&mut SaveNotice>, index: i32);
 
-        /// Follows the daemon's saves and the config (`--popup`). Call
+        /// Follows the daemon's saves and the config (the app). Call
         /// once, after the overlay is known to load.
         #[qinvokable]
         fn follow(self: Pin<&mut SaveNotice>);
@@ -214,8 +214,9 @@ impl qobject::SaveNotice {
     }
 }
 
-/// Takes the popup's bus name. Another popup process owning it means this
-/// one is a duplicate: it quits, so a save never shows two popups.
+/// Takes the popup's bus name. Another owner (an old popup process left
+/// from before ADR 0014) shows the popups itself: this app shows none, so a
+/// save never shows two, and keeps running.
 fn take_name(conn: &zbus::Connection) {
     use zbus::fdo::{RequestNameFlags, RequestNameReply};
     match zbus::block_on(
@@ -225,8 +226,9 @@ fn take_name(conn: &zbus::Connection) {
             eprintln!("furikaerukoto-ui: popup on");
         }
         Ok(_) | Err(zbus::Error::NameTaken) => {
-            eprintln!("furikaerukoto-ui: popup: another popup process is running; quitting");
-            std::process::exit(0);
+            eprintln!(
+                "furikaerukoto-ui: popup: another process owns {POPUP_BUS_NAME} (an old furikaerukoto-popup.service?); it shows the popups"
+            );
         }
         Err(e) => {
             // Without the name the daemon keeps notifying: both report.

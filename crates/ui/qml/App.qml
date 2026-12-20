@@ -1,0 +1,112 @@
+// The app (ADRs 0014, 0015): lives in the tray, keeps recording on while it
+// runs, shows the save popup, and starts the window as its own process.
+// No window of its own: what it shows besides the tray is the popup's
+// layer-shell overlay, which exists only while a popup shows.
+import QtQuick
+import Qt.labs.platform as P
+import fyi.yoroi.Furikaerukoto
+
+Item {
+    id: root
+
+    // `--background` (autostart) leaves the window closed.
+    property bool showWindow: true
+
+    // Compiled once at start; an overlay is created from it per popup.
+    property Component overlayComponent: null
+    property var overlay: null
+
+    AppHost {
+        id: host
+        onQuitRequested: Qt.quit()
+    }
+
+    DaemonStatus {
+        id: status
+    }
+
+    SaveNotice {
+        id: notice
+        onArrived: root.show()
+    }
+
+    P.SystemTrayIcon {
+        id: tray
+        visible: true
+        // From the resources: the generic theme has no icon theme to name
+        // it in (spike #81).
+        icon.source: "../icons/tray.png"
+        tooltip: "furikaerukoto · " + status.trayText
+        onActivated: reason => {
+            if (reason === P.SystemTrayIcon.Trigger) {
+                host.toggle();
+            }
+        }
+
+        menu: P.Menu {
+            P.MenuItem {
+                text: status.trayText
+                enabled: false
+            }
+            P.MenuSeparator {}
+            P.MenuItem {
+                text: status.active ? "Pause recording" : "Resume recording"
+                onTriggered: status.active ? host.pause() : host.resume()
+            }
+            P.MenuItem {
+                text: "Save clip"
+                enabled: status.stateKind === "recording" && !status.saving
+                onTriggered: status.save()
+            }
+            P.MenuSeparator {}
+            P.MenuItem {
+                text: "Open furikaerukoto"
+                onTriggered: host.activate()
+            }
+            P.MenuItem {
+                text: "Quit"
+                onTriggered: host.quit()
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        // Without a tray the window is the only way in (ADR 0015).
+        host.start(root.showWindow || !tray.available, tray.available);
+        startPopup();
+    }
+
+    // The save popup (ADR 0013). Without layer-shell there is none: the
+    // daemon sees no popup on the bus and notifies instead.
+    function startPopup() {
+        // layer-shell-qt would silently fall back to an ordinary window.
+        if (!notice.layerShellAvailable()) {
+            console.warn("furikaerukoto-ui: the compositor offers no layer-shell; no popup, notifications report saves");
+            return;
+        }
+        const component = Qt.createComponent("SaveOverlay.qml");
+        if (component.status !== Component.Ready) {
+            console.warn("furikaerukoto-ui: no layer-shell overlay (layer-shell-qt missing?): " + component.errorString());
+            return;
+        }
+        overlayComponent = component;
+        notice.follow();
+    }
+
+    function show() {
+        if (overlay !== null) {
+            // The overlay's toast hears `arrived` itself.
+            return;
+        }
+        overlay = overlayComponent.createObject(null, { notice: notice });
+        overlay.toast.dismissed.connect(root.dismiss);
+        overlay.toast.show();
+    }
+
+    function dismiss() {
+        if (overlay !== null) {
+            overlay.destroy();
+            overlay = null;
+        }
+    }
+}

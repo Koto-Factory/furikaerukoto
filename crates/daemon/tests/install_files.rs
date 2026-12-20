@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use furikaerukoto_daemon::{BUS_NAME, POPUP_BUS_NAME};
+use furikaerukoto_daemon::BUS_NAME;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -38,10 +38,8 @@ fn unit_name() -> String {
     format!("app-{BUS_NAME}.service")
 }
 
-/// The popup process's unit (ADR 0013). Not `app-<ID>`: it opens no portal,
-/// and a second `app-fyi.yoroi.Furikaerukoto…` unit would make the portal's
-/// cgroup lookup ambiguous.
-const POPUP_UNIT: &str = "furikaerukoto-popup.service";
+/// The save popup runs in the app since ADR 0014: no unit of its own.
+const OLD_POPUP_UNIT: &str = "furikaerukoto-popup.service";
 
 /// The `=`-separated values of `key`, split on spaces.
 fn words(text: &str, key: &str) -> Vec<String> {
@@ -52,27 +50,11 @@ fn words(text: &str, key: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_daemon_brings_the_popup_along() {
+fn the_popup_has_no_unit_of_its_own() {
+    assert!(!repo().join("data/systemd").join(OLD_POPUP_UNIT).exists());
     let daemon = read(&format!("data/systemd/{}", unit_name()));
-    assert!(words(&daemon, "Wants").contains(&POPUP_UNIT.to_owned()));
-    let popup = read(&format!("data/systemd/{POPUP_UNIT}"));
-    assert_eq!(
-        value(&popup, "ExecStart"),
-        "\"@bindir@/furikaerukoto-ui\" --popup"
-    );
-    // Stopped and restarted with the daemon; after it, so its first read
-    // finds the daemon on the bus.
-    assert_eq!(words(&popup, "PartOf"), [unit_name()]);
-    assert!(words(&popup, "After").contains(&unit_name()));
-    assert_eq!(value(&popup, "Requisite"), "graphical-session.target");
-    // Exit 0 (no layer-shell, duplicate) must not be restarted.
-    assert_eq!(value(&popup, "Restart"), "on-failure");
-    // Its bus name comes and goes with `[popup] enabled`: no Type=dbus.
-    assert!(!popup.contains("BusName"), "{popup}");
-    assert!(
-        popup.contains(POPUP_BUS_NAME),
-        "the unit says which name it owns"
-    );
+    assert!(!words(&daemon, "Wants").contains(&OLD_POPUP_UNIT.to_owned()));
+    assert!(!read("packaging/arch/PKGBUILD").contains("popup.service"));
 }
 
 #[test]
@@ -197,12 +179,6 @@ fn package_installs_binaries_and_data_files_under_usr() {
         &format!("/usr/share/icons/hicolor/scalable/apps/{BUS_NAME}.svg"),
     );
     installed(&pkgdir, "/usr/share/licenses/furikaerukoto-git/OFL.txt");
-    let popup = installed(&pkgdir, &format!("/usr/lib/systemd/user/{POPUP_UNIT}"));
-    assert!(!popup.contains("@bindir@"), "{popup}");
-    assert_eq!(
-        value(&popup, "ExecStart"),
-        "\"/usr/bin/furikaerukoto-ui\" --popup"
-    );
 
     for text in [&unit, &dbus, &desktop] {
         assert!(!text.contains("@bindir@"), "{text}");
@@ -235,7 +211,7 @@ fn package_ships_no_enablement_symlinks() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     entries.sort();
-    assert_eq!(entries, [unit_name(), POPUP_UNIT.to_owned()]);
+    assert_eq!(entries, [unit_name()]);
 }
 
 #[test]

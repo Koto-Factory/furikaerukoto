@@ -40,6 +40,8 @@ pub mod qobject {
         #[qproperty(bool, saving, READ, NOTIFY)]
         #[qproperty(QString, last_clip, READ, NOTIFY)]
         #[qproperty(QString, last_failure, READ, NOTIFY)]
+        #[qproperty(QString, tray_text, READ, NOTIFY)]
+        #[qproperty(bool, active, READ, NOTIFY)]
         #[qproperty(QString, config_path, READ, NOTIFY)]
         #[qproperty(QUrl, config_url, READ, NOTIFY)]
         #[qproperty(bool, config_exists, READ, NOTIFY)]
@@ -69,6 +71,8 @@ pub struct DaemonStatusRust {
     saving: bool,
     last_clip: QString,
     last_failure: QString,
+    tray_text: QString,
+    active: bool,
     config_path: QString,
     config_url: QUrl,
     config_exists: bool,
@@ -160,6 +164,13 @@ impl qobject::DaemonStatus {
 
     fn apply_view(mut self: Pin<&mut Self>) {
         let v = view(&self.rust().ui);
+        set!(
+            self,
+            tray_text,
+            tray_text_changed,
+            QString::from(&v.tray_text)
+        );
+        set!(self, active, active_changed, v.active);
         set!(
             self,
             state_kind,
