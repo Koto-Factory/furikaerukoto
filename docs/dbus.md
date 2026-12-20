@@ -150,6 +150,12 @@ only: a capture failure keeps the daemon running in `error`), with at most
 3 starts in 120 s so a crash loop cannot keep showing the screen picker.
 `furikaerukoto save` with no daemon running activates the unit through
 `SystemdService=`.
+
+Activation needs `WAYLAND_DISPLAY` in the systemd user manager's
+environment (`ConditionEnvironment=`, ADR 0016); without it the unit is
+skipped, for example from SSH or a TTY. It does not need
+`graphical-session.target`, which some desktops (Cutefish) never start.
+
 ## Global shortcut
 
 Once capture runs, the daemon binds one shortcut through the
@@ -217,6 +223,15 @@ shows only the tray icon. At start it calls `Start` with D-Bus activation,
 which launches the daemon in `app-fyi.yoroi.Furikaerukoto.service`. Its
 bus name is what the daemon follows to stop with it (above), so quitting
 the app, or the app crashing, stops recording and the daemon.
+
+If activation fails (the unit was skipped or its start job failed), the
+app runs the `furikaerukoto-daemon` next to its own executable itself and
+waits up to 10 s for it to own its name (ADR 0016). That daemon has no
+`Restart=` and doesn't show in `systemctl --user`, and its log goes to the
+app's. The tray menu and tooltip say `Running without systemd: <reason>`
+while it runs. If that start fails too, the status line says
+`Cannot start: <reason>`. Resume tries activation first again. The CLI
+never starts the daemon itself.
 
 The tray icon: a left click opens or closes the window; the menu shows the
 status (`Recording · 58 s`, `Paused`, an error), Pause / Resume recording
