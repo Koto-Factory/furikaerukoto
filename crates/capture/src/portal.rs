@@ -123,7 +123,7 @@ pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, Portal
         })
         .await
         .map_err(PortalError::Register)?;
-        let cast = |e: ashpd::Error| PortalError::ScreenCast(e.to_string());
+        let cast = |e: ashpd::Error| screencast_error(&e);
         let proxy = Screencast::new().await.map_err(cast)?;
         let session = proxy
             .create_session(CreateSessionOptions::default())
@@ -167,6 +167,27 @@ pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, Portal
             registered: Registered(()),
             session,
         })
+    })
+}
+
+/// A ScreenCast failure in words that point to the likely cause.
+/// The part before the first `;` is the short form the tray shows.
+fn screencast_error(e: &ashpd::Error) -> PortalError {
+    PortalError::ScreenCast(match e {
+        // #90: a portal left over from another desktop session routes the
+        // request to that desktop's backend, which refuses.
+        ashpd::Error::Response(ResponseError::Other) => {
+            "the portal refused without a reason; if you switched desktops since login, \
+             xdg-desktop-portal may still use the old desktop's backend: run \
+             `systemctl --user restart xdg-desktop-portal`, then start recording again"
+                .to_owned()
+        }
+        ashpd::Error::PortalNotFound(_) => {
+            "no screen capture portal; install xdg-desktop-portal and your desktop's \
+             portal backend"
+                .to_owned()
+        }
+        e => e.to_string(),
     })
 }
 
@@ -316,6 +337,40 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
             std::future::ready(result)
         }
+    }
+
+    /// #90: after switching desktops without a reboot, xdg-desktop-portal
+    /// kept the old desktop's backend and refused with no information.
+    #[test]
+    fn a_refusal_without_a_reason_points_at_the_portal() {
+        let e = screencast_error(&ashpd::Error::Response(ResponseError::Other));
+        let text = e.to_string();
+        let (first, rest) = text.split_once(';').expect("short part; hint");
+        assert_eq!(
+            first,
+            "screen capture portal failed: the portal refused without a reason"
+        );
+        assert!(
+            rest.contains("systemctl --user restart xdg-desktop-portal"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_missing_screencast_portal_says_what_to_install() {
+        let name = "org.freedesktop.portal.ScreenCast".try_into().unwrap();
+        let text = screencast_error(&ashpd::Error::PortalNotFound(name)).to_string();
+        assert!(text.contains("no screen capture portal"), "{text}");
+        assert!(text.contains("xdg-desktop-portal"), "{text}");
+    }
+
+    #[test]
+    fn other_portal_errors_keep_their_words() {
+        let text = screencast_error(&ashpd::Error::Response(ResponseError::Cancelled)).to_string();
+        assert_eq!(
+            text,
+            "screen capture portal failed: Portal request was cancelled"
+        );
     }
 
     /// The portal accepts `Register` once per connection; a second start
