@@ -1,6 +1,6 @@
 # 0017. Shared-memory capture fallback
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Issue:** #93
 - **Amends:** spike #6's capture path (`docs/spikes/0001-zero-copy-capture.md`
