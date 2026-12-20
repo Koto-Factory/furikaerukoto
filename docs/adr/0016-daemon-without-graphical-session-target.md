@@ -92,7 +92,8 @@ toward the limit.
 ### The app starts the daemon itself when activation fails (amends 0005, 0014)
 - The app still starts the daemon through D-Bus activation first
   (`Start()`, ADR 0014).
-- If `Start()` fails with an **activation** error (`ServiceUnknown`, or
+- If `Start()` fails with an **activation** error (`ServiceUnknown`,
+  `Spawn.*` from the reference `dbus-daemon`, or dbus-broker's
   `NameHasNoOwner` whose message starts with *Could not activate remote
   peer*), the app runs `furikaerukoto-daemon` itself. Errors that the
   daemon returned are not activation errors, and they never lead to a
@@ -143,10 +144,10 @@ toward the limit.
 - The stale *portal* from #90 is not fixed by the unit. The portal is
   systemd's and the desktop's, not ours. The daemon's `LastError` points
   to it instead (part of #90, not an architectural decision).
-- Recognising an activation error depends on dbus-broker's wording
-  (*Could not activate remote peer*). The reference `dbus-daemon` words it
-  differently. A miss means no fallback, never a wrong spawn: the tray
-  then shows `Cannot start: …` with the raw message.
+- Recognising dbus-broker's activation errors depends on its wording
+  (*Could not activate remote peer*), since it reuses `NameHasNoOwner`. A
+  miss means no fallback, never a wrong spawn: the tray then shows
+  `Cannot start: …` with the raw message.
 - `crates/daemon/tests/install_files.rs` changes: it asserts the condition
   instead of `Requisite=`. `docs/handover-v0.1.md`'s note on the unit is
   history and stays. `docs/dbus.md` and the unit's comments say how
