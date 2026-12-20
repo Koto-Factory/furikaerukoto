@@ -1,9 +1,9 @@
-# 0016. The daemon unit requires a Wayland display, not `graphical-session.target`
+# 0016. The daemon unit requires a Wayland display; the app starts the daemon when systemd cannot
 
 - **Status:** Proposed
 - **Date:** 2026-12-20
 - **Issue:** #90
-- **Amends:** 0005 ("The unit name stays as in 0001": how the unit is gated)
+- **Amends:** 0005 (unit gating; "the UI never forks the daemon"), 0014 ("Lifetimes")
 
 ## Context
 
@@ -52,6 +52,21 @@ calls it on every launch. A daemon that an SSH `furikaerukoto save`
 activated and that failed gets restarted by the first graphical launch of
 the app.
 
+Daniel decided on 2026-12-20: systemd starts the daemon by default where it
+can. Where it can't, the app starts the daemon itself and warns about it.
+
+Measured on 2026-12-20 with throw-away units on Cutefish (dbus-broker),
+calling a name whose activation fails:
+
+| Unit | Error the caller gets |
+|---|---|
+| `Requisite=graphical-session.target` | `org.freedesktop.DBus.Error.NameHasNoOwner`: *Could not activate remote peer '…': startup job failed* |
+| `ConditionEnvironment=` unmet | same name: *… unit failed*; the journal says *skipped, unmet condition check* |
+
+Five condition-skipped starts in a row with `StartLimitBurst=3` left the
+unit `inactive (dead)`, not `start-limit-hit`: skipped starts do not count
+toward the limit.
+
 ## Decision
 
 ### Gate the unit on a Wayland display in the user manager
@@ -65,8 +80,7 @@ the app.
     does (measured above). Plasma is expected to, and #90's Plasma check
     confirms it before this ADR is accepted.
   - Only Wayland, as the project is (`docs/initial-brief.md`: "No X11").
-    An X11-only
-    session has no `WAYLAND_DISPLAY` and is refused, as today.
+    An X11-only session has no `WAYLAND_DISPLAY` and is refused, as today.
 - Keep `PartOf=graphical-session.target` and
   `After=graphical-session.target …`. Where the target exists, logout still
   stops the daemon and ordering still holds. Where it does not, they are
@@ -75,17 +89,49 @@ the app.
 - `[Install] WantedBy=` is left as it is. ADR 0014 already removes the
   `[Install]` section, and that lands with #84.
 
-### The app says why activation failed
-- When `Start()` fails because the daemon could not be activated, the tray
-  status line and tooltip show a short reason instead of `Not running`, for
-  example `Cannot start: no Wayland session`. Mapping the error is UI
-  code, not part of this decision. The exact error a skipped activation
-  returns through dbus-broker is measured in the implementation.
+### The app starts the daemon itself when activation fails (amends 0005, 0014)
+- The app still starts the daemon through D-Bus activation first
+  (`Start()`, ADR 0014).
+- If `Start()` fails with an **activation** error (`ServiceUnknown`, or
+  `NameHasNoOwner` whose message starts with *Could not activate remote
+  peer*), the app runs `furikaerukoto-daemon` itself. Errors that the
+  daemon returned are not activation errors, and they never lead to a
+  spawn.
+  - The program is the `furikaerukoto-daemon` next to the app's own
+    executable, so the installed pair always matches.
+  - The daemon gets the app's environment, which has the session's
+    `WAYLAND_DISPLAY`. Its app ID comes from `Register` (ADR 0005, run S1),
+    not from the cgroup, so portal permissions and the shortcut still land
+    under `fyi.yoroi.Furikaerukoto`.
+  - The app waits up to 10 s for the daemon to own its bus name. The daemon
+    starts capture at launch (ADR 0006), so no second `Start()` is needed.
+    If the child exits first or the time runs out, starting failed.
+  - The app reaps the child. It never restarts it: a crash shows as
+    `Not running`, and Resume runs the same path again (activation first).
+- This replaces ADR 0005's "The CLI and UI never fork the daemon" for the
+  app. The CLI still never forks: `furikaerukoto save` without a
+  startable daemon fails as before.
+
+### The app warns when systemd did not start the daemon
+- While a daemon the app started itself runs, the tray menu shows a
+  warning line under the status line and the tooltip repeats it:
+  `Running without systemd: <reason>`. The reason is a short form of the
+  activation error (for example `graphical-session.target is not active`,
+  `the systemd unit was skipped (no WAYLAND_DISPLAY)`), and the full error
+  goes to the app's log.
+- If the app's own start fails too, the status line says
+  `Cannot start: <reason>` instead of `Not running`.
 
 ## Consequences
 
 - furikaerukoto records on desktops that never start
-  `graphical-session.target`, as long as they import `WAYLAND_DISPLAY`.
+  `graphical-session.target`. Where `WAYLAND_DISPLAY` is imported (Cutefish),
+  systemd starts it as usual. Where it isn't, the app starts it, with a
+  warning.
+- A daemon the app started runs in the app's scope: no `Restart=` and no
+  start limit, and `systemctl --user` doesn't see it. Its log goes where
+  the app's goes. It still stops with the app (ADR 0014's watch on the
+  app's bus name), so it never outlives it.
 - A **stale** `WAYLAND_DISPLAY` passes the condition. This happens when a
   session ends while the user manager stays alive, as in #90. An SSH
   activation then starts a daemon whose portal call fails, so it sits in
@@ -97,30 +143,33 @@ the app.
 - The stale *portal* from #90 is not fixed by the unit. The portal is
   systemd's and the desktop's, not ours. The daemon's `LastError` points
   to it instead (part of #90, not an architectural decision).
-- To verify in the implementation, and correct here if wrong:
-  - whether a condition-skipped start counts toward `StartLimitBurst=3`,
-    since the app retries `Start()` on Resume;
-  - what error the app gets from a skipped D-Bus activation.
+- Recognising an activation error depends on dbus-broker's wording
+  (*Could not activate remote peer*). The reference `dbus-daemon` words it
+  differently. A miss means no fallback, never a wrong spawn: the tray
+  then shows `Cannot start: …` with the raw message.
 - `crates/daemon/tests/install_files.rs` changes: it asserts the condition
   instead of `Requisite=`. `docs/handover-v0.1.md`'s note on the unit is
   history and stays. `docs/dbus.md` and the unit's comments say how
-  activation is gated.
+  activation is gated and when the app starts the daemon.
 
 ## Alternatives considered
 
 - **Keep `Requisite=` and only explain the failure in the tray:** smallest
   change, but furikaerukoto stays unusable on such desktops. Rejected.
+- **Warn only, never spawn:** keeps every daemon under systemd, but a
+  desktop that imports nothing still can't record. Not chosen (Daniel,
+  2026-12-20).
+- **Spawn through `systemd-run --user` with the app's `WAYLAND_DISPLAY`:**
+  keeps supervision, but the transient unit can't be named
+  `app-fyi.yoroi.Furikaerukoto.service` while that unit exists. It also
+  depends on the same user manager whose environment was the problem.
+  Kept in reserve.
 - **Shell `ExecCondition=` checking the Wayland socket:** catches stale
-  variables too, but runs a process on every activation, is harder to test,
-  and every check is a start attempt that may count toward the start
-  limit. Kept in reserve, see Consequences.
+  variables too, but runs a process on every activation and is harder to
+  test. Kept in reserve, see Consequences.
 - **A logind check in the daemon (`--check-session`):** asks logind for an
   active `wayland` session of the user, the most exact test. It needs new
-  code in the daemon and an `ExecCondition=` (the same start-limit
-  question), for a gain only in the stale case. Kept in reserve.
-- **The app spawns the daemon itself when activation fails:** `Register`
-  would still give the right app ID (ADR 0005), but the daemon would run in
-  the app's scope with no `Restart=`, start limit or supervision, and
-  ADR 0005 says the UI never forks the daemon. Rejected.
+  code in the daemon and an `ExecCondition=`, for a gain only in the stale
+  case. Kept in reserve.
 - **Drop the gate entirely:** an SSH `furikaerukoto save` with no session
   would always start a daemon that fails at the portal. Rejected.
