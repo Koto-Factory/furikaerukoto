@@ -12,7 +12,7 @@ use crate::gst;
 use crate::gst::prelude::*;
 use crate::gst_app;
 use crate::packet::{GstPayload, sample_to_packet};
-use crate::pipeline::{AudioRole, PipelineSpec, VIDEO_SINK, audio_sink, describe};
+use crate::pipeline::{AudioRole, PipelineSpec, VIDEO_SINK, VideoSource, audio_sink, describe};
 use crate::remux::{Clip, Track};
 
 /// A stream of the capture.
@@ -233,6 +233,11 @@ impl Drop for Capture {
 /// because the screen-cast session was closed.
 pub const STREAM_ENDED: &str = "the capture stream ended";
 
+/// Start of [`Capture::error`] when the video source failed before it
+/// negotiated a format: the stream offers nothing the pipeline accepts
+/// (#93, ADR 0017).
+pub const NO_USABLE_FORMAT: &str = "the screen-cast stream offers no video format capture can use";
+
 /// [`Capture::error`] when video stopped arriving.
 pub const STREAM_STALLED: &str = "no video frames for several seconds";
 
@@ -280,15 +285,43 @@ fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, Cap
     for i in 0..spec.audio.len() {
         connect(&pipeline, &audio_sink(i), Stream::Audio(i), shared)?;
     }
+    let vsrc = pipeline
+        .by_name("vsrc")
+        .ok_or_else(|| CaptureError::Build("no video source named vsrc".into()))?;
+    let vsrc_pad = vsrc
+        .static_pad("src")
+        .ok_or_else(|| CaptureError::Build("video source has no src pad".into()))?;
+    if matches!(spec.video, VideoSource::PipeWire { .. }) {
+        // ADR 0017: say which memory path the stream negotiated, so a CPU
+        // copy is never silent.
+        vsrc_pad.connect_notify(Some("caps"), |pad, _| {
+            if let Some(caps) = pad.current_caps() {
+                eprintln!("furikaerukoto: {}", describe_video_input(&caps));
+            }
+        });
+    }
     let bus = pipeline
         .bus()
         .ok_or_else(|| CaptureError::Build("pipeline has no bus".into()))?;
     let weak = Arc::downgrade(shared);
+    let vsrc = vsrc.downgrade();
+    let vsrc_pad = vsrc_pad.downgrade();
     bus.set_sync_handler(move |_, message| {
         let reason = match message.view() {
             gst::MessageView::Error(e) => {
                 let debug = e.debug().map(|d| format!(" ({d})")).unwrap_or_default();
-                Some(format!("{}{debug}", e.error()))
+                let reason = format!("{}{debug}", e.error());
+                let from_vsrc = vsrc
+                    .upgrade()
+                    .is_some_and(|v| message.src() == Some(v.upcast_ref::<gst::Object>()));
+                Some(if from_vsrc {
+                    let negotiated = vsrc_pad
+                        .upgrade()
+                        .is_some_and(|pad| pad.current_caps().is_some());
+                    video_error(&reason, negotiated)
+                } else {
+                    reason
+                })
             }
             // A live capture never ends on its own: the stream is gone.
             gst::MessageView::Eos(_) => Some(STREAM_ENDED.to_owned()),
@@ -302,6 +335,44 @@ fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, Cap
         gst::BusSyncReply::Drop
     });
     Ok(pipeline)
+}
+
+/// One log line on the video input's memory path (ADR 0017).
+#[must_use]
+pub fn describe_video_input(caps: &gst::Caps) -> String {
+    let field = |name: &str| {
+        caps.structure(0)
+            .and_then(|s| s.get::<String>(name).ok())
+            .unwrap_or_else(|| "unknown format".to_owned())
+    };
+    let dmabuf = caps
+        .features(0)
+        .is_some_and(|f| f.contains("memory:DMABuf"));
+    if dmabuf {
+        let format = caps
+            .structure(0)
+            .and_then(|s| s.get::<String>("drm-format").ok())
+            .unwrap_or_else(|| field("format"));
+        format!("capturing via DMA-BUF ({format})")
+    } else {
+        format!(
+            "capturing via shared memory ({}); frames are copied to the GPU",
+            field("format")
+        )
+    }
+}
+
+/// The error to report for `reason`, posted by the video source. Before
+/// the source negotiated caps, the stream and the pipeline had no format in
+/// common; [`NO_USABLE_FORMAT`] says so in words the tray can show, with the
+/// raw reason kept for the journal.
+#[must_use]
+pub fn video_error(reason: &str, negotiated: bool) -> String {
+    if negotiated {
+        reason.to_owned()
+    } else {
+        format!("{NO_USABLE_FORMAT} ({reason})")
+    }
 }
 
 /// Sets PLAYING and waits until it is reached or failed.
@@ -559,5 +630,47 @@ mod tests {
             b.video().keyframe_pts(1).unwrap() - b.video().keyframe_pts(0).unwrap(),
             SECOND
         );
+    }
+
+    fn caps(s: &str) -> gst::Caps {
+        crate::init().unwrap();
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn dmabuf_input_is_described_with_its_modifier() {
+        let c = caps(
+            "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=AR24:0x0200000018601b04,\
+             width=1920,height=1080",
+        );
+        assert_eq!(
+            describe_video_input(&c),
+            "capturing via DMA-BUF (AR24:0x0200000018601b04)"
+        );
+    }
+
+    #[test]
+    fn system_memory_input_says_frames_are_copied() {
+        // ADR 0017: the fallback must never be silent.
+        let c = caps("video/x-raw,format=BGRx,width=1920,height=1080");
+        assert_eq!(
+            describe_video_input(&c),
+            "capturing via shared memory (BGRx); frames are copied to the GPU"
+        );
+    }
+
+    #[test]
+    fn video_error_before_negotiation_names_the_format_problem() {
+        let raw = "stream error: no more input formats (gstpipewiresrc.c(933))";
+        assert_eq!(
+            video_error(raw, false),
+            format!("{NO_USABLE_FORMAT} ({raw})")
+        );
+    }
+
+    #[test]
+    fn video_error_after_negotiation_is_kept() {
+        let raw = "stream error: connection lost";
+        assert_eq!(video_error(raw, true), raw);
     }
 }

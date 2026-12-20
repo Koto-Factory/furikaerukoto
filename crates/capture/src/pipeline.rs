@@ -1,4 +1,4 @@
-//! The capture pipeline description (ADR 0002, 0003, 0004).
+//! The capture pipeline description (ADR 0002, 0003, 0004, 0017).
 
 use std::os::fd::RawFd;
 
@@ -16,7 +16,8 @@ pub enum VideoSource {
         frames: Option<u32>,
     },
     /// A portal ScreenCast stream: PipeWire remote fd and node id. Frames stay
-    /// DMA-BUFs (zero-copy).
+    /// DMA-BUFs (zero-copy) when the stream offers ones the GPU imports, and
+    /// are copied from shared memory otherwise (ADR 0017).
     PipeWire {
         /// Fd from `OpenPipeWireRemote`; must stay open while capturing.
         fd: RawFd,
@@ -117,6 +118,22 @@ pub fn audio_sink(i: usize) -> String {
     format!("audio{i}")
 }
 
+/// Caps a `PipeWire` video stream may have: DMA-BUF first (zero-copy into
+/// VA-API), system memory second, for streams whose DMA-BUFs the GPU can't
+/// import (ADR 0017). With `fps`, both alternatives are fixed to that rate.
+#[must_use]
+pub fn pipewire_caps(fps: Option<u32>) -> String {
+    let rate = fps.map_or(String::new(), |f| format!(",framerate={f}/1"));
+    format!("video/x-raw(memory:DMABuf){rate};video/x-raw{rate}")
+}
+
+/// [`pipewire_caps`] as a `gst-launch` element: a caps list with
+/// alternatives can't stand bare between two `!`.
+#[must_use]
+pub fn pipewire_capsfilter(fps: Option<u32>) -> String {
+    format!("capsfilter caps=\"{}\"", pipewire_caps(fps))
+}
+
 /// `gst-launch` style description of the whole pipeline.
 #[must_use]
 pub fn describe(spec: &PipelineSpec) -> String {
@@ -133,12 +150,13 @@ pub fn describe(spec: &PipelineSpec) -> String {
         ),
         VideoSource::PipeWire { fd, node } => format!(
             "pipewiresrc name=vsrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 \
-             ! video/x-raw(memory:DMABuf)"
+             ! {}",
+            pipewire_capsfilter(None)
         ),
     };
     let rate = match spec.video {
         VideoSource::Test { .. } => format!("video/x-raw,framerate={fps}/1"),
-        VideoSource::PipeWire { .. } => format!("video/x-raw(memory:DMABuf),framerate={fps}/1"),
+        VideoSource::PipeWire { .. } => pipewire_capsfilter(Some(fps)),
     };
     let size = spec.scale.map_or(String::new(), |(w, h)| {
         format!(",width={w},height={h},pixel-aspect-ratio=1/1")
@@ -329,11 +347,10 @@ mod tests {
     }
 
     #[test]
-    fn production_video_chain_is_zero_copy_vaapi() {
+    fn production_video_chain_is_vaapi() {
         let d = describe(&production_spec());
         for part in [
             "pipewiresrc name=vsrc fd=42 path=7 do-timestamp=true keepalive-time=1000",
-            "video/x-raw(memory:DMABuf)",
             "videorate name=vrate skip-to-first=true",
             "framerate=60/1",
             "vapostproc",
@@ -486,6 +503,94 @@ mod tests {
         let d = describe(&production_spec());
         assert!(!d.contains("target-object"), "{d}");
         assert_eq!(d.matches("node.dont-reconnect=false").count(), 2, "{d}");
+    }
+
+    fn parse_caps(s: &str) -> gst::Caps {
+        crate::init().unwrap();
+        s.parse()
+            .unwrap_or_else(|e| panic!("`{s}` is not caps: {e}"))
+    }
+
+    fn is_dmabuf(caps: &gst::Caps, i: usize) -> bool {
+        caps.features(i)
+            .is_some_and(|f| f.contains("memory:DMABuf"))
+    }
+
+    #[test]
+    fn pipewire_video_prefers_dmabuf_then_system_memory() {
+        // ADR 0017: zero-copy when the stream offers importable DMA-BUFs,
+        // shared memory otherwise.
+        for (s, rate) in [
+            (pipewire_caps(None), None),
+            (pipewire_caps(Some(60)), Some(60)),
+        ] {
+            let caps = parse_caps(&s);
+            assert_eq!(caps.size(), 2, "{s}");
+            assert!(is_dmabuf(&caps, 0), "DMA-BUF must come first: {s}");
+            assert!(!is_dmabuf(&caps, 1), "second must be system memory: {s}");
+            for st in caps.iter() {
+                assert_eq!(st.name(), "video/x-raw");
+                assert_eq!(
+                    st.get::<gst::Fraction>("framerate").ok(),
+                    rate.map(|r| gst::Fraction::new(r, 1)),
+                    "{s}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn production_video_accepts_both_memory_paths() {
+        let d = describe(&production_spec());
+        assert!(
+            d.contains(&format!(
+                "pipewiresrc name=vsrc fd=42 path=7 do-timestamp=true keepalive-time=1000 ! {}",
+                pipewire_capsfilter(None)
+            )),
+            "{d}"
+        );
+        assert!(
+            d.contains(&format!(
+                "videorate name=vrate skip-to-first=true ! {}",
+                pipewire_capsfilter(Some(60))
+            )),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn system_memory_frames_pass_the_pipewire_caps() {
+        // videotestsrc only produces system memory: it stands in for a
+        // stream without importable DMA-BUFs (#93).
+        crate::init().unwrap();
+        let p = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=3 ! video/x-raw,format=BGRx,width=64,height=36 \
+             ! {} ! videorate ! {} ! fakesink name=sink",
+            pipewire_capsfilter(None),
+            pipewire_capsfilter(Some(60))
+        ))
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        p.set_state(gst::State::Playing).unwrap();
+        let msg = p
+            .bus()
+            .unwrap()
+            .timed_pop_filtered(
+                gst::ClockTime::from_seconds(10),
+                &[gst::MessageType::Eos, gst::MessageType::Error],
+            )
+            .expect("pipeline finished");
+        let sink_caps = p
+            .by_name("sink")
+            .unwrap()
+            .static_pad("sink")
+            .unwrap()
+            .current_caps();
+        p.set_state(gst::State::Null).unwrap();
+        assert!(matches!(msg.view(), gst::MessageView::Eos(_)), "{msg:?}");
+        let caps = sink_caps.expect("negotiated");
+        assert!(!is_dmabuf(&caps, 0), "{caps}");
     }
 
     #[test]
