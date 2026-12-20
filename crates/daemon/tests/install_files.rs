@@ -74,9 +74,14 @@ fn unit_restarts_on_failure_and_starts_with_the_session() {
     assert_eq!(value(&unit, "Restart"), "on-failure");
     assert_eq!(value(&unit, "WantedBy"), "graphical-session.target");
     assert_eq!(value(&unit, "PartOf"), "graphical-session.target");
-    // D-Bus activation without a session must fail, not start a daemon
-    // that sits in `error` (ADR 0006).
-    assert_eq!(value(&unit, "Requisite"), "graphical-session.target");
+    // Activation without a Wayland session is skipped, not a daemon that
+    // sits in `error`. Desktops that never start graphical-session.target
+    // (Cutefish) still get the daemon (ADR 0016).
+    assert_eq!(value(&unit, "ConditionEnvironment"), "WAYLAND_DISPLAY");
+    assert!(
+        entries(&unit).iter().all(|(k, _)| k != "Requisite"),
+        "Requisite= blocks desktops without graphical-session.target"
+    );
     let burst: u32 = value(&unit, "StartLimitBurst").parse().unwrap();
     assert!(burst <= 5, "a crash loop must stop early");
 }

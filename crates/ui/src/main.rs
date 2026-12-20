@@ -22,6 +22,7 @@ mod dbus;
 mod demo;
 mod file_manager;
 mod follow;
+mod launch;
 mod library;
 mod library_bridge;
 mod model;

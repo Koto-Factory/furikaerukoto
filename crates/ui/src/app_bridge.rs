@@ -24,6 +24,7 @@ use cxx_qt_lib::QString;
 
 use crate::app_bus::{self, AppRequest, Claim};
 use crate::demo::Mode;
+use crate::launch::{self, Outcome};
 use crate::window_slot::{Action, Request, WindowSlot};
 
 #[cxx_qt::bridge]
@@ -37,6 +38,8 @@ pub mod qobject {
     extern "RustQt" {
         #[qobject]
         #[qml_element]
+        #[qproperty(QString, start_warning, READ, NOTIFY)]
+        #[qproperty(QString, start_error, READ, NOTIFY)]
         type AppHost = super::AppHostRust;
 
         /// Takes the single-instance name and starts recording. `show_window`
@@ -197,6 +200,13 @@ pub struct AppHostRust {
     slot: WindowSlot,
     /// Keeps the bus name; set once it is owned.
     conn: Option<zbus::Connection>,
+    /// While a daemon the app started itself runs (ADR 0016): why systemd
+    /// could not start it. Empty otherwise.
+    start_warning: QString,
+    /// Why the last start failed altogether; empty after a start worked.
+    start_error: QString,
+    /// Process id of the daemon the app started, while it runs.
+    own_daemon: Option<u32>,
 }
 
 impl Default for AppHostRust {
@@ -204,8 +214,23 @@ impl Default for AppHostRust {
         Self {
             slot: WindowSlot::new(true),
             conn: None,
+            start_warning: QString::default(),
+            start_error: QString::default(),
+            own_daemon: None,
         }
     }
+}
+
+/// Sets a read-only property and emits its `…Changed` signal if the value
+/// changed (as in [`crate::bridge`]).
+macro_rules! set {
+    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
+        let value = $value;
+        if $obj.rust().$field != value {
+            $obj.as_mut().rust_mut().$field = value;
+            $obj.as_mut().$changed();
+        }
+    }};
 }
 
 impl qobject::AppHost {
@@ -234,12 +259,76 @@ impl qobject::AppHost {
             self.as_mut().request(request);
         }
 
-        // Launches the daemon if it is not running (ADR 0014).
+        // Launches the daemon if it is not running (ADRs 0014, 0016).
+        self.start_daemon();
+    }
+
+    /// Calls `Start()`; if systemd cannot start the daemon, runs it here
+    /// (ADR 0016). The outcome goes to `startWarning` / `startError`.
+    fn start_daemon(self: Pin<&mut Self>) {
+        let Some(conn) = self.rust().conn.clone() else {
+            return;
+        };
+        let thread = self.qt_thread();
         std::thread::spawn(move || {
-            if let Err(e) = zbus::block_on(app_bus::start_recording(&conn)) {
-                eprintln!("furikaerukoto-ui: cannot start recording: {e}");
-            }
+            let outcome = launch::start(&conn);
+            let _ = thread.queue(move |host| host.started(outcome));
         });
+    }
+
+    /// Takes over what [`Self::start_daemon`] found, on the Qt thread.
+    fn started(mut self: Pin<&mut Self>, outcome: Outcome) {
+        match outcome {
+            Outcome::Started => {
+                set!(self, start_error, start_error_changed, QString::default());
+            }
+            Outcome::Unsupervised { reason, child } => {
+                eprintln!(
+                    "furikaerukoto-ui: started the daemon without systemd (pid {}): {reason}",
+                    child.0.id()
+                );
+                let pid = child.0.id();
+                self.as_mut().rust_mut().own_daemon = Some(pid);
+                set!(self, start_error, start_error_changed, QString::default());
+                set!(
+                    self,
+                    start_warning,
+                    start_warning_changed,
+                    QString::from(format!("Running without systemd: {reason}").as_str())
+                );
+                // Reaps the child; the warning goes with it.
+                let thread = self.qt_thread();
+                let mut child = child.0;
+                std::thread::spawn(move || {
+                    let status = child.wait();
+                    eprintln!("furikaerukoto-ui: the daemon it started ended: {status:?}");
+                    let _ = thread.queue(move |host| host.own_daemon_ended(pid));
+                });
+            }
+            Outcome::Failed(reason) => {
+                eprintln!("furikaerukoto-ui: cannot start recording: {reason}");
+                set!(
+                    self,
+                    start_error,
+                    start_error_changed,
+                    QString::from(format!("Cannot start: {reason}").as_str())
+                );
+            }
+        }
+    }
+
+    /// The daemon the app started (`pid`) exited.
+    fn own_daemon_ended(mut self: Pin<&mut Self>, pid: u32) {
+        if self.rust().own_daemon != Some(pid) {
+            return;
+        }
+        self.as_mut().rust_mut().own_daemon = None;
+        set!(
+            self,
+            start_warning,
+            start_warning_changed,
+            QString::default()
+        );
     }
 
     fn request(self: Pin<&mut Self>, request: AppRequest) {
@@ -272,9 +361,7 @@ impl qobject::AppHost {
     }
 
     fn resume(self: Pin<&mut Self>) {
-        self.daemon_call("resume", |conn| async move {
-            app_bus::start_recording(&conn).await
-        });
+        self.start_daemon();
     }
 
     /// Runs a daemon call on its own thread; a failure is logged (the tray

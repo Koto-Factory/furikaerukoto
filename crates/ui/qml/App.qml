@@ -25,6 +25,10 @@ Item {
         id: status
     }
 
+    // The status line, or why the daemon could not be started (ADR 0016).
+    readonly property string statusLine: host.startError !== "" && status.stateKind === "not-running"
+        ? host.startError : status.trayText
+
     SaveNotice {
         id: notice
         onArrived: root.show()
@@ -36,7 +40,8 @@ Item {
         // From the resources: the generic theme has no icon theme to name
         // it in (spike #81).
         icon.source: "../icons/tray.png"
-        tooltip: "furikaerukoto · " + status.trayText
+        tooltip: "furikaerukoto · " + root.statusLine
+            + (host.startWarning !== "" ? "\n" + host.startWarning : "")
         onActivated: reason => {
             if (reason === P.SystemTrayIcon.Trigger) {
                 host.toggle();
@@ -45,7 +50,13 @@ Item {
 
         menu: P.Menu {
             P.MenuItem {
-                text: status.trayText
+                text: root.statusLine
+                enabled: false
+            }
+            // A daemon the app started itself (ADR 0016).
+            P.MenuItem {
+                text: "⚠ " + host.startWarning
+                visible: host.startWarning !== ""
                 enabled: false
             }
             P.MenuSeparator {}
