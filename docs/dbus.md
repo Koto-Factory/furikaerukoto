@@ -19,6 +19,8 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Kind | Member | Type | Description |
 |---|---|---|---|
 | Method | `Save` | `() → s path` | Saves the buffer as a clip and returns its path. |
+| Method | `SaveLast` | `(u seconds) → s path` | Saves only the last `seconds` of the buffer (ADR 0022). |
+| Method | `LiveBuffer` | `() → a{sv}` | The setup in use and the loudness of the buffered audio (ADR 0022). Empty unless recording. |
 | Method | `Start` | `() → ()` | Starts recording from `idle` or `error`; a no-op otherwise. Returns at once. |
 | Method | `Stop` | `() → ()` | Stops recording, ends the screen cast and drops the buffer; a no-op while `idle`. |
 | Property | `State` | `s` | `idle`, `starting`, `recording` or `error`. Read-only. |
@@ -76,6 +78,36 @@ or the hotkey started.
 Paths are sent as strings; a path that is not valid UTF-8 is converted lossily.
 Clip names come from the daemon (#15), so this should not happen.
 
+### `SaveLast`
+
+Like `Save`, with the same signals and errors, for the last `seconds`. The
+clip starts at the last keyframe at or before that moment (ADR 0002), so it
+is up to one keyframe interval (1 s) longer. If less is buffered, or
+`seconds` exceeds the configured length, it saves what `Save` would. 0 fails
+with `SaveFailed`.
+
+### `LiveBuffer`
+
+For the window's "now" tab. Answered on request only: levels are never
+signalled. The dictionary is empty unless `State` is `recording`; clients
+must ignore keys they don't know.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `window_seconds` | `u` | Configured length of the buffer, as this recording uses it. |
+| `codec` | `s` | `hevc` or `h264`. |
+| `width`, `height` | `u` | Encoded size; missing until the encoder has reported it. |
+| `framerate` | `u` | Frames per second. |
+| `directory` | `s` | Where clips go. |
+| `levels` | `a{say}` | Loudness by track: `system`, `microphone`. A track that is off or delivers nothing is missing. |
+| `level_milliseconds` | `u` | Time one level covers (100). |
+| `level_start` | `t` | Number of the first level, counted from the start of the capture. |
+
+All tracks start at `level_start` and have the same length; the last level
+is the current moment. A level is the peak in decibels: 0 is −60 dBFS or
+less, 255 is full scale. The levels cover what is buffered, at most the
+configured length.
+
 ### Errors
 
 | Error name | When |
@@ -111,7 +143,7 @@ bus) also exits with status 1 and a message.
 ## Recorder
 
 The service talks to the recorder through `furikaerukoto_core::recorder::Recorder`
-(a status snapshot, `save`, `start` and `stop`). The daemon serves `CaptureRecorder`
+(a status snapshot, `save`, `save_last`, `live_buffer`, `start` and `stop`). The daemon serves `CaptureRecorder`
 (`crates/daemon/src/recorder.rs`, #48):
 
 - At launch, after it owns the bus name, and on every `Start`, it reads
@@ -271,6 +303,11 @@ returns all its memory, which a window destroyed inside a running Qt
 process does not (spike #81). It ends with the app (`PR_SET_PDEATHSIG`).
 `--window` started by hand, `--demo` and `--screenshot` run the window
 alone, without the app.
+
+The "now" tab is shown first (`--tab now|clips|settings` picks another). It
+follows the properties, and calls `LiveBuffer` twice a second only while it
+is on screen and the state is `recording`. Its buttons call `SaveLast(30)`,
+`Save` and, while paused or after an error, `Start`.
 
 Private interfaces (not API, may change):
 

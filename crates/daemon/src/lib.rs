@@ -12,19 +12,23 @@ pub mod recorder;
 pub mod token;
 pub mod trim;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::config::Codec;
+use furikaerukoto_core::levels::BUCKET;
+use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::State;
 use notify::Notice;
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
 use zbus::object_server::SignalEmitter;
-use zbus::{Connection, interface};
+use zbus::{Connection, OwnedVariant, Variant, interface};
 
 /// Well-known bus name; owning it is the single-instance guarantee.
 pub const BUS_NAME: &str = "fyi.yoroi.Furikaerukoto";
@@ -73,6 +77,14 @@ impl Recorder for IdleRecorder {
         std::future::ready(Err(SaveError::NotRecording))
     }
 
+    fn save_last(&self, _: Duration) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
+        self.save()
+    }
+
+    fn live_buffer(&self) -> Option<LiveBuffer> {
+        None
+    }
+
     fn start(&self) {}
 
     fn stop(&self) {}
@@ -110,7 +122,15 @@ impl<R: Recorder> Service<R> {
     /// Saves, refreshes the properties and emits `ClipSaved` or
     /// `SaveFailed`. Shared by the `Save` method and the hotkey.
     async fn save_and_signal(&self, emitter: &SignalEmitter<'_>) -> Result<String, ServiceError> {
-        let result = self.recorder.save().await;
+        self.report_save(self.recorder.save().await, emitter).await
+    }
+
+    /// What every save does with its result, whoever asked for it.
+    async fn report_save(
+        &self,
+        result: Result<PathBuf, SaveError>,
+        emitter: &SignalEmitter<'_>,
+    ) -> Result<String, ServiceError> {
         // The save may have changed the buffer or the state.
         self.update(emitter).await?;
         match result {
@@ -187,6 +207,28 @@ impl<R: Recorder> Service<R> {
         self.save_and_signal(&emitter).await
     }
 
+    /// Saves only the last `seconds` of the buffer (ADR 0022); otherwise
+    /// like `Save`.
+    async fn save_last(
+        &self,
+        seconds: u32,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, ServiceError> {
+        let result = if seconds == 0 {
+            Err(SaveError::Failed("cannot save the last 0 seconds".into()))
+        } else {
+            let span = Duration::from_secs(seconds.into());
+            self.recorder.save_last(span).await
+        };
+        self.report_save(result, &emitter).await
+    }
+
+    /// The running capture for the "now" tab (ADR 0022); empty unless
+    /// recording. Answered on request only, never signalled.
+    fn live_buffer(&self) -> HashMap<String, OwnedVariant> {
+        self.recorder.live_buffer().map_or_default(live_dict)
+    }
+
     /// Starts recording from `idle` or `error` (ADR 0014); a no-op while
     /// starting or recording. Returns once the start is under way.
     async fn start(
@@ -241,6 +283,41 @@ impl<R: Recorder> Service<R> {
     #[zbus(signal)]
     async fn save_failed(emitter: &SignalEmitter<'_>, reason: &str) -> zbus::Result<()>;
 }
+
+/// The reply of `LiveBuffer` (`docs/dbus.md`).
+fn live_dict(live: LiveBuffer) -> HashMap<String, OwnedVariant> {
+    let seconds = u32::try_from(live.window.as_secs()).unwrap_or(u32::MAX);
+    let codec = match live.codec {
+        Codec::Hevc => "hevc",
+        Codec::H264 => "h264",
+    };
+    let levels: HashMap<&str, Vec<u8>> = live.levels.tracks.into_iter().collect();
+    let mut entries: Vec<(&str, Variant<'_>)> = vec![
+        ("window_seconds", seconds.into()),
+        ("codec", codec.into()),
+        ("framerate", live.framerate.into()),
+        (
+            "directory",
+            live.clip_dir.to_string_lossy().into_owned().into(),
+        ),
+        ("level_start", live.levels.first.into()),
+        ("level_milliseconds", LEVEL_MILLISECONDS.into()),
+        ("levels", levels.into()),
+    ];
+    if let Some((width, height)) = live.size {
+        entries.push(("width", width.into()));
+        entries.push(("height", height.into()));
+    }
+    entries
+        .into_iter()
+        // Fails only for file descriptors; there are none.
+        .filter_map(|(key, value)| Some((key.to_owned(), OwnedVariant::try_from(value).ok()?)))
+        .collect()
+}
+
+/// [`BUCKET`] in milliseconds.
+#[allow(clippy::cast_possible_truncation)] // 100
+const LEVEL_MILLISECONDS: u32 = (BUCKET / 1_000_000) as u32;
 
 /// Why the service could not start.
 #[derive(Debug)]
