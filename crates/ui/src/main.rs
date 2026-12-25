@@ -29,6 +29,7 @@ mod model;
 mod popup;
 mod popup_bridge;
 mod popup_host;
+mod read_timer;
 mod scan;
 #[cfg(test)]
 mod test_bus;
