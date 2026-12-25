@@ -104,6 +104,11 @@ under our `QGuiApplication` in spike #81. Not tested for `FolderDialog`. #96
 tests it first; if it fails, the folder is a validated text field and a picker
 becomes its own proposal.
 
+**Answered 2026-12-25 (#96):** `FolderDialog` works. Under Plasma's platform
+theme with `QGuiApplication` (Qt 6.12.1, KWin virtual session), Qt shows its
+own QML dialog and nothing aborts. It is in `qt6-declarative`, so there is no
+new package.
+
 ## Alternatives considered
 
 - **Settings over D-Bus (`SetConfig` on the daemon):** one writer, and the

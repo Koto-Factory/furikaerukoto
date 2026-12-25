@@ -24,6 +24,7 @@ Controls.AbstractButton {
     Accessible.checked: row.active
 
     padding: Theme.sectionGap
+    opacity: enabled ? 1 : Theme.disabledOpacity
     implicitHeight: contentItem.implicitHeight + 2 * padding
 
     background: GlassPanel {

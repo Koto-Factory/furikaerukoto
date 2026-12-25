@@ -105,7 +105,8 @@ sudo pacman -R furikaerukoto-git
   folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
   Renaming renames the file. `--demo` shows sample clips instead. The save popup
   exists as a view only (`--demo-popup`, #70); the "now" tab is a
-  placeholder, and "settings" has only "Start with the desktop" so far. Only if Qt 6 was there at install
+  placeholder. "settings" edits the [configuration](#configuration) and has "Start with
+  the desktop". Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
   `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same
@@ -120,8 +121,10 @@ sudo pacman -R furikaerukoto-git
 
 ## Configuration
 
-`~/.config/furikaerukoto/config.toml` (or under `$XDG_CONFIG_HOME`). Every key is
-optional; these are the defaults:
+In the window, on the settings page, or by hand in
+`~/.config/furikaerukoto/config.toml` (or under `$XDG_CONFIG_HOME`). The page changes one
+key at a time and keeps your comments (ADR 0019). Every key is optional; these are the
+defaults:
 
 ```toml
 [buffer]
@@ -149,9 +152,9 @@ enabled = true
 enabled = true           # the save popup overlay; applies at once
 ```
 
-The daemon reads the config at start. Restart it after a change (the popup follows
-`[popup]` changes on its own). Unknown keys are
-errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
+A change applies when recording next starts: pause and resume it in the tray, or use
+"restart recording" on the settings page. Both clear the buffer. The popup follows
+`[popup]` changes on its own. Unknown keys are errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
 1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
 puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 
@@ -163,7 +166,7 @@ puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 | `crates/capture` | GStreamer capture, encode and remux pipelines; portals |
 | `crates/daemon` | systemd user service, D-Bus API, notifications |
 | `crates/cli` | `furikaerukoto` command-line client |
-| `crates/ui` | Qt Quick window: clip library, save popup (ADR 0008) |
+| `crates/ui` | Qt Quick window: clip library, settings, save popup (ADR 0008) |
 | `data/` | `.desktop`, systemd unit and D-Bus service templates |
 | `docs/` | [Brief](docs/initial-brief.md), [ADRs](docs/adr/), [D-Bus API and behaviour](docs/dbus.md), [backlog](docs/backlog.md), [dependencies](docs/dependencies.md), [v0.1 handover](docs/handover-v0.1.md) |
 
