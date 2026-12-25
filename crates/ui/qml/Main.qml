@@ -19,8 +19,8 @@ Window {
     color: "transparent"
     visible: true
 
-    // The tab shown first: the library, until "now" exists.
-    property int currentTab: 1
+    // The tab shown first (`--tab`).
+    property int currentTab: 0
     property string screenshotPath: ""
 
     // Square while maximised or full screen, and for --screenshot: an item
@@ -89,9 +89,10 @@ Window {
                 Layout.fillHeight: true
                 currentIndex: root.currentTab
 
-                PlaceholderPage {
-                    title: "now"
-                    note: "the live buffer is coming soon"
+                NowPage {
+                    // Asks the daemon for levels only while it can be seen.
+                    active: root.currentTab === 0 && root.visible
+                        && root.visibility !== Window.Minimized
                 }
                 LibraryPage {
                     id: library

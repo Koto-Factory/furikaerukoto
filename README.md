@@ -100,13 +100,16 @@ sudo pacman -R furikaerukoto-git
   That first save fails with "recording is not running": save again once it records.
   `status` never starts the daemon.
 - **Window:** "furikaerukoto" in the application menu opens the window (ADR 0008).
+  The "now" tab shows the live buffer: how much is held in memory, waveforms of the
+  game sound and the microphone, and buttons to save the last 30 seconds or the whole
+  buffer (the hotkey saves the whole buffer). While recording is paused or has failed, it
+  says so and offers to start again.
   The clip library shows your clips with thumbnails and details and follows the
   folder as it changes. Play, copy file (to paste into a chat or upload), show in
   folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
-  Renaming renames the file. `--demo` shows sample clips instead. The save popup
-  exists as a view only (`--demo-popup`, #70); the "now" tab is a
-  placeholder. "settings" edits the [configuration](#configuration) and has "Start with
-  the desktop". Only if Qt 6 was there at install
+  Renaming renames the file. `--demo` shows samples instead. The save popup
+  exists as a view only (`--demo-popup`, #70). "settings" edits the
+  [configuration](#configuration) and has "Start with the desktop". Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
   `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same
@@ -116,8 +119,8 @@ sudo pacman -R furikaerukoto-git
   stops (that one stays until dismissed).
 - **Bluetooth headsets:** using a Bluetooth headset's microphone switches the headset to
   its low-quality profile, so the microphone is not recorded if one is the default input
-  when recording starts. Set `bluetooth_microphone = true` under `[audio]` to record it
-  anyway. If the headset becomes the default input while recording, it is recorded and
+  when recording starts. Turn on "Bluetooth microphone" in the settings
+  (`bluetooth_microphone = true` under `[audio]`) to record it anyway. If the headset becomes the default input while recording, it is recorded and
   does switch; set `microphone = false` to rule that out.
 - **No microphone or audio output?** Recording works without them; clips leave that track
   out. After plugging one in, pause and resume recording to include it.

@@ -43,6 +43,7 @@ pub mod qobject {
         #[qproperty(i32, bitrate, READ, NOTIFY)]
         #[qproperty(bool, system_audio, READ, NOTIFY)]
         #[qproperty(bool, microphone, READ, NOTIFY)]
+        #[qproperty(bool, bluetooth_microphone, READ, NOTIFY)]
         #[qproperty(QString, clip_dir, READ, NOTIFY)]
         #[qproperty(bool, default_clip_dir, READ, NOTIFY)]
         #[qproperty(bool, notifications, READ, NOTIFY)]
@@ -106,6 +107,7 @@ pub struct SettingsRust {
     bitrate: i32,
     system_audio: bool,
     microphone: bool,
+    bluetooth_microphone: bool,
     /// Where clips go, also when it is the default.
     clip_dir: QString,
     default_clip_dir: bool,
@@ -207,6 +209,8 @@ impl qobject::Settings {
         set!(self, bitrate, bitrate_changed, int(c.video.bitrate_kbps));
         set!(self, system_audio, system_audio_changed, c.audio.system);
         set!(self, microphone, microphone_changed, c.audio.microphone);
+        let on = c.audio.bluetooth_microphone;
+        set!(self, bluetooth_microphone, bluetooth_microphone_changed, on);
         let default = c.clips.directory.is_none();
         set!(self, default_clip_dir, default_clip_dir_changed, default);
         let dir = resolve_clip_dir(c.clips.directory.as_deref()).map_or_else(

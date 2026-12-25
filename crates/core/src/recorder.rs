@@ -7,6 +7,8 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::config::Codec;
+use crate::levels::Levels;
 use crate::status::{Changes, Status};
 
 /// A snapshot of what the recorder reports on D-Bus.
@@ -53,6 +55,24 @@ impl fmt::Display for SaveError {
 
 impl std::error::Error for SaveError {}
 
+/// The running capture as the "now" tab shows it (`LiveBuffer`, ADR 0022):
+/// the setup actually in use, which `config.toml` may have moved on from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveBuffer {
+    /// Configured length of the buffer.
+    pub window: Duration,
+    /// Codec of the encoder.
+    pub codec: Codec,
+    /// Encoded width and height; `None` until the encoder has reported it.
+    pub size: Option<(u32, u32)>,
+    /// Frames per second.
+    pub framerate: u32,
+    /// Where clips go.
+    pub clip_dir: PathBuf,
+    /// Loudness of the buffered audio.
+    pub levels: Levels,
+}
+
 /// What the D-Bus service needs from the recorder.
 pub trait Recorder: Send + Sync + 'static {
     /// The current snapshot. Cheap; called about once a second.
@@ -61,6 +81,14 @@ pub trait Recorder: Send + Sync + 'static {
     /// Saves the current buffer as a clip and returns its path once the file
     /// is in place.
     fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send;
+
+    /// Like [`Recorder::save`], but keeps only the last `span` (rounded up
+    /// to the keyframe before it, ADR 0002).
+    fn save_last(&self, span: Duration) -> impl Future<Output = Result<PathBuf, SaveError>> + Send;
+
+    /// The running capture; `None` unless recording. Copies the levels, so
+    /// it is only called on request.
+    fn live_buffer(&self) -> Option<LiveBuffer>;
 
     /// Starts capture from `idle` or `error` (ADR 0014); a no-op while
     /// starting or recording. Returns at once: the state shows the progress,

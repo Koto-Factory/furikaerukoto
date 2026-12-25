@@ -1,6 +1,6 @@
 # 0021. Audio never stops video; Bluetooth microphones are opt-in
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 - **Issue:** #62
 - **Amends:** 0006 (capture failing later), 0007 (tracks left out)

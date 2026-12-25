@@ -71,6 +71,14 @@ impl Recorder for FakeRecorder {
             .expect("test did not set a save result")
     }
 
+    async fn save_last(&self, _: std::time::Duration) -> Result<PathBuf, SaveError> {
+        self.save().await
+    }
+
+    fn live_buffer(&self) -> Option<furikaerukoto_core::recorder::LiveBuffer> {
+        None
+    }
+
     fn start(&self) {
         self.starts.fetch_add(1, Ordering::SeqCst);
     }

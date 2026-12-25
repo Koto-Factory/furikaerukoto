@@ -60,9 +60,19 @@ impl<P: Payload> ReplayBuffer<P> {
     /// # Errors
     /// [`SelectError::NoVideo`] if there is no complete video packet yet.
     pub fn select(&self, now: Nanos) -> Result<ClipSelection, SelectError> {
+        self.select_last(now, self.config().window)
+    }
+
+    /// Like [`ReplayBuffer::select`], for a clip of the last `span` only
+    /// (ADR 0022): it starts at the last keyframe at or before `now − span`.
+    /// A `span` longer than the window selects the window.
+    ///
+    /// # Errors
+    /// As [`ReplayBuffer::select`].
+    pub fn select_last(&self, now: Nanos, span: Nanos) -> Result<ClipSelection, SelectError> {
         let video = self.video();
         let key = now
-            .checked_sub(self.config().window)
+            .checked_sub(span.min(self.config().window))
             .and_then(|t| video.keyframe_at_or_before(t))
             .or_else(|| video.keyframe_at_or_before(video.first_pts()?))
             .ok_or(SelectError::NoVideo)?;
@@ -220,5 +230,41 @@ mod tests {
         let s = b.select(5 * SECOND).unwrap();
         assert_eq!(s.audio.len(), 1);
         assert!(s.audio[0].is_empty());
+    }
+
+    #[test]
+    fn select_last_starts_at_the_keyframe_before_the_span() {
+        let mut b = ReplayBuffer::new(config(60, usize::MAX), 1);
+        feed(&mut b, 70, 1, 1);
+        // 30 s before 70 s is exactly the keyframe at 40 s.
+        let s = b.select_last(70 * SECOND, 30 * SECOND).unwrap();
+        assert_eq!((s.start, s.end), (40 * SECOND, 70 * SECOND));
+        assert!(b.video().get(s.video.start).unwrap().keyframe);
+        let first = b.audio(0).unwrap().get(s.audio[0].start).unwrap();
+        assert!(first.pts >= s.start && first.pts - s.start < AAC);
+
+        // Between keyframes: the one before, so at least the span is kept.
+        let now = 69 * SECOND + SECOND / 2;
+        let s = b.select_last(now, 30 * SECOND).unwrap();
+        assert_eq!(s.start, 39 * SECOND);
+        assert!(s.duration() >= 30 * SECOND && s.duration() < 30 * SECOND + GOP);
+    }
+
+    #[test]
+    fn select_last_of_a_shorter_buffer_takes_everything() {
+        let mut b = ReplayBuffer::new(config(60, usize::MAX), 0);
+        feed(&mut b, 12, 1, 0);
+        let now = 12 * SECOND;
+        assert_eq!(b.select_last(now, 30 * SECOND), b.select(now));
+        assert_eq!(b.select(now).unwrap().start, 0);
+    }
+
+    #[test]
+    fn select_last_never_exceeds_the_window() {
+        let mut b = ReplayBuffer::new(config(60, usize::MAX), 0);
+        feed(&mut b, 70, 1, 0);
+        let now = 70 * SECOND;
+        assert_eq!(b.select_last(now, Nanos::MAX), b.select(now));
+        assert_eq!(b.select_last(now, 61 * SECOND), b.select(now));
     }
 }
