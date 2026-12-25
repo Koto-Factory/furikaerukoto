@@ -6,6 +6,7 @@
 #include <csignal>
 #include <unistd.h>
 
+#include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QProcess>
 #include <QtCore/QProcessEnvironment>
@@ -13,9 +14,34 @@
 
 #include "furikaerukoto-ui/src/app_bridge.cxxqt.h"
 
+// The user's XDG_CURRENT_DESKTOP while use_generic_platform_theme() hides it.
+static struct {
+    bool hidden = false;
+    bool was_set = false;
+    QByteArray value;
+} current_desktop;
+
 void use_generic_platform_theme()
 {
     qputenv("QT_QPA_PLATFORMTHEME", "generic");
+    current_desktop = {true, qEnvironmentVariableIsSet("XDG_CURRENT_DESKTOP"),
+                       qgetenv("XDG_CURRENT_DESKTOP")};
+    // Qt's name for no particular desktop; unset, it would guess from other
+    // variables.
+    qputenv("XDG_CURRENT_DESKTOP", "X-Generic");
+}
+
+void restore_current_desktop()
+{
+    if (!current_desktop.hidden) {
+        return;
+    }
+    if (current_desktop.was_set) {
+        qputenv("XDG_CURRENT_DESKTOP", current_desktop.value);
+    } else {
+        qunsetenv("XDG_CURRENT_DESKTOP");
+    }
+    current_desktop.hidden = false;
 }
 
 void keep_running_without_windows()

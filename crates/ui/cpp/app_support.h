@@ -11,8 +11,15 @@ class AppHost;
 
 // QT_QPA_PLATFORMTHEME=generic, before the QGuiApplication exists: Plasma's
 // theme only has a widgets tray, which aborts without QApplication
-// (spike #81).
+// (spike #81). Qt 6.8 (Debian 13) tries the plugins of all candidate themes
+// before the built-in generic one, so the variable alone still loads Plasma's
+// there. The other candidates come from XDG_CURRENT_DESKTOP, which names no
+// desktop until restore_current_desktop().
 void use_generic_platform_theme();
+
+// Once the QGuiApplication exists: gives XDG_CURRENT_DESKTOP its value back,
+// for the processes the app starts. Does nothing in the other processes.
+void restore_current_desktop();
 
 // The app lives in the tray: closing the last window (a save popup) must
 // not quit it.

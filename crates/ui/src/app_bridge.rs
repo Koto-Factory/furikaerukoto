@@ -109,6 +109,8 @@ pub mod qobject {
         include!("furikaerukoto-ui/cpp/app_support.h");
         /// `QT_QPA_PLATFORMTHEME=generic` before Qt starts (spike #81).
         fn use_generic_platform_theme();
+        /// Ends what the former hides from Qt, once Qt has started.
+        fn restore_current_desktop();
         /// Closing the last window (a popup) does not quit the app.
         fn keep_running_without_windows();
         /// The window process ends with its parent.
@@ -183,6 +185,11 @@ pub fn prepare_app_process() {
     let _ = ORIGINAL_THEME.set(std::env::var("QT_QPA_PLATFORMTHEME").ok());
     qobject::use_generic_platform_theme();
     qobject::keep_running_without_windows();
+}
+
+/// Called by `main` once the `QGuiApplication` exists.
+pub fn qt_started() {
+    qobject::restore_current_desktop();
 }
 
 /// Called by `main` in a window process the app started.
