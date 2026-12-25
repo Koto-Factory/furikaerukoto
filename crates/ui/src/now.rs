@@ -275,6 +275,7 @@ pub fn keep_from(count: usize, window: u32) -> usize {
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     clippy::cast_sign_loss
 )] // small, non-negative numbers
 pub fn bars(live: &Live, levels: &[u8], count: usize) -> Vec<f64> {
@@ -571,7 +572,7 @@ mod tests {
         assert_eq!(labels(1800), ["−30:00", "−20:00", "−10:00", "now"]);
         let at: Vec<f64> = ticks(120).iter().map(|t| t.at).collect();
         assert_eq!(at, [0.0, 0.25, 0.5, 0.75, 1.0]);
-        assert!(ticks(0).is_empty());
+        assert_eq!(ticks(0), []);
     }
 
     /// Any configurable length: few labels, in order, none crowded.
@@ -645,14 +646,13 @@ mod tests {
     #[test]
     fn more_bars_than_levels_leave_no_holes() {
         let b = bars(&with_levels(5, 0), &[255; 50], 200);
-        assert_eq!(b.len(), 200);
-        assert!(b.iter().all(|&v| v == 1.0));
+        assert_eq!(b, [1.0; 200]);
     }
 
     #[test]
     fn bars_need_a_length() {
-        assert!(bars(&with_levels(0, 0), &[1], 10).is_empty());
-        assert!(bars(&with_levels(10, 0), &[1], 0).is_empty());
+        assert_eq!(bars(&with_levels(0, 0), &[1], 10), [0.0; 0]);
+        assert_eq!(bars(&with_levels(10, 0), &[1], 0), [0.0; 0]);
     }
 
     #[test]

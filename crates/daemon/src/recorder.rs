@@ -417,8 +417,7 @@ impl Recorder for CaptureRecorder {
             clip_dir: inner.clip_dir.clone(),
             levels: capture
                 .running_time()
-                .map(|now| capture.levels(now))
-                .unwrap_or_default(),
+                .map_or_default(|now| capture.levels(now)),
         })
     }
 

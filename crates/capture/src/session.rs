@@ -315,11 +315,11 @@ fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, Cap
         .map_err(|_| CaptureError::Build("description is not a pipeline".into()))?;
     pipeline.use_clock(Some(&gst::SystemClock::obtain()));
     connect(&pipeline, VIDEO_SINK, Stream::Video, shared)?;
-    for i in 0..spec.audio.len() {
+    for (i, source) in spec.audio.iter().enumerate() {
         connect(&pipeline, &audio_sink(i), Stream::Audio(i), shared)?;
         if let Some(encoder) = pipeline.by_name(&format!("aenc{i}")) {
             let window = lock(&shared.buffer).config().window;
-            (shared.meters).attach(&encoder, spec.audio[i].role(), window);
+            shared.meters.attach(&encoder, source.role(), window);
         }
     }
     let vsrc = pipeline

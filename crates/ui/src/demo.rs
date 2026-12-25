@@ -181,16 +181,16 @@ pub fn sample_live(clip_dir: &str) -> Live {
     let level = |v: u64| u8::try_from(v).unwrap_or(u8::MAX);
     let system = (0..LEVELS).map(|i| {
         level(if within(i, &[(310, 385), (930, 1000), (1030, 1090)]) {
-            150 + noise(i, 105)
+            140 + noise(i / 13, 115)
         } else {
-            50 + noise(i / 7, 80)
+            55 + noise(i / 13, 75)
         })
     });
     let microphone = (0..LEVELS).map(|i| {
         level(if within(i, &[(420, 455), (960, 1010)]) {
-            130 + noise(i, 125)
+            110 + noise(i / 13, 145)
         } else {
-            noise(i / 5, 60)
+            noise(i / 13, 70)
         })
     });
     Live {

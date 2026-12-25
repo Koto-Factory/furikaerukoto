@@ -226,10 +226,7 @@ impl<R: Recorder> Service<R> {
     /// The running capture for the "now" tab (ADR 0020); empty unless
     /// recording. Answered on request only, never signalled.
     fn live_buffer(&self) -> HashMap<String, OwnedVariant> {
-        self.recorder
-            .live_buffer()
-            .map(live_dict)
-            .unwrap_or_default()
+        self.recorder.live_buffer().map_or_default(live_dict)
     }
 
     /// Starts recording from `idle` or `error` (ADR 0014); a no-op while

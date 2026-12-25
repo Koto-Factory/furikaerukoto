@@ -122,7 +122,7 @@ QtObject {
     readonly property int nowPanelPaddingCompact: 16
     readonly property int nowGap: 16
     readonly property int nowAxisHeight: 20
-    readonly property int nowSwatchSize: 14
+    readonly property int nowSwatchSize: 16
     readonly property int nowSwatchRadius: 4
     readonly property int nowSwatchStroke: 2
     readonly property int nowButtonWidth: 380
@@ -130,13 +130,14 @@ QtObject {
     readonly property int waveBarWidth: 8
     readonly property int waveBarGap: 4
     readonly property int waveGameHeight: 96
-    readonly property int waveGameHeightCompact: 48
+    readonly property int waveGameHeightCompact: 56
     readonly property int waveMicHeight: 48
     readonly property int waveMicHeightCompact: 28
     readonly property int waveBoxInset: 12
     readonly property int waveBoxRadius: 16
     // Dash and gap, in stroke widths.
     readonly property var dashPattern: [2.5, 2]
+    readonly property var dashPatternSmall: [2, 1.5]
 
     // Settings.
     readonly property int settingsWidth: 640

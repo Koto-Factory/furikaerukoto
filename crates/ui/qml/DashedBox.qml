@@ -7,6 +7,7 @@ Shape {
 
     property real cornerRadius: Theme.waveBoxRadius
     property real stroke: Theme.borderWidth
+    property var dashes: Theme.dashPattern
 
     preferredRendererType: Shape.CurveRenderer
 
@@ -15,7 +16,7 @@ Shape {
         strokeColor: Theme.accentSoft
         strokeWidth: box.stroke
         strokeStyle: ShapePath.DashLine
-        dashPattern: Theme.dashPattern
+        dashPattern: box.dashes
         capStyle: ShapePath.FlatCap
 
         PathRectangle {

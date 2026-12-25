@@ -68,7 +68,9 @@ FocusScope {
             Layout.alignment: Qt.AlignHCenter
             Layout.preferredHeight: font.pixelSize
             Layout.topMargin: page.mix(Theme.tinySpacing, Theme.smallSpacing)
-            Layout.bottomMargin: page.mix(Theme.tinySpacing, Theme.smallSpacing)
+            // Words reach below the line, digits don't.
+            Layout.bottomMargin: page.view.timeline ? page.mix(Theme.smallSpacing, Theme.spacing)
+                : page.mix(Theme.spacing, Theme.gridGap)
             verticalAlignment: Text.AlignVCenter
             text: page.view.hero ?? ""
             font.family: Theme.displayFamily
@@ -94,7 +96,7 @@ FocusScope {
 
         GlassPanel {
             Layout.fillWidth: true
-            Layout.topMargin: page.mix(Theme.spacing, Theme.columnGap)
+            Layout.topMargin: page.mix(Theme.nowGap, Theme.columnGap)
             implicitHeight: panelColumn.implicitHeight + panelColumn.anchors.topMargin
                 + page.mix(Theme.nowPanelPaddingCompact, Theme.nowPanelPaddingBottom)
             visible: page.view.timeline ?? false
@@ -142,6 +144,7 @@ FocusScope {
                         visible: page.boxed
                         cornerRadius: Theme.nowSwatchRadius
                         stroke: Theme.nowSwatchStroke
+                        dashes: Theme.dashPatternSmall
                     }
                 }
 
@@ -224,8 +227,11 @@ FocusScope {
         }
 
         RowLayout {
+            // An empty layout would claim the spare height.
+            visible: (page.view.showSave ?? false) || (page.view.startLabel ?? "") !== ""
+            Layout.fillHeight: false
             Layout.alignment: Qt.AlignHCenter
-            Layout.topMargin: page.mix(Theme.spacing, Theme.pagePadding)
+            Layout.topMargin: page.mix(Theme.sectionGap, Theme.pagePadding)
             spacing: Theme.columnGap
 
             BigButton {
