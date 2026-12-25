@@ -7,7 +7,7 @@ hotkey and they are saved as a clip. Wayland only (xdg-desktop-portal), hardware
 encoding through VA-API, no cloud.
 
 **Status:** v0.1 (instant replay), **not yet run on a real desktop session.** The code
-records, saves on a hotkey, the CLI or the window, and starts at login. It is tested in
+records, saves on a hotkey, the CLI or the window, and can start with the desktop. It is tested in
 CI with test sources only. It is built for KDE Plasma 6 with an AMD GPU, where the spike
 prototype ran; other compositors and GPUs are untested. Known problems are listed in
 [the v0.1 handover](docs/handover-v0.1.md#known-problems).
@@ -49,15 +49,22 @@ yourself. To update, pull and run `makepkg -si` again.
 scripts/install-user.sh --uninstall
 ```
 
-The package doesn't enable or start the daemon. To start it now and at every login:
+Start **furikaerukoto** from the application menu. It lives in the tray and records while
+it runs. To start it at every login, turn on **Start with the desktop** on the window's
+settings page: it then starts in the tray, without opening the window. The setting is the
+file `~/.config/autostart/fyi.yoroi.Furikaerukoto.desktop`, so your desktop's own
+autostart settings show it too.
+
+**Enabled the daemon at login with an older version?** The app starts it now. Turn the
+unit off, and use the setting instead:
 
 ```bash
-systemctl --user enable --now app-fyi.yoroi.Furikaerukoto.service
+systemctl --user disable app-fyi.yoroi.Furikaerukoto.service
 ```
 
 The first start shows the screen picker. Your choice is remembered (the portal's
 restore token), so later starts don't ask again. To pick a different screen, delete
-`~/.local/state/furikaerukoto/screencast-token` and restart the unit.
+`~/.local/state/furikaerukoto/screencast-token`, quit furikaerukoto and start it again.
 
 **If something fails** (picker cancelled, invalid config, capture stopped), the daemon
 goes to `error` and stays there: it never retries on its own (ADR 0006).
@@ -67,11 +74,11 @@ goes to `error` and stays there: it never retries on its own (ADR 0006).
 systemctl --user restart app-fyi.yoroi.Furikaerukoto.service
 ```
 
-To stop and uninstall (config, state and clips are kept; the portal permission and the
-KDE shortcut entry stay too):
+To uninstall, quit furikaerukoto from its tray menu, then remove the package (config,
+state and clips are kept; the portal permission, the KDE shortcut entry and the
+autostart entry stay too, which does nothing without the program):
 
 ```bash
-systemctl --user disable --now app-fyi.yoroi.Furikaerukoto.service
 sudo pacman -R furikaerukoto-git
 ```
 
@@ -97,8 +104,8 @@ sudo pacman -R furikaerukoto-git
   folder as it changes. Play, copy file (to paste into a chat or upload), show in
   folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
   Renaming renames the file. `--demo` shows sample clips instead. The save popup
-  exists as a view only (`--demo-popup`, #70); the "now" and "settings" tabs are
-  placeholders. Only if Qt 6 was there at install
+  exists as a view only (`--demo-popup`, #70); the "now" tab is a
+  placeholder, and "settings" has only "Start with the desktop" so far. Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
   `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same

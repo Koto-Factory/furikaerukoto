@@ -1,13 +1,15 @@
-# pacman install hook for furikaerukoto-git (ADR 0010). It only prints:
-# the unit is per user, and starting it records and may open the picker.
+# pacman install hook for furikaerukoto-git (ADR 0010, 0014). It only
+# prints: starting with the desktop is each user's choice, and starting
+# records and may open the picker.
 
 _unit=app-fyi.yoroi.Furikaerukoto.service
 
 post_install() {
   cat <<EOF
-==> To start the replay daemon now and at every login, run as your user:
-      systemctl --user enable --now $_unit
-    The first start asks which screen to record.
+==> Start furikaerukoto from the application menu. The first start asks
+    which screen to record.
+==> To start it at every login, turn on "Start with the desktop" on its
+    settings page.
 ==> Replacing scripts/install-user.sh? Run 'scripts/install-user.sh --uninstall'
     from the checkout first: files in ~/.local override this package.
 EOF
@@ -15,15 +17,20 @@ EOF
 
 post_upgrade() {
   cat <<EOF
-==> A running daemon keeps the old build until it restarts:
-      systemctl --user restart $_unit
+==> A running furikaerukoto keeps the old build: quit it from its tray menu
+    and start it again.
+==> Did you enable the daemon unit at login with an older version? The app
+    starts it now. Disable the unit as your user:
+      systemctl --user disable $_unit
+    and turn on "Start with the desktop" on the settings page instead.
 EOF
 }
 
 pre_remove() {
   cat <<EOF
-==> Stop and disable the daemon as your user before removing it:
-      systemctl --user disable --now $_unit
-    Config, state and clips stay in your home directory.
+==> Quit furikaerukoto from its tray menu before removing it.
+    Config, state and clips stay in your home directory, and so does
+    ~/.config/autostart/fyi.yoroi.Furikaerukoto.desktop if "Start with the
+    desktop" is on; it does nothing without the program.
 EOF
 }

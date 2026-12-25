@@ -69,10 +69,9 @@ fn unit_is_named_for_the_app_id_and_owns_the_bus_name() {
 }
 
 #[test]
-fn unit_restarts_on_failure_and_starts_with_the_session() {
+fn unit_restarts_on_failure_and_ends_with_the_session() {
     let unit = read(&format!("data/systemd/{}", unit_name()));
     assert_eq!(value(&unit, "Restart"), "on-failure");
-    assert_eq!(value(&unit, "WantedBy"), "graphical-session.target");
     assert_eq!(value(&unit, "PartOf"), "graphical-session.target");
     // Activation without a Wayland session is skipped, not a daemon that
     // sits in `error`. Desktops that never start graphical-session.target
@@ -84,6 +83,33 @@ fn unit_restarts_on_failure_and_starts_with_the_session() {
     );
     let burst: u32 = value(&unit, "StartLimitBurst").parse().unwrap();
     assert!(burst <= 5, "a crash loop must stop early");
+}
+
+/// The app starts with the desktop, not the daemon (ADR 0014): the unit
+/// cannot be enabled, and the package turns nothing on for every user.
+#[test]
+fn nothing_starts_at_login_by_itself() {
+    let unit = read(&format!("data/systemd/{}", unit_name()));
+    assert!(!unit.lines().any(|l| l.trim() == "[Install]"), "{unit}");
+    let pkgbuild = read("packaging/arch/PKGBUILD");
+    assert!(!pkgbuild.contains("autostart"));
+    let hook = read("packaging/arch/furikaerukoto.install");
+    assert!(!hook.contains("--user enable"), "{hook}");
+    assert!(hook.contains("Start with the desktop"));
+}
+
+/// An old install may still have the unit enabled; the upgrade says how to
+/// turn that off.
+#[test]
+fn the_upgrade_hook_disables_the_old_unit() {
+    let hook = read("packaging/arch/furikaerukoto.install");
+    let upgrade = hook
+        .split("post_upgrade()")
+        .nth(1)
+        .and_then(|s| s.split("\n}").next())
+        .expect("post_upgrade");
+    assert!(upgrade.contains("systemctl --user disable $_unit"));
+    assert!(hook.contains(&format!("_unit={}", unit_name())));
 }
 
 #[test]
