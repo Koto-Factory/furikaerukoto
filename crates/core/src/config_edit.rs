@@ -154,6 +154,10 @@ mod tests {
             set("video", "codec", Setting::Text("h264".into())),
             "[video]\ncodec = \"h264\"\n"
         );
+        assert_eq!(
+            set("video", "encoder", Setting::Text("software".into())),
+            "[video]\nencoder = \"software\"\n"
+        );
         let odd = "/clips/a \"b\" \\ ü";
         let text = set("clips", "directory", Setting::Text(odd.into()));
         let dir = Config::from_toml(&text).unwrap().clips.directory;

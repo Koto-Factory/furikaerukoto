@@ -9,7 +9,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::{TempDir, probe};
-use furikaerukoto_core::config::{AudioTracks, Codec, Config, Resolution};
+use furikaerukoto_core::config::{AudioTracks, Codec, Config, EncoderKind, Resolution};
 use furikaerukoto_core::recorder::{Recorder, SaveError};
 use furikaerukoto_core::status::State;
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
@@ -202,6 +202,22 @@ fn config_picks_codec_size_and_audio_tracks() {
     // 30 fps: frames 1/30 s apart.
     let pts: Vec<u64> = p.tracks[0].buffers.iter().map(|b| b.0).take(3).collect();
     assert_eq!(pts[1] - pts[0], 1_000_000_000 / 30);
+}
+
+/// ADR 0023: software mode ignores `codec`, and says which one is in use.
+#[test]
+fn software_mode_saves_h264_and_reports_it() {
+    let dir = TempDir::new("daemon-recorder-software");
+    let mut config = small_config();
+    config.video.encoder = EncoderKind::Software;
+    assert_eq!(config.video.codec, Codec::Hevc);
+    let recorder = started(config, dir.path());
+    wait_for_buffer(&recorder, 2.0);
+    assert_eq!(recorder.live_buffer().unwrap().codec, Codec::H264);
+    let p = probe(&save(&recorder).unwrap());
+    let codecs: Vec<String> = p.tracks.iter().map(common::Demuxed::codec).collect();
+    assert_eq!(codecs, ["video/x-h264", "audio/mpeg"]);
+    assert!(p.tracks[0].buffers[0].1, "clip starts on a keyframe");
 }
 
 #[test]

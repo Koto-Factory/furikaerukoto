@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use furikaerukoto_core::keyframes::KeyframeTimer;
 use furikaerukoto_core::levels::Levels;
 use furikaerukoto_core::packet::Nanos;
 use furikaerukoto_core::replay::{ReplayBuffer, ReplayConfig};
@@ -16,8 +17,8 @@ use crate::gst_app;
 use crate::levels::Meters;
 use crate::packet::{GstPayload, sample_to_packet};
 use crate::pipeline::{
-    AudioRole, MIX_BIN, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_encoder, audio_out,
-    audio_sink, describe, missing_gpu_encoder,
+    AudioRole, Encoder, MIX_BIN, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_encoder,
+    audio_out, audio_sink, describe, missing_encoder,
 };
 use crate::remux::{Clip, Track};
 
@@ -35,7 +36,7 @@ pub enum Stream {
 pub enum CaptureError {
     /// GStreamer could not be initialised or the pipeline not built.
     Build(String),
-    /// The GPU encoder is missing; the text says so for the user (ADR 0023).
+    /// The chosen encoder is missing; the text tells the user (ADR 0023).
     NoEncoder(String),
     /// The pipeline refused to start.
     Start(String),
@@ -344,7 +345,7 @@ fn build(
     shared: &Arc<Shared>,
 ) -> Result<(gst::Pipeline, Vec<Arc<AudioBranch>>), CaptureError> {
     let installed = |name: &str| gst::ElementFactory::find(name).is_some();
-    if let Some(reason) = missing_gpu_encoder(spec.encoder, installed) {
+    if let Some(reason) = missing_encoder(spec.encoder, installed) {
         return Err(CaptureError::NoEncoder(reason));
     }
     let pipeline = gst::parse::launch(&describe(spec))
@@ -353,6 +354,9 @@ fn build(
         .map_err(|_| CaptureError::Build("description is not a pipeline".into()))?;
     pipeline.use_clock(Some(&gst::SystemClock::obtain()));
     connect(&pipeline, VIDEO_SINK, Stream::Video, shared, None)?;
+    if spec.encoder == Encoder::X264 {
+        time_keyframes(&pipeline, spec)?;
+    }
     let branch = |name: &str, role| {
         let bin = pipeline
             .by_name(name)
@@ -395,11 +399,12 @@ fn build(
         .static_pad("src")
         .ok_or_else(|| CaptureError::Build("video source has no src pad".into()))?;
     if matches!(spec.video, VideoSource::PipeWire { .. }) {
+        let encoder = spec.encoder;
         // ADR 0017: say which memory path the stream negotiated, so a CPU
         // copy is never silent.
-        vsrc_pad.connect_notify(Some("caps"), |pad, _| {
+        vsrc_pad.connect_notify(Some("caps"), move |pad, _| {
             if let Some(caps) = pad.current_caps() {
-                eprintln!("furikaerukoto: {}", describe_video_input(&caps));
+                eprintln!("furikaerukoto: {}", describe_video_input(&caps, encoder));
             }
         });
     }
@@ -449,6 +454,35 @@ fn build(
     Ok((pipeline, audio))
 }
 
+/// Forces a keyframe whenever a GOP's time is up: software mode may drop
+/// frames, and the encoder only counts the ones it gets (ADR 0023).
+fn time_keyframes(pipeline: &gst::Pipeline, spec: &PipelineSpec) -> Result<(), CaptureError> {
+    let pads = pipeline
+        .by_name("venc")
+        .and_then(|e| Some((e.static_pad("sink")?, e.static_pad("src")?)));
+    let (sink, src) =
+        pads.ok_or_else(|| CaptureError::Build("no video encoder named venc".into()))?;
+    let src = src.downgrade();
+    let timer = Mutex::new(KeyframeTimer::new(spec.gop_frames, spec.fps));
+    sink.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        // Before the encoder sees the frame, so it applies to this one. Its
+        // PTS is running time: videorate's segment starts at zero.
+        if let Some(pts) = info.buffer().and_then(|b| b.pts())
+            && lock(&timer).due(pts.nseconds())
+            && let Some(src) = src.upgrade()
+        {
+            // As GstVideo's force-key-unit event; without a time it means
+            // the next frame.
+            let request = gst::Structure::builder("GstForceKeyUnit")
+                .field("all-headers", true)
+                .build();
+            src.send_event(gst::event::CustomUpstream::new(request));
+        }
+        gst::PadProbeReturn::Ok
+    });
+    Ok(())
+}
+
 /// Ends `source` when the element `name`, its last one, passes on an end of
 /// stream. The mixer runs on without a word then, unlike an appsink.
 fn end_with_its_stream(
@@ -476,7 +510,7 @@ fn end_with_its_stream(
 
 /// One log line on the video input's memory path (ADR 0017).
 #[must_use]
-pub fn describe_video_input(caps: &gst::Caps) -> String {
+pub fn describe_video_input(caps: &gst::Caps, encoder: Encoder) -> String {
     let field = |name: &str| {
         caps.structure(0)
             .and_then(|s| s.get::<String>(name).ok())
@@ -492,8 +526,13 @@ pub fn describe_video_input(caps: &gst::Caps) -> String {
             .unwrap_or_else(|| field("format"));
         format!("capturing via DMA-BUF ({format})")
     } else {
+        let use_ = if encoder == Encoder::X264 {
+            "encoded on the CPU"
+        } else {
+            "copied to the GPU"
+        };
         format!(
-            "capturing via shared memory ({}); frames are copied to the GPU",
+            "capturing via shared memory ({}); frames are {use_}",
             field("format")
         )
     }
@@ -613,7 +652,7 @@ fn connect(
 mod tests {
     use std::thread::sleep;
 
-    use furikaerukoto_core::packet::SECOND;
+    use furikaerukoto_core::packet::{Nanos, SECOND};
 
     use super::*;
     use crate::pipeline::{AudioRole, AudioSource, Encoder, VideoSource};
@@ -1315,6 +1354,109 @@ mod tests {
         assert!(buffer.lock().unwrap().audio(1).unwrap().len() > 5);
     }
 
+    /// ADR 0023: with an encoder slower than the frame rate, software mode
+    /// drops frames; delay, sync and the GOP length hold, and it recovers.
+    #[test]
+    fn a_slow_software_encoder_drops_frames_and_recovers() {
+        /// What a picture's timestamp may be off by: one AAC frame.
+        const AAC_FRAME: Nanos = 1024 * SECOND / 48_000;
+        let mut s = spec(1);
+        s.encoder = Encoder::X264;
+        let capture = Capture::start(s, config()).unwrap();
+        let by_name = |name: &str| capture.pipeline.by_name(name).unwrap();
+        // Each picture carries the time it was made at.
+        let vrate = by_name("vrate").static_pad("sink").unwrap();
+        vrate.add_probe(gst::PadProbeType::BUFFER, |_, info| {
+            let buffer = info.buffer_mut().unwrap().make_mut();
+            let pts = buffer.pts().unwrap().nseconds();
+            buffer.copy_from_slice(0, &pts.to_le_bytes()).unwrap();
+            gst::PadProbeReturn::Ok
+        });
+        // The slow encoder: a wait per frame, so the test needs no CPU load.
+        let delay_ms = Arc::new(AtomicU64::new(50));
+        let worst_sync = Arc::new(AtomicU64::new(0));
+        let (delay, worst) = (Arc::clone(&delay_ms), Arc::clone(&worst_sync));
+        let venc = by_name("venc").static_pad("sink").unwrap();
+        venc.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            let buffer = info.buffer().unwrap();
+            let mut made = [0; 8];
+            buffer.copy_to_slice(0, &mut made).unwrap();
+            let made = u64::from_le_bytes(made);
+            // The first frames may have passed before the stamp was in.
+            if made < 60 * SECOND {
+                let off = buffer.pts().unwrap().nseconds().abs_diff(made);
+                worst.fetch_max(off, Ordering::Relaxed);
+            }
+            sleep(Duration::from_millis(delay.load(Ordering::Relaxed)));
+            gst::PadProbeReturn::Ok
+        });
+        sleep(Duration::from_millis(500));
+        let from = capture.running_time().unwrap();
+        sleep(Duration::from_secs(4));
+
+        let slow_end = capture.running_time().unwrap();
+        assert_eq!(capture.error(), None);
+        {
+            let buffer = capture.buffer();
+            let b = buffer.lock().unwrap();
+            let video = b.video();
+            let late = slow_end - video.end().unwrap();
+            assert!(late < SECOND / 2, "video is {late} ns behind");
+            let frames = (0..video.len())
+                .filter(|&i| video.get(i).unwrap().pts >= from)
+                .count();
+            // 4 s at 60 fps are 240 frames; 50 ms each allow 80.
+            assert!((20..=85).contains(&frames), "{frames} frames");
+            for i in 1..video.keyframe_count() {
+                let gop = video.keyframe_pts(i).unwrap() - video.keyframe_pts(i - 1).unwrap();
+                assert!(gop < SECOND * 5 / 4, "GOP {i} lasts {gop} ns");
+            }
+            assert!(video.keyframe_count() >= 4);
+            let audio = b.audio(0).unwrap();
+            for i in 1..audio.len() {
+                let gap = audio.get(i).unwrap().pts - audio.get(i - 1).unwrap().pts;
+                assert!(gap.abs_diff(AAC_FRAME) < SECOND / 1000, "audio gap {gap}");
+            }
+            let late = slow_end - audio.end().unwrap();
+            assert!(late < SECOND / 2, "audio is {late} ns behind");
+        }
+
+        delay_ms.store(0, Ordering::Relaxed);
+        sleep(Duration::from_millis(2500));
+        assert_eq!(capture.error(), None);
+        let buffer = capture.buffer();
+        let b = buffer.lock().unwrap();
+        let video = b.video();
+        let end = video.end().unwrap();
+        let last_second = (0..video.len())
+            .filter(|&i| video.get(i).unwrap().pts >= end - SECOND)
+            .count();
+        assert!(last_second >= 50, "{last_second} frames in the last second");
+        let off = worst_sync.load(Ordering::Relaxed);
+        assert!(off < AAC_FRAME, "a picture is {off} ns off its time");
+        assert_eq!(capture.dropped(), 0);
+    }
+
+    #[test]
+    fn software_mode_keeps_one_keyframe_a_second_at_full_speed() {
+        let mut s = spec(0);
+        s.encoder = Encoder::X264;
+        let capture = Capture::start(s, config()).unwrap();
+        sleep(Duration::from_millis(3500));
+        let buffer = capture.buffer();
+        let b = buffer.lock().unwrap();
+        let keys: Vec<_> = (0..b.video().keyframe_count())
+            .map(|i| b.video().keyframe_pts(i).unwrap())
+            .collect();
+        assert!(keys.len() >= 3, "{keys:?}");
+        // Forced and frame-counted keyframes coincide, not one next to the
+        // other. A busy machine may drop the exact frame.
+        for pair in keys.windows(2) {
+            let gop = pair[1] - pair[0];
+            assert!(gop.abs_diff(SECOND) < SECOND / 10, "{keys:?}");
+        }
+    }
+
     /// Dev system only (needs a VA-API GPU): `cargo test -- --ignored`.
     #[test]
     #[ignore = "needs a VA-API GPU"]
@@ -1345,7 +1487,7 @@ mod tests {
              width=1920,height=1080",
         );
         assert_eq!(
-            describe_video_input(&c),
+            describe_video_input(&c, Encoder::VaH265),
             "capturing via DMA-BUF (AR24:0x0200000018601b04)"
         );
     }
@@ -1355,8 +1497,12 @@ mod tests {
         // ADR 0017: the fallback must never be silent.
         let c = caps("video/x-raw,format=BGRx,width=1920,height=1080");
         assert_eq!(
-            describe_video_input(&c),
+            describe_video_input(&c, Encoder::VaH265),
             "capturing via shared memory (BGRx); frames are copied to the GPU"
+        );
+        assert_eq!(
+            describe_video_input(&c, Encoder::X264),
+            "capturing via shared memory (BGRx); frames are encoded on the CPU"
         );
     }
 
