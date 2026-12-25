@@ -47,6 +47,19 @@ and is added only after the lead approves it.
 |---|---|---|---|---|
 | `hey_jarvis.onnx`, livekit/livekit-wakeword v2.2.0, 7,406,177 bytes, SHA-256 `8b554c50809888ac14f67fa21acc3bd85e58f5678ee4f2be5d0041f9a2e62843` | `crates/capture` (wake phrase, #110) | The "hey jarvis" model. The user downloads it in the window; it is not in the packages (ADR 0024). | Apache-2.0 | 2026-12-25 (Daniel, #110) |
 
+## Training only
+
+Tools for `scripts/train-wake-phrase`, which trains a wake phrase model on a
+developer's PC. The app does not use them. The script installs them into
+`~/.cache/furikaerukoto-training`, never globally.
+
+| Tool | Why | License | Approved |
+|---|---|---|---|
+| `uv` 0.14.0 (GitHub release, SHA-256 pinned) | Installs Python 3.13 and the packages below without root | MIT OR Apache-2.0 | 2026-12-25 (Daniel) |
+| Python 3.13 (python-build-standalone, through `uv`) | The trainer's Python; the system has 3.14 | PSF-2.0 | 2026-12-25 (Daniel) |
+| `livekit-wakeword[train]` 2.2.0 (PyPI) | LiveKit's trainer: makes the voices through LiveKit Inference (paid), trains and exports the `.onnx` | Apache-2.0 | 2026-12-25 (Daniel) |
+| PyTorch 2.14.1, ROCm 7.2 build (download.pytorch.org; CPU build with `--cpu`) | Runs the training on the AMD GPU | BSD-3-Clause | 2026-12-25 (Daniel) |
+
 ## Bundled assets
 
 | Asset | Used by | Why | License | Approved |

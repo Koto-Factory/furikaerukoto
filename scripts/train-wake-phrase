@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Trains a wake phrase model on this computer and ends with a finished .onnx file.
+
+Usage: scripts/train-wake-phrase ["save the clip"] [--cpu]
+
+Everything it downloads or makes stays in ~/.cache/furikaerukoto-training:
+uv, Python 3.13, LiveKit's trainer, noise, voices and models. Nothing is
+installed globally and nothing goes into git. Delete that folder to undo it all.
+
+The voices are made online by LiveKit and cost money; the script asks first.
+Running it again reuses downloads, voices and a finished model. To train again
+on the same voices, delete the .onnx in the output folder.
+"""
+
+import argparse
+import hashlib
+import io
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from pathlib import Path
+
+WORK = Path.home() / ".cache" / "furikaerukoto-training"
+KEYS_FILE = WORK / "livekit.env"
+KEYS = ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
+VENV = WORK / "venv"
+OUTPUT = WORK / "output"  # <name>.yaml and <name>.onnx
+# The trainer keeps its data in ~/.cache/livekit-wakeword. With a home of its
+# own, that lands in the work folder too.
+HOME = WORK / "home"
+
+UV_URL = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz"
+UV_SHA256 = "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+TRAINER = "livekit-wakeword[train]==2.2.0"
+TORCH = "torch==2.14.1"
+
+STEPS = 5000  # the trainer's default
+COST_PER_CLIP = 1.60 / 1650  # US dollars; LiveKit's README, for "hey livekit"
+THRESHOLD = 0.5  # what the app uses (ADR 0024)
+RECORDINGS = ".claude/worktrees/spike-wakeword/crates/wakeword-spike/recordings/2026-12-25_21-05-13"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train a wake phrase model.")
+    parser.add_argument("phrase", nargs="?", default="save the clip")
+    parser.add_argument("--cpu", action="store_true", help="do not use the GPU")
+    args = parser.parse_args()
+    phrase = " ".join(args.phrase.lower().split())
+    name = re.sub(r"[^\w]+", "_", phrase).strip("_")  # as the trainer names it
+    if not name:
+        sys.exit("The phrase is empty.")
+    model = OUTPUT / f"{name}.onnx"
+    voices = HOME / ".cache" / "livekit-wakeword" / "datasets" / name
+
+    for folder in (WORK, OUTPUT, HOME):
+        folder.mkdir(parents=True, exist_ok=True)
+    keys = read_keys()
+    if not keys and not any(voices.glob("*/data/train-*.parquet")):
+        stop_without_keys()  # before downloading gigabytes
+    install(args.cpu)
+
+    env = trainer_env()
+    clips = int(inner(env, "pending", phrase))
+    if clips:
+        if not keys:
+            stop_without_keys()
+        make_voices(phrase, clips, env | keys)
+    else:
+        say("Voices: already there, nothing to pay")
+
+    if model.exists() and is_newer(model, voices):
+        say(f"Model: already trained (delete {model} to train again)")
+    else:
+        train(phrase, env | pick_device(env, args.cpu))
+
+    say("Result")
+    for file in (model, model.with_suffix(".yaml")):
+        print(f"{file}\n  {file.stat().st_size:,} bytes, SHA-256 {sha256(file.read_bytes())}")
+    test_on_recordings(model, name, env)
+
+
+def say(title: str) -> None:
+    print(f"\n== {title}", flush=True)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def is_newer(model: Path, voices: Path) -> bool:
+    made = [f.stat().st_mtime for f in voices.glob("*/data/train-*.parquet")]
+    return model.stat().st_mtime > max(made, default=0)
+
+
+# ---- setup
+
+
+def read_keys() -> dict[str, str]:
+    """The LiveKit keys from the environment or the file; empty unless all are set."""
+    found = {}
+    if KEYS_FILE.exists():
+        for line in KEYS_FILE.read_text().splitlines():
+            key, _, value = line.strip().removeprefix("export ").partition("=")
+            found[key.strip()] = value.strip().strip("\"'")
+    keys = {k: os.environ.get(k) or found.get(k, "") for k in KEYS}
+    return keys if all(keys.values()) else {}
+
+
+def stop_without_keys() -> None:
+    if not KEYS_FILE.exists():
+        KEYS_FILE.touch(mode=0o600)
+        KEYS_FILE.write_text("".join(f"{k}=\n" for k in KEYS))
+    sys.exit(
+        "The LiveKit keys are missing. They are needed to make the voices.\n"
+        "  1. Sign up at https://cloud.livekit.io (the free plan is enough) and create a project.\n"
+        "  2. In the project: Settings > API keys > create a key.\n"
+        f"  3. Enter the three values in {KEYS_FILE}\n"
+        "     (or set them as environment variables) and run this again."
+    )
+
+
+def install(cpu: bool) -> None:
+    """uv, Python 3.13, PyTorch and the trainer, once."""
+    done = VENV / "installed.txt"
+    installed = done.read_text() if done.exists() else ""
+    wanted = [f"{TRAINER} {TORCH} {backend}" for backend in ("rocm7.2", "cpu")]
+    ready = installed == wanted[0] or (cpu and installed == wanted[1])
+    # The trainer refuses to run with less than 10 GB free.
+    need = 10 if ready else 15 if cpu else 30
+    free = shutil.disk_usage(WORK).free / 1e9
+    if free < need:
+        sys.exit(f"Not enough disk space in {WORK}: {free:.0f} GB free, {need} GB needed.")
+    if ready:
+        return
+    if platform.machine() != "x86_64":
+        sys.exit("This script only knows the x86_64 downloads.")
+
+    say("Installing the trainer" + ("" if cpu else " (downloads about 7 GB and needs 16 GB, once)"))
+    uv = WORK / "bin" / "uv"
+    if not uv.exists():
+        with urllib.request.urlopen(UV_URL) as response:
+            archive = response.read()
+        if sha256(archive) != UV_SHA256:
+            sys.exit(f"{UV_URL} does not have the expected SHA-256.")
+        uv.parent.mkdir(exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            binary = next(m for m in tar if m.name.endswith("/uv"))
+            uv.with_suffix(".part").write_bytes(tar.extractfile(binary).read())
+        uv.with_suffix(".part").chmod(0o755)
+        uv.with_suffix(".part").rename(uv)
+    env = os.environ | {
+        "UV_CACHE_DIR": str(WORK / "uv-cache"),
+        "UV_PYTHON_INSTALL_DIR": str(WORK / "python"),
+        "UV_PYTHON_PREFERENCE": "only-managed",
+        "UV_NO_CONFIG": "1",
+        "UV_HTTP_TIMEOUT": "300",
+    }
+    if not (VENV / "bin" / "python").exists():
+        run([uv, "venv", "--python", "3.13", VENV], env)
+    backend = "cpu" if cpu else "rocm7.2"
+    run([uv, "pip", "install", "--python", VENV, "--torch-backend", backend, TRAINER, TORCH], env)
+    done.write_text(f"{TRAINER} {TORCH} {backend}")
+    shutil.rmtree(WORK / "uv-cache")  # the installed copy is enough
+
+
+def trainer_env() -> dict[str, str]:
+    """The environment for the trainer: its own home, and no LiveKit keys."""
+    drop = {*KEYS, "HF_HOME", "HF_HUB_CACHE", "PYTHONPATH", "PYTHONHOME"}
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    return env | {"HOME": str(HOME), "XDG_CACHE_HOME": str(HOME / ".cache")}
+
+
+def run(command: list, env: dict[str, str]) -> None:
+    code = subprocess.run([str(c) for c in command], env=env, cwd=OUTPUT).returncode
+    if code:
+        sys.exit(f"{Path(command[0]).name} {command[1]} failed (exit code {code}).")
+
+
+def inner(env: dict[str, str], step: str, *args: str) -> str:
+    """Run one of the INNER functions below with the trainer's Python; returns what it prints."""
+    command = [VENV / "bin" / "python", Path(__file__).resolve(), "--inner", step, *args]
+    result = subprocess.run(command, env=env, cwd=OUTPUT, stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        sys.exit(f"The step '{step}' failed (exit code {result.returncode}).")
+    return result.stdout
+
+
+# ---- voices and training
+
+
+def make_voices(phrase: str, clips: int, env: dict[str, str]) -> None:
+    say("Voices")
+    print(
+        f"LiveKit makes {clips:,} short recordings of '{phrase}' and similar phrases.\n"
+        f"This costs about ${clips * COST_PER_CLIP:.2f} from your LiveKit credits "
+        "(clips from an interrupted run are not paid again).\n"
+        "You can listen to a few samples before the rest is made."
+    )
+    if not sys.stdin.isatty():
+        sys.exit("Run this in a terminal: it does not spend money without asking.")
+    if input("Spend this now? Type yes: ").strip().lower() != "yes":
+        sys.exit("Stopped. Nothing was spent.")
+    run([VENV / "bin" / "livekit-wakeword", "setup", "--wakeword", phrase], env)
+    if int(inner(trainer_env(), "pending", phrase)):  # cancelled in the trainer's own question
+        sys.exit("Stopped: the voices are not complete.")
+
+
+def pick_device(env: dict[str, str], cpu: bool) -> dict[str, str]:
+    """The extra environment that makes the trainer use the GPU, or the CPU if it cannot."""
+    say("Device")
+    if not cpu:
+        for extra in ({}, {"HSA_OVERRIDE_GFX_VERSION": "11.0.0"}):
+            command = [VENV / "bin" / "python", Path(__file__).resolve(), "--inner", "gpu"]
+            try:
+                result = subprocess.run(command, env=env | extra, timeout=180, capture_output=True, text=True)
+            except subprocess.TimeoutExpired:
+                print("GPU test: no answer after 3 minutes")
+                continue
+            if result.returncode == 0:
+                print(f"GPU: {result.stdout.strip()}", *(f"({k}={v})" for k, v in extra.items()))
+                return extra
+            reason = (result.stderr.strip().splitlines() or [f"exit code {result.returncode}"])[-1]
+            print(f"GPU test failed{' with ' + str(extra) if extra else ''}: {reason}")
+    print("CPU: this takes hours")
+    return {"HIP_VISIBLE_DEVICES": "-1", "CUDA_VISIBLE_DEVICES": "-1"}
+
+
+def train(phrase: str, env: dict[str, str]) -> None:
+    say("Measuring the speed (the first run also prepares the noise)")
+    seconds = float(inner(env, "speed", phrase))
+    print(f"{seconds:.2f} s per step: about {seconds * STEPS / 60:.0f} minutes for {STEPS} steps,")
+    print("plus a few minutes to load data, calibrate and export")
+    say("Training")
+    run(
+        [VENV / "bin" / "livekit-wakeword", "train", "--wakeword", phrase, "--type", "standard"]
+        + ["--steps", STEPS],
+        env,
+    )
+
+
+# ---- test
+
+
+def test_on_recordings(model: Path, name: str, env: dict[str, str]) -> None:
+    say(f"Test on your recordings (threshold {THRESHOLD})")
+    git = ["git", "-C", Path(__file__).parent, "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    common = subprocess.run(git, capture_output=True, text=True).stdout.strip()
+    folder = Path(common).parent / RECORDINGS
+    if not common or not any(folder.glob(f"pos-{name}-*.wav")):
+        print(f"No recordings of this phrase in {folder}: skipped")
+        return
+    print(inner(env, "recordings", str(model), str(folder), name), end="")
+    print("For comparison, 'hey jarvis' on its own takes: normal 10/10, quiet 2/5, game 5/5")
+
+
+# ---- these run with the trainer's Python (see `inner`)
+
+
+def inner_pending(phrase: str) -> None:
+    """How many clips the trainer would have to make. Writes the .yaml if it is missing."""
+    from livekit.wakeword_train.cli import _config, _ui
+    from livekit.wakeword_train.config import default_config_path
+    from livekit.wakeword_train.pipeline import pending_clips
+
+    config = _config(_ui(), phrase, None)
+    if not default_config_path(phrase).exists():
+        config.save(default_config_path(phrase))
+    print(pending_clips(config))
+
+
+def inner_gpu() -> None:
+    """A small training-like calculation whose result must match the CPU's."""
+    import torch
+
+    if not torch.cuda.is_available():
+        sys.exit("PyTorch finds no GPU")
+    torch.manual_seed(0)
+    x, w = torch.randn(8, 1, 16000), torch.randn(16, 1, 400)
+
+    def gradient(device: str) -> torch.Tensor:
+        weight = w.to(device).requires_grad_()
+        y = torch.nn.functional.conv1d(x.to(device), weight, stride=160)
+        (torch.fft.rfft(y).abs().mean() + (y @ y.transpose(1, 2)).tanh().mean()).backward()
+        return weight.grad.cpu()
+
+    if not torch.allclose(gradient("cuda"), gradient("cpu"), rtol=1e-2, atol=1e-4):
+        sys.exit("the GPU calculates wrong results")
+    print(torch.cuda.get_device_name())
+
+
+def inner_speed(phrase: str) -> None:
+    """Seconds per training step, measured on the real training loop."""
+    import time
+    from dataclasses import replace
+
+    import torch
+    from livekit.wakeword_train.cli import _config, _ui
+    from livekit.wakeword_train.encoders import load_pretrained
+    from livekit.wakeword_train.loop import TrainConfig, default_aug, train
+    from livekit.wakeword_train.pipeline import STANDARD_P_PARTY, train_datasets
+
+    warmup, steps = (30, 130) if torch.cuda.is_available() else (2, 8)
+    times = []
+    start = load_pretrained("standard").bake(phrase)
+    config = TrainConfig(steps=steps, aug=replace(default_aug(start), p_party=STANDARD_P_PARTY))
+    data = train_datasets(_config(_ui(), phrase, None))
+    train(start, data, config, progress=lambda step, total: times.append(time.monotonic()))
+    print((times[-1] - times[warmup - 1]) / (steps - warmup))
+
+
+def inner_recordings(model: str, folder: str, name: str) -> None:
+    """Hits per group: takes of the phrase must trigger, everything else must not."""
+    import soundfile
+    from livekit.wakeword import WakeWordModel
+
+    groups: dict[str, list[tuple[str, float]]] = {}
+    for wav in sorted(Path(folder).glob("*.wav")):
+        kind, phrase, *style = wav.stem.split("-")
+        own = kind == "pos" and phrase == name
+        group = style[0] if own else phrase.replace("_", " ")
+        audio, rate = soundfile.read(wav, dtype="float32")
+        score = max(WakeWordModel([model], sample_rate=rate).predict_clip(audio).values())
+        groups.setdefault(("must trigger", "must not")[not own] + f"  {group}", []).append((wav.stem, score))
+    for group, takes in sorted(groups.items(), reverse=True):
+        hits = sum(score >= THRESHOLD for _, score in takes)
+        scores = " ".join(f"{score:.2f}" for _, score in takes)
+        print(f"{group:<28}{hits:>3} of {len(takes):<3} scores {scores}")
+
+
+INNER = {"pending": inner_pending, "gpu": inner_gpu, "speed": inner_speed, "recordings": inner_recordings}
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:2] == ["--inner"]:
+            INNER[sys.argv[2]](*sys.argv[3:])
+        else:
+            main()
+    except KeyboardInterrupt:
+        sys.exit("\nStopped. Run it again to continue; downloads and voices are kept.")
