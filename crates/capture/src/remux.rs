@@ -28,7 +28,7 @@ pub struct Track {
     pub packets: Vec<GstPacket>,
 }
 
-/// What to save: up to three tracks and the time that becomes t = 0.
+/// What to save: video, its audio tracks and the time that becomes t = 0.
 #[derive(Clone, Debug)]
 pub struct Clip {
     /// Running time that becomes t = 0 in the file: the first video
@@ -40,6 +40,9 @@ pub struct Clip {
     pub system: Option<Track>,
     /// Track 3, titled "Microphone".
     pub microphone: Option<Track>,
+    /// All sources in one track, titled "Mixed" (ADR 0020); then the other
+    /// two are `None`.
+    pub mixed: Option<Track>,
 }
 
 /// A clip that was written and renamed into place.
@@ -60,14 +63,14 @@ pub enum InvalidClip {
     FirstVideoNotKeyframe,
     /// A packet's PTS lies before the clip start.
     BeforeStart {
-        /// Track name ("video", "system", "microphone").
+        /// Track name ("video", "system", "microphone", "mixed").
         track: &'static str,
         /// Index of the packet within the track.
         index: usize,
     },
     /// A packet's PTS is smaller than its predecessor's.
     OutOfOrder {
-        /// Track name ("video", "system", "microphone").
+        /// Track name ("video", "system", "microphone", "mixed").
         track: &'static str,
         /// Index of the packet within the track.
         index: usize,
@@ -144,6 +147,7 @@ fn validate(clip: &Clip) -> Result<(), InvalidClip> {
         ("video", Some(&clip.video)),
         ("system", clip.system.as_ref()),
         ("microphone", clip.microphone.as_ref()),
+        ("mixed", clip.mixed.as_ref()),
     ];
     for (track, packets) in tracks {
         let Some(packets) = packets.map(|t| &t.packets) else {
@@ -177,13 +181,14 @@ impl Drop for Remux {
     }
 }
 
-/// `appsrc` per non-empty track (video, system, microphone) → `mp4mux` →
+/// `appsrc` per non-empty track (video, then audio) → `mp4mux` →
 /// `filesink location=out`.
 fn build(clip: Clip, out: &Path) -> Result<Remux, SaveError> {
     let feeds = [
         ("video_%u", None, Some(clip.video)),
         ("audio_%u", Some("System"), clip.system),
         ("audio_%u", Some("Microphone"), clip.microphone),
+        ("audio_%u", Some("Mixed"), clip.mixed),
     ];
     let mut remux = Remux {
         pipeline: gst::Pipeline::new(),
@@ -404,6 +409,7 @@ mod tests {
             video: track(video),
             system: Some(track(vec![packet(105, true), packet(115, true)])),
             microphone: None,
+            mixed: None,
         }
     }
 

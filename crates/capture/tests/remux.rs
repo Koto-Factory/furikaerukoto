@@ -26,6 +26,7 @@ fn clip() -> Clip {
         video: cut(video),
         system: Some(cut(audio(120, 5 * MS))),
         microphone: Some(cut(audio(120, 12 * MS))),
+        mixed: None,
     }
 }
 

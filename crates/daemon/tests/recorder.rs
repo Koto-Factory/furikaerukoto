@@ -9,7 +9,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::{TempDir, probe};
-use furikaerukoto_core::config::{Codec, Config, Resolution};
+use furikaerukoto_core::config::{AudioTracks, Codec, Config, Resolution};
 use furikaerukoto_core::recorder::{Recorder, SaveError};
 use furikaerukoto_core::status::State;
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
@@ -91,9 +91,11 @@ fn new_recorder_is_idle_and_cannot_save() {
 }
 
 #[test]
-fn records_and_saves_a_clip_with_three_titled_tracks() {
+fn separate_tracks_give_a_clip_with_three_titled_tracks() {
     let dir = TempDir::new("daemon-recorder-save");
-    let recorder = started(small_config(), dir.path());
+    let mut config = small_config();
+    config.audio.tracks = AudioTracks::Separate;
+    let recorder = started(config, dir.path());
     let status = recorder.status();
     assert_eq!(status.status.state(), State::Recording, "{status:?}");
     assert_eq!(status.status.last_error(), "");
@@ -123,6 +125,17 @@ fn records_and_saves_a_clip_with_three_titled_tracks() {
     );
     // Still recording after a save.
     assert_eq!(recorder.status().status.state(), State::Recording);
+}
+
+#[test]
+fn by_default_a_clip_has_one_mixed_audio_track() {
+    let dir = TempDir::new("daemon-recorder-mixed");
+    let recorder = started(small_config(), dir.path());
+    wait_for_buffer(&recorder, 2.0);
+    let p = probe(&save(&recorder).unwrap());
+    let codecs: Vec<String> = p.tracks.iter().map(common::Demuxed::codec).collect();
+    assert_eq!(codecs, ["video/x-h265", "audio/mpeg"]);
+    assert_eq!(p.tracks[1].title.as_deref(), Some("Mixed"));
 }
 
 #[test]
@@ -331,7 +344,7 @@ fn stop_drops_the_buffer_and_start_records_again() {
     wait_for_state(&recorder, State::Recording);
     wait_for_buffer(&recorder, 1.0);
     let p = probe(&save(&recorder).unwrap());
-    assert_eq!(p.tracks.len(), 3);
+    assert_eq!(p.tracks.len(), 2);
 }
 
 #[test]

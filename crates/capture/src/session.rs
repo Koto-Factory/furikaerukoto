@@ -14,7 +14,8 @@ use crate::gst::prelude::*;
 use crate::gst_app;
 use crate::packet::{GstPayload, sample_to_packet};
 use crate::pipeline::{
-    AudioRole, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_sink, describe,
+    AudioRole, MIX_BIN, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_out, audio_sink,
+    describe,
 };
 use crate::remux::{Clip, Track};
 
@@ -86,7 +87,7 @@ impl Capture {
     /// If the pipeline cannot be built or does not start.
     pub fn start(spec: PipelineSpec, buffer: ReplayConfig) -> Result<Self, CaptureError> {
         crate::init().map_err(|e| CaptureError::Build(e.to_string()))?;
-        let tracks = spec.audio.len();
+        let tracks = spec.audio_tracks().len();
         let shared = Arc::new(Shared {
             buffer: Arc::new(Mutex::new(ReplayBuffer::new(buffer, tracks))),
             caps: Mutex::new(vec![None; tracks + 1]),
@@ -142,9 +143,11 @@ impl Capture {
         stalled.then(|| STREAM_STALLED.to_owned())
     }
 
-    /// The audio tracks that failed since the (re)start, with the reason.
+    /// The audio sources that failed since the (re)start, with the reason;
+    /// also [`AudioRole::Mixed`] once a mixed track ended, with its last
+    /// source or because the mixer failed (ADR 0020).
     /// They don't end the capture (ADR 0021): clips have such a track up to
-    /// the failure, or not at all.
+    /// the failure, or not at all; a mixed one goes on with the other source.
     #[must_use]
     pub fn lost_audio(&self) -> Vec<(AudioRole, String)> {
         self.audio
@@ -170,7 +173,7 @@ impl Capture {
     /// The clip to save at `now` (running time): ADR 0002's selection, with
     /// the packets cloned out of the buffer (refcounts only, no bytes) so
     /// the lock is held for the copy of the references alone. Audio tracks
-    /// go to the clip's System and Microphone slots by their role.
+    /// go to the clip's slots by their role.
     ///
     /// # Errors
     /// [`SnapshotError`] if there is nothing to save yet.
@@ -208,14 +211,17 @@ impl Capture {
             video: track(Stream::Video, video)?,
             system: None,
             microphone: None,
+            mixed: None,
         };
+        let roles = self.spec.audio_tracks();
         for (i, packets) in audio.into_iter().enumerate() {
             if packets.is_empty() {
                 continue;
             }
-            let slot = match self.spec.audio[i].role() {
+            let slot = match roles[i] {
                 AudioRole::System => &mut clip.system,
                 AudioRole::Microphone => &mut clip.microphone,
+                AudioRole::Mixed => &mut clip.mixed,
             };
             *slot = Some(track(Stream::Audio(i), packets)?);
         }
@@ -239,7 +245,7 @@ impl Capture {
     }
 
     fn stop(&self) {
-        self.audio.iter().for_each(|b| b.stop(&self.pipeline));
+        AudioBranch::stop_all(&self.audio, &self.pipeline);
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
@@ -307,20 +313,30 @@ fn build(
         .map_err(|_| CaptureError::Build("description is not a pipeline".into()))?;
     pipeline.use_clock(Some(&gst::SystemClock::obtain()));
     connect(&pipeline, VIDEO_SINK, Stream::Video, shared, None)?;
+    let branch = |name: &str, role| {
+        let bin = pipeline
+            .by_name(name)
+            .ok_or_else(|| CaptureError::Build(format!("no bin named {name}")))?;
+        Ok(AudioBranch::new(bin, role))
+    };
     let mut audio = Vec::new();
     for (i, source) in spec.audio.iter().enumerate() {
-        let bin = pipeline
-            .by_name(&audio_bin(i))
-            .ok_or_else(|| CaptureError::Build(format!("no bin named {}", audio_bin(i))))?;
-        let branch = AudioBranch::new(bin, source.role());
-        connect(
-            &pipeline,
-            &audio_sink(i),
-            Stream::Audio(i),
-            shared,
-            Some(&branch),
-        )?;
-        audio.push(branch);
+        audio.push(branch(&audio_bin(i), source.role())?);
+    }
+    if spec.mixes() {
+        let mixer = branch(MIX_BIN, AudioRole::Mixed)?;
+        mixer.mix(&audio);
+        for (i, source) in audio.iter().enumerate() {
+            end_with_its_stream(&pipeline, &audio_out(i), source)?;
+        }
+        // First, so it is also stopped first: a source may be waiting in it.
+        audio.insert(0, mixer);
+    }
+    // Without a mixer every branch has its own track; with one, only the
+    // mixer does.
+    for (i, branch) in audio.iter().take(spec.audio_tracks().len()).enumerate() {
+        let stream = Stream::Audio(i);
+        connect(&pipeline, &audio_sink(i), stream, shared, Some(branch))?;
     }
     let vsrc = pipeline
         .by_name("vsrc")
@@ -381,6 +397,31 @@ fn build(
         gst::BusSyncReply::Drop
     });
     Ok((pipeline, audio))
+}
+
+/// Ends `source` when the element `name`, its last one, passes on an end of
+/// stream. The mixer runs on without a word then, unlike an appsink.
+fn end_with_its_stream(
+    pipeline: &gst::Pipeline,
+    name: &str,
+    source: &Arc<AudioBranch>,
+) -> Result<(), CaptureError> {
+    let pad = pipeline
+        .by_name(name)
+        .and_then(|e| e.static_pad("src"))
+        .ok_or_else(|| CaptureError::Build(format!("no audio output named {name}")))?;
+    let source = Arc::downgrade(source);
+    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        if info
+            .event()
+            .is_some_and(|e| e.type_() == gst::EventType::Eos)
+            && let Some(source) = source.upgrade()
+        {
+            source.fail("the audio stream ended");
+        }
+        gst::PadProbeReturn::Ok
+    });
+    Ok(())
 }
 
 /// One log line on the video input's memory path (ADR 0017).
@@ -548,6 +589,7 @@ mod tests {
                     role,
                 })
                 .collect(),
+            mix: false,
         }
     }
 
@@ -766,9 +808,21 @@ mod tests {
 
     #[test]
     fn audio_source_that_hangs_delays_neither_start_nor_stop() {
+        hanging_microphone("separate", spec_with_mic, assert_still_capturing);
+    }
+
+    #[test]
+    fn mix_does_not_wait_for_a_source_that_hangs() {
+        hanging_microphone("mixed", mixed_with, |capture| {
+            assert_mix_goes_on(capture);
+        });
+    }
+
+    fn hanging_microphone(name: &str, spec: fn(&'static str) -> PipelineSpec, check: fn(&Capture)) {
         // Opening a FIFO nobody writes to blocks, as pipewiresrc does for
         // 30 s when nothing links it.
-        let dir = std::env::temp_dir().join(format!("furikaerukoto-fifo-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("furikaerukoto-fifo-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fifo = dir.join("mic");
         let made = std::process::Command::new("mkfifo").arg(&fifo).status();
@@ -778,10 +832,10 @@ mod tests {
         // On a thread, so a hang fails the test instead of blocking it.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let capture = Capture::start(spec_with_mic(source.leak()), config()).unwrap();
+            let capture = Capture::start(spec(source.leak()), config()).unwrap();
             tx.send("started").unwrap();
             sleep(Duration::from_millis(1500));
-            assert_still_capturing(&capture);
+            check(&capture);
             tx.send("captured").unwrap();
             drop(capture);
             tx.send("stopped").unwrap();
@@ -815,6 +869,282 @@ mod tests {
             }
         };
         assert!(!reason.contains("/nonexistent"), "{reason}");
+    }
+
+    /// 440 Hz as system audio mixed with `source` as the microphone.
+    fn mixed_with(source: &'static str) -> PipelineSpec {
+        PipelineSpec {
+            mix: true,
+            ..spec_with_mic(source)
+        }
+    }
+
+    /// A healthy microphone at 880 Hz.
+    const MIC: &str = "audiotestsrc name=mic is-live=true freq=880";
+
+    /// Left channel of `track` at 48 kHz.
+    fn decode(track: &Track) -> Vec<f32> {
+        let p = gst::parse::launch(
+            "appsrc name=in format=time ! avdec_aac ! audioconvert \
+             ! audio/x-raw,format=F32LE,channels=2,layout=interleaved ! appsink name=out sync=false",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let src: gst_app::AppSrc = p.by_name("in").unwrap().downcast().unwrap();
+        src.set_max_bytes(0);
+        src.set_caps(Some(&track.caps));
+        p.set_state(gst::State::Playing).unwrap();
+        for packet in &track.packets {
+            // A new buffer, without the encoder's clipping metadata: with
+            // GStreamer 1.28.10 it makes avdec_aac skip everything. mp4mux
+            // doesn't store it.
+            let bytes = packet.payload.0.map_readable().unwrap().to_vec();
+            let mut buffer = gst::Buffer::from_slice(bytes);
+            let b = buffer.get_mut().unwrap();
+            b.set_pts(gst::ClockTime::from_nseconds(packet.pts));
+            b.set_duration(gst::ClockTime::from_nseconds(packet.duration));
+            src.push_buffer(buffer).unwrap();
+        }
+        src.end_of_stream().unwrap();
+        let out: gst_app::AppSink = p.by_name("out").unwrap().downcast().unwrap();
+        let mut samples = Vec::new();
+        while let Ok(sample) = out.pull_sample() {
+            let map = sample.buffer().unwrap().map_readable().unwrap();
+            samples.extend(
+                map.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])),
+            );
+        }
+        p.set_state(gst::State::Null).unwrap();
+        samples
+    }
+
+    /// Amplitude of `freq` in each 100 ms of `samples`.
+    #[allow(clippy::cast_precision_loss)]
+    fn tone(samples: &[f32], freq: f32) -> Vec<f32> {
+        samples
+            .as_chunks::<4800>()
+            .0
+            .iter()
+            .map(|chunk| {
+                let (mut re, mut im) = (0.0, 0.0);
+                for (n, s) in chunk.iter().enumerate() {
+                    let a = std::f32::consts::TAU * freq * n as f32 / 48_000.0;
+                    re += s * a.cos();
+                    im += s * a.sin();
+                }
+                2.0 * re.hypot(im) / 4800.0
+            })
+            .collect()
+    }
+
+    fn present(amplitude: f32) -> bool {
+        (0.7..0.9).contains(&amplitude)
+    }
+
+    fn mixed_clip(capture: &Capture) -> Track {
+        let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
+        assert!(clip.system.is_none() && clip.microphone.is_none());
+        clip.mixed.expect("a mixed track")
+    }
+
+    /// AAC packets back to back, as MP4 players play them.
+    fn assert_no_holes(track: &Track) {
+        for w in track.packets.windows(2) {
+            let gap = w[1].pts.abs_diff(w[0].end());
+            assert!(gap < 1_000_000, "{gap} ns between packets");
+        }
+    }
+
+    /// The mix reaches the present and has system audio throughout.
+    fn assert_mix_goes_on(capture: &Capture) -> Vec<f32> {
+        assert_eq!(capture.error(), None);
+        let now = capture.running_time().unwrap();
+        let track = mixed_clip(capture);
+        let end = track.packets.last().unwrap().end();
+        assert!(now < end + SECOND / 2, "mix at {end}, now {now}");
+        assert_no_holes(&track);
+        let samples = decode(&track);
+        let system = tone(&samples, 440.0);
+        let inner = &system[2..system.len() - 1];
+        assert!(inner.iter().all(|&a| present(a)), "{system:?}");
+        samples
+    }
+
+    #[test]
+    fn mix_has_both_sources_in_one_track() {
+        let capture = Capture::start(mixed_with(MIC), config()).unwrap();
+        sleep(Duration::from_millis(2500));
+        assert_eq!(capture.buffer().lock().unwrap().audio_tracks(), 1);
+        assert_eq!(capture.lost_audio(), []);
+        assert_eq!(capture.dropped(), 0);
+        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
+        assert!(mic.len() > 15);
+        let inner = &mic[3..mic.len() - 1];
+        assert!(inner.iter().all(|&a| present(a)), "{mic:?}");
+        // As close to the first video frame as an unmixed track.
+        let buffer = capture.buffer();
+        let b = buffer.lock().unwrap();
+        let (video, audio) = (
+            b.video().first_pts().unwrap(),
+            b.audio(0).unwrap().first_pts().unwrap(),
+        );
+        assert!(
+            audio >= video && audio - video < SECOND,
+            "{audio} vs {video}"
+        );
+    }
+
+    /// When a click made every second is heard, by the timestamps of the
+    /// track, relative to when the source made it.
+    fn click_delay(mix: bool) -> f64 {
+        let capture = Capture::start(
+            PipelineSpec {
+                mix,
+                ..spec_with_mic("audiotestsrc name=mic is-live=true wave=silence")
+            },
+            config(),
+        )
+        .unwrap();
+        let source = capture.pipeline.by_name("asrc0").unwrap();
+        source.set_property_from_str("wave", "ticks");
+        let first = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&first);
+        let pad = source.static_pad("src").unwrap();
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            // Ticks fall on whole seconds since the first sample.
+            if let Some(b) = info.buffer() {
+                lock(&seen).get_or_insert_with(|| b.pts().unwrap().nseconds());
+            }
+            gst::PadProbeReturn::Ok
+        });
+        sleep(Duration::from_millis(3200));
+        let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
+        let track = if mix { clip.mixed } else { clip.system }.unwrap();
+        let samples = decode(&track);
+        // Skip the start: the wave was still a sine there.
+        let from = 48_000;
+        let click = from + samples[from..].iter().position(|s| s.abs() > 0.2).unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let heard = track.packets[0].pts as f64 / 1e9 + click as f64 / 48_000.0;
+        #[allow(clippy::cast_precision_loss)]
+        let made = lock(&first).unwrap() as f64 / 1e9;
+        (heard - made).rem_euclid(1.0)
+    }
+
+    #[test]
+    fn mixing_does_not_shift_the_audio() {
+        let (separate, mixed) = (click_delay(false), click_delay(true));
+        eprintln!("click delay: separate {separate:.4} s, mixed {mixed:.4} s");
+        assert!((separate - mixed).abs() < 0.010, "{separate} {mixed}");
+    }
+
+    #[test]
+    fn mix_survives_a_source_that_fails_at_start() {
+        let capture = Capture::start(mixed_with(NO_SOURCE), config()).unwrap();
+        sleep(Duration::from_millis(2500));
+        assert_mix_goes_on(&capture);
+        let lost = capture.lost_audio();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].0, AudioRole::Microphone);
+    }
+
+    #[test]
+    fn mix_survives_a_source_that_fails_later() {
+        let capture = Capture::start(
+            mixed_with("audiotestsrc is-live=true freq=880 ! identity error-after=60"),
+            config(),
+        )
+        .unwrap();
+        sleep(Duration::from_millis(4000));
+        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
+        assert!(present(mic[5]), "{mic:?}");
+        assert!(mic[mic.len() - 3] < 0.01, "{mic:?}");
+        assert_eq!(capture.lost_audio().len(), 1);
+    }
+
+    #[test]
+    fn mix_goes_on_while_a_source_stalls_and_takes_it_back() {
+        let capture = Capture::start(mixed_with(MIC), config()).unwrap();
+        sleep(Duration::from_millis(1500));
+        let pad = capture.pipeline.by_name("mic").unwrap();
+        let pad = pad.static_pad("src").unwrap();
+        let stall = pad
+            .add_probe(gst::PadProbeType::BUFFER, |_, _| gst::PadProbeReturn::Drop)
+            .unwrap();
+        sleep(Duration::from_millis(1500));
+        assert_mix_goes_on(&capture);
+        pad.remove_probe(stall);
+        sleep(Duration::from_millis(1500));
+        assert_eq!(capture.lost_audio(), []);
+        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
+        let silent = mic.iter().filter(|&&a| a < 0.01).count();
+        assert!((12..=17).contains(&silent), "{mic:?}");
+        assert!(present(mic[5]) && present(mic[mic.len() - 3]), "{mic:?}");
+    }
+
+    #[test]
+    fn mix_without_any_source_is_no_track() {
+        let mut s = mixed_with(NO_SOURCE);
+        s.audio[0] = AudioSource::Custom(NO_SOURCE, AudioRole::System);
+        let capture = Capture::start(s, config()).unwrap();
+        sleep(Duration::from_millis(1500));
+        assert_eq!(capture.error(), None);
+        let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
+        assert!(clip.mixed.is_none());
+    }
+
+    #[test]
+    fn mix_ends_with_its_last_source() {
+        let mut s = mixed_with(DYING_SOURCE);
+        s.audio[0] = AudioSource::Custom(DYING_SOURCE, AudioRole::System);
+        let capture = Capture::start(s, config()).unwrap();
+        sleep(Duration::from_millis(3000));
+        assert_eq!(capture.error(), None);
+        let roles: Vec<_> = capture.lost_audio().into_iter().map(|l| l.0).collect();
+        assert_eq!(
+            roles,
+            [AudioRole::Mixed, AudioRole::System, AudioRole::Microphone]
+        );
+        // The part before is kept; no silence is recorded after it.
+        let end = mixed_clip(&capture).packets.last().unwrap().end();
+        assert!(end < 2 * SECOND, "ends at {end}");
+    }
+
+    #[test]
+    fn mix_notices_sources_that_end() {
+        const ENDING: &str = "audiotestsrc is-live=true freq=880 num-buffers=30";
+        let capture = Capture::start(mixed_with(ENDING), config()).unwrap();
+        sleep(Duration::from_millis(2500));
+        assert_mix_goes_on(&capture);
+        let ended = "the audio stream ended".to_owned();
+        assert_eq!(capture.lost_audio(), [(AudioRole::Microphone, ended)]);
+
+        let mut s = mixed_with(ENDING);
+        s.audio[0] = AudioSource::Custom(ENDING, AudioRole::System);
+        let capture = Capture::start(s, config()).unwrap();
+        sleep(Duration::from_millis(2500));
+        assert_eq!(capture.lost_audio().len(), 3);
+        let end = mixed_clip(&capture).packets.last().unwrap().end();
+        assert!(end < 2 * SECOND, "ends at {end}");
+    }
+
+    #[test]
+    fn stopping_and_restarting_a_mix_loses_no_source() {
+        let mut capture = Capture::start(mixed_with(MIC), config()).unwrap();
+        for _ in 0..5 {
+            sleep(Duration::from_millis(400));
+            let branches = capture.audio.clone();
+            capture.restart().unwrap();
+            assert!(branches.iter().all(|b| b.failure().is_none()));
+        }
+        sleep(Duration::from_millis(2000));
+        assert_eq!(capture.lost_audio(), []);
+        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
+        assert!(present(mic[mic.len() - 3]), "{mic:?}");
     }
 
     #[test]

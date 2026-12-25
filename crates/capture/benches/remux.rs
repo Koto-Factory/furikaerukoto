@@ -114,6 +114,7 @@ fn snapshot(caps: &[gst::Caps], streams: &[VecDeque<GstPacket>]) -> Clip {
         video: track(0),
         system: Some(track(1)),
         microphone: Some(track(2)),
+        mixed: None,
     }
 }
 

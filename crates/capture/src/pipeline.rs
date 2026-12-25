@@ -49,13 +49,15 @@ impl Encoder {
 }
 
 /// What an audio track holds; decides its place and title in the clip
-/// (ADR 0003: track 2 "System", track 3 "Microphone").
+/// (ADR 0007, ADR 0020).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioRole {
     /// What you hear.
     System,
     /// Your voice.
     Microphone,
+    /// Every source in one track. No [`AudioSource`] has this role.
+    Mixed,
 }
 
 /// Where an audio track comes from.
@@ -107,8 +109,29 @@ pub struct PipelineSpec {
     /// Output size; `None` keeps the captured size. Scaling keeps the
     /// aspect ratio and adds black borders if needed.
     pub scale: Option<(u32, u32)>,
-    /// Audio tracks in clip order (ADR 0003: system, microphone).
+    /// Audio sources in clip order (system, microphone).
     pub audio: Vec<AudioSource>,
+    /// Mix the sources into one track (ADR 0020). A single source is never
+    /// mixed: it keeps its own track and title.
+    pub mix: bool,
+}
+
+impl PipelineSpec {
+    /// Whether the pipeline has a mixer.
+    #[must_use]
+    pub fn mixes(&self) -> bool {
+        self.mix && self.audio.len() > 1
+    }
+
+    /// What each audio track of the capture holds, in clip order.
+    #[must_use]
+    pub fn audio_tracks(&self) -> Vec<AudioRole> {
+        if self.mixes() {
+            vec![AudioRole::Mixed]
+        } else {
+            self.audio.iter().map(|a| a.role()).collect()
+        }
+    }
 }
 
 /// AAC bitrate per track (ADR 0003).
@@ -123,11 +146,27 @@ pub fn audio_sink(i: usize) -> String {
     format!("audio{i}")
 }
 
-/// Name of the bin holding audio track `i`, source to `appsink` (ADR 0021).
+/// Name of the bin of audio source `i` (ADR 0021): source to `appsink`, or
+/// up to the mixer (ADR 0020).
 #[must_use]
 pub fn audio_bin(i: usize) -> String {
     format!("abin{i}")
 }
+
+/// Name of the last element of source `i` before the mixer (ADR 0020).
+#[must_use]
+pub fn audio_out(i: usize) -> String {
+    format!("aout{i}")
+}
+
+/// Name of the bin with the mixer, its encoder and `appsink` (ADR 0020).
+pub const MIX_BIN: &str = "abinmix";
+
+/// How long the mixer waits for a source that is late before it goes on
+/// without it. Must exceed the longest `PipeWire` period (8192 samples,
+/// 171 ms), or a slow but healthy source would lose samples. Costs nothing
+/// while every source delivers.
+const MIX_LATENCY_NS: u64 = 200_000_000;
 
 /// Caps a `PipeWire` video stream may have: DMA-BUF first (zero-copy into
 /// VA-API), system memory second, for streams whose DMA-BUFs the GPU can't
@@ -233,32 +272,61 @@ pub fn describe(spec: &PipelineSpec) -> String {
             #[cfg(test)]
             AudioSource::Custom(source, _) => (*source).to_owned(),
         };
+        d += &if spec.mixes() {
+            format!(
+                " ( name={} {source} ! queue ! {AUDIO_NORMALISE} \
+                 ! capsfilter name={} caps=audio/x-raw,format=F32LE )",
+                audio_bin(i),
+                audio_out(i)
+            )
+        } else {
+            format!(
+                " ( name={} {source} ! queue ! {} )",
+                audio_bin(i),
+                audio_encode_chain(i)
+            )
+        };
+    }
+    if spec.mixes() {
+        // force-live and the latency keep a source that delivers nothing
+        // from holding up the others. The output starts with the first
+        // sample of any source, not at running time zero.
         d += &format!(
-            " ( name={} {source} ! queue ! {} )",
-            audio_bin(i),
-            audio_encode_chain(i)
+            " ( name={MIX_BIN} audiomixer name=amix force-live=true latency={MIX_LATENCY_NS} \
+             start-time-selection=first ! audio/x-raw,format=F32LE,rate=48000,channels=2 \
+             ! audioconvert ! {} )",
+            audio_encode(0)
         );
+        for i in 0..spec.audio.len() {
+            d += &format!(" {}. ! amix.", audio_out(i));
+        }
     }
     d
 }
 
-/// Raw audio of track `i` to its `appsink`: 48 kHz stereo, gaps filled
-/// with silence, AAC. A gap (default device switched, source stalled)
-/// would otherwise become a hole in the AAC timestamps, and MP4 players
-/// play AAC samples back to back, so everything after it would be out of
-/// sync (#13). Drift between timestamps and sample count is corrected once
-/// it reaches 10 ms, under one AAC frame (ADR 0002); `PipeWire`'s
-/// timestamps stayed within 0.05 ms of the sample count over 20 s here, so
-/// jitter doesn't trigger it; clock drift does, every few minutes at tens
-/// of ppm, by 10 ms each time.
-#[must_use]
-pub fn audio_encode_chain(i: usize) -> String {
+/// Raw audio as every source is brought to: 48 kHz stereo, gaps filled with
+/// silence. A gap (default device switched, source stalled) would otherwise
+/// become a hole in the AAC timestamps, and MP4 players play AAC samples
+/// back to back, so everything after it would be out of sync (#13). Drift
+/// between timestamps and sample count is corrected once it reaches 10 ms,
+/// under one AAC frame (ADR 0002); `PipeWire`'s timestamps stayed within
+/// 0.05 ms of the sample count over 20 s here, so jitter doesn't trigger it;
+/// clock drift does, every few minutes at tens of ppm, by 10 ms each time.
+const AUDIO_NORMALISE: &str = "audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 \
+     ! audiorate tolerance=10000000 skip-to-first=true";
+
+/// AAC encoder of track `i` to its `appsink`.
+fn audio_encode(i: usize) -> String {
     format!(
-        "audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 \
-         ! audiorate tolerance=10000000 skip-to-first=true ! avenc_aac name=aenc{i} bitrate={AAC_BITRATE} \
-         ! aacparse ! appsink name={} sync=false",
+        "avenc_aac name=aenc{i} bitrate={AAC_BITRATE} ! aacparse ! appsink name={} sync=false",
         audio_sink(i)
     )
+}
+
+/// Raw audio of track `i` to its `appsink`, without a mixer.
+#[must_use]
+pub fn audio_encode_chain(i: usize) -> String {
+    format!("{AUDIO_NORMALISE} ! {}", audio_encode(i))
 }
 
 #[cfg(test)]
@@ -279,6 +347,7 @@ mod tests {
             gop_frames: 60,
             bitrate_kbps: 2000,
             scale: None,
+            mix: false,
             audio: vec![
                 AudioSource::Test {
                     freq: 440,
@@ -301,6 +370,7 @@ mod tests {
             bitrate_kbps: 40_000,
             scale: None,
             audio: vec![AudioSource::SystemMonitor, AudioSource::Microphone],
+            mix: false,
         }
     }
 
@@ -615,5 +685,55 @@ mod tests {
         // ADR 0002: drift < 1 AAC frame (21.3 ms); audiorate's default
         // tolerance of 40 ms would let it reach 40 ms.
         assert!(audio_encode_chain(0).contains("audiorate tolerance=10000000 skip-to-first=true"));
+    }
+
+    fn mixed(spec: PipelineSpec) -> PipelineSpec {
+        PipelineSpec { mix: true, ..spec }
+    }
+
+    #[test]
+    fn two_sources_mix_into_one_track() {
+        let spec = mixed(test_spec());
+        assert_eq!(spec.audio_tracks(), [AudioRole::Mixed]);
+        let p = build(&spec);
+        assert!(p.by_name("audio0").is_some());
+        assert!(p.by_name("audio1").is_none(), "one encoder, one sink");
+        assert!(p.by_name("aenc1").is_none());
+        let mixer = p.by_name("amix").unwrap();
+        assert_eq!(mixer.sink_pads().len(), 2);
+        assert!(mixer.sink_pads().iter().all(gst::Pad::is_linked));
+        assert!(mixer.property::<bool>("force-live"));
+    }
+
+    #[test]
+    fn sources_are_not_mixed_when_separate_or_alone() {
+        assert_eq!(
+            test_spec().audio_tracks(),
+            [AudioRole::System, AudioRole::Microphone]
+        );
+        let mut alone = mixed(test_spec());
+        alone.audio.remove(0);
+        assert_eq!(alone.audio_tracks(), [AudioRole::Microphone]);
+        // Exactly the pipeline of a separate track.
+        let separate = PipelineSpec {
+            mix: false,
+            ..alone.clone()
+        };
+        assert_eq!(describe(&alone), describe(&separate));
+        assert!(build(&alone).by_name("amix").is_none());
+        let none = PipelineSpec {
+            audio: vec![],
+            ..mixed(test_spec())
+        };
+        assert!(none.audio_tracks().is_empty());
+    }
+
+    #[test]
+    fn mixed_gaps_are_filled_per_source() {
+        let d = describe(&mixed(production_spec()));
+        let mixer = d.find("audiomixer").unwrap();
+        let rates: Vec<_> = d.match_indices("audiorate").map(|(i, _)| i).collect();
+        assert_eq!(rates.len(), 2);
+        assert!(rates.iter().all(|&i| i < mixer), "{d}");
     }
 }

@@ -29,6 +29,7 @@ fn spec(encoder: Encoder, audio: &[AudioRole]) -> PipelineSpec {
             .iter()
             .map(|&role| AudioSource::Test { freq: 440, role })
             .collect(),
+        mix: false,
     }
 }
 
