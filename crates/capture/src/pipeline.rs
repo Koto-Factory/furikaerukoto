@@ -46,6 +46,43 @@ impl Encoder {
     pub fn is_h264(self) -> bool {
         matches!(self, Self::VaH264 | Self::OpenH264)
     }
+
+    /// The `GStreamer` element.
+    #[must_use]
+    pub fn element(self) -> &'static str {
+        match self {
+            Self::VaH265 => "vah265enc",
+            Self::VaH264 => "vah264enc",
+            Self::X265 => "x265enc",
+            Self::OpenH264 => "openh264enc",
+        }
+    }
+}
+
+/// Why `encoder` cannot be used, in words the tray can show, if it is a GPU
+/// encoder and `available` doesn't know its element (ADR 0023). `VA-API`
+/// elements only exist when the GPU and its driver offer them.
+#[must_use]
+pub fn missing_gpu_encoder(encoder: Encoder, available: impl Fn(&str) -> bool) -> Option<String> {
+    let (name, other, other_codec) = match encoder {
+        Encoder::VaH265 => ("HEVC", Encoder::VaH264, "h264"),
+        Encoder::VaH264 => ("H.264", Encoder::VaH265, "hevc"),
+        Encoder::X265 | Encoder::OpenH264 => return None,
+    };
+    if available(encoder.element()) {
+        None
+    } else if available(other.element()) {
+        Some(format!(
+            "this GPU or its driver offers no {name} encoder; \
+             try codec = \"{other_codec}\" under [video] in config.toml"
+        ))
+    } else {
+        Some(
+            "this GPU or its driver offers neither HEVC nor H.264 encoding, \
+             or GStreamer's VA-API plugin is not installed"
+                .to_owned(),
+        )
+    }
 }
 
 /// What an audio track holds; decides its place and title in the clip
@@ -227,11 +264,7 @@ pub fn describe(spec: &PipelineSpec) -> String {
         Encoder::VaH265 | Encoder::VaH264 => format!(
             "vapostproc{borders} ! video/x-raw(memory:VAMemory),format=NV12{size} \
              ! {} name=venc rate-control=cbr bitrate={kbps} b-frames=0 key-int-max={gop}",
-            if spec.encoder == Encoder::VaH264 {
-                "vah264enc"
-            } else {
-                "vah265enc"
-            }
+            spec.encoder.element()
         ),
         Encoder::X265 | Encoder::OpenH264 => {
             let scale = if spec.scale.is_some() {
@@ -505,6 +538,49 @@ mod tests {
         );
         assert!(d.contains("video/x-raw(memory:VAMemory),format=NV12"));
         assert!(d.contains("h264parse ! video/x-h264,stream-format=avc,alignment=au"));
+    }
+
+    #[test]
+    fn missing_gpu_encoder_suggests_the_other_codec() {
+        assert_eq!(
+            missing_gpu_encoder(Encoder::VaH265, |e| e == "vah264enc").as_deref(),
+            Some(
+                "this GPU or its driver offers no HEVC encoder; \
+                 try codec = \"h264\" under [video] in config.toml"
+            )
+        );
+        assert_eq!(
+            missing_gpu_encoder(Encoder::VaH264, |e| e == "vah265enc").as_deref(),
+            Some(
+                "this GPU or its driver offers no H.264 encoder; \
+                 try codec = \"hevc\" under [video] in config.toml"
+            )
+        );
+    }
+
+    #[test]
+    fn no_gpu_encoder_at_all_suggests_no_codec() {
+        for encoder in [Encoder::VaH265, Encoder::VaH264] {
+            let reason = missing_gpu_encoder(encoder, |_| false).expect("missing");
+            assert!(reason.contains("neither HEVC nor H.264"), "{reason}");
+            assert!(!reason.contains("codec ="), "{reason}");
+        }
+    }
+
+    #[test]
+    fn an_encoder_that_is_there_is_not_missing() {
+        assert_eq!(
+            missing_gpu_encoder(Encoder::VaH265, |e| e == "vah265enc"),
+            None
+        );
+        assert_eq!(
+            missing_gpu_encoder(Encoder::VaH264, |e| e == "vah264enc"),
+            None
+        );
+        // Not the GPU's fault: these keep GStreamer's own message.
+        for encoder in [Encoder::X265, Encoder::OpenH264] {
+            assert_eq!(missing_gpu_encoder(encoder, |_| false), None);
+        }
     }
 
     #[test]
