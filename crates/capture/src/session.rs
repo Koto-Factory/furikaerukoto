@@ -2,17 +2,20 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use furikaerukoto_core::packet::Nanos;
 use furikaerukoto_core::replay::{ReplayBuffer, ReplayConfig};
 
+use crate::audio_branch::AudioBranch;
 use crate::gst;
 use crate::gst::prelude::*;
 use crate::gst_app;
 use crate::packet::{GstPayload, sample_to_packet};
-use crate::pipeline::{AudioRole, PipelineSpec, VIDEO_SINK, VideoSource, audio_sink, describe};
+use crate::pipeline::{
+    AudioRole, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_sink, describe,
+};
 use crate::remux::{Clip, Track};
 
 /// A stream of the capture.
@@ -71,6 +74,7 @@ pub type SharedBuffer = Arc<Mutex<ReplayBuffer<GstPayload>>>;
 pub struct Capture {
     spec: PipelineSpec,
     pipeline: gst::Pipeline,
+    audio: Vec<Arc<AudioBranch>>,
     shared: Arc<Shared>,
     stall_timeout: Duration,
 }
@@ -91,11 +95,12 @@ impl Capture {
             last_video: Mutex::new(None),
             started: Mutex::new(Instant::now()),
         });
-        let pipeline = build(&spec, &shared)?;
-        play(&pipeline, &shared)?;
+        let (pipeline, audio) = build(&spec, &shared)?;
+        play(&pipeline, &audio, &shared)?;
         Ok(Self {
             spec,
             pipeline,
+            audio,
             shared,
             stall_timeout: STALL_TIMEOUT,
         })
@@ -135,6 +140,17 @@ impl Capture {
             }
         };
         stalled.then(|| STREAM_STALLED.to_owned())
+    }
+
+    /// The audio tracks that failed since the (re)start, with the reason.
+    /// They don't end the capture (ADR 0021): clips have such a track up to
+    /// the failure, or not at all.
+    #[must_use]
+    pub fn lost_audio(&self) -> Vec<(AudioRole, String)> {
+        self.audio
+            .iter()
+            .filter_map(|b| Some((b.role(), b.failure()?)))
+            .collect()
     }
 
     /// How long without a video packet counts as a stall (default
@@ -212,20 +228,25 @@ impl Capture {
     /// # Errors
     /// As [`Capture::start`].
     pub fn restart(&mut self) -> Result<(), CaptureError> {
-        let _ = self.pipeline.set_state(gst::State::Null);
+        self.stop();
         lock(&self.shared.buffer).clear();
         lock(&self.shared.caps).fill(None);
         *lock(&self.shared.error) = None;
         *lock(&self.shared.last_video) = None;
         *lock(&self.shared.started) = Instant::now();
-        self.pipeline = build(&self.spec, &self.shared)?;
-        play(&self.pipeline, &self.shared)
+        (self.pipeline, self.audio) = build(&self.spec, &self.shared)?;
+        play(&self.pipeline, &self.audio, &self.shared)
+    }
+
+    fn stop(&self) {
+        self.audio.iter().for_each(|b| b.stop(&self.pipeline));
+        let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
+        self.stop();
     }
 }
 
@@ -274,16 +295,32 @@ fn index(stream: Stream) -> usize {
 }
 
 /// Parses the description, forces the monotonic system clock (ADR 0002),
-/// connects the appsinks and records the first bus error.
-fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, CaptureError> {
+/// connects the appsinks and records the first bus error. An error inside
+/// an audio branch ends only that branch (ADR 0021).
+fn build(
+    spec: &PipelineSpec,
+    shared: &Arc<Shared>,
+) -> Result<(gst::Pipeline, Vec<Arc<AudioBranch>>), CaptureError> {
     let pipeline = gst::parse::launch(&describe(spec))
         .map_err(|e| CaptureError::Build(e.to_string()))?
         .downcast::<gst::Pipeline>()
         .map_err(|_| CaptureError::Build("description is not a pipeline".into()))?;
     pipeline.use_clock(Some(&gst::SystemClock::obtain()));
-    connect(&pipeline, VIDEO_SINK, Stream::Video, shared)?;
-    for i in 0..spec.audio.len() {
-        connect(&pipeline, &audio_sink(i), Stream::Audio(i), shared)?;
+    connect(&pipeline, VIDEO_SINK, Stream::Video, shared, None)?;
+    let mut audio = Vec::new();
+    for (i, source) in spec.audio.iter().enumerate() {
+        let bin = pipeline
+            .by_name(&audio_bin(i))
+            .ok_or_else(|| CaptureError::Build(format!("no bin named {}", audio_bin(i))))?;
+        let branch = AudioBranch::new(bin, source.role());
+        connect(
+            &pipeline,
+            &audio_sink(i),
+            Stream::Audio(i),
+            shared,
+            Some(&branch),
+        )?;
+        audio.push(branch);
     }
     let vsrc = pipeline
         .by_name("vsrc")
@@ -306,11 +343,20 @@ fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, Cap
     let weak = Arc::downgrade(shared);
     let vsrc = vsrc.downgrade();
     let vsrc_pad = vsrc_pad.downgrade();
+    let branches: Vec<_> = audio.iter().map(Arc::downgrade).collect();
     bus.set_sync_handler(move |_, message| {
         let reason = match message.view() {
             gst::MessageView::Error(e) => {
                 let debug = e.debug().map(|d| format!(" ({d})")).unwrap_or_default();
                 let reason = format!("{}{debug}", e.error());
+                let branch = message.src().and_then(|src| {
+                    let mut live = branches.iter().filter_map(Weak::upgrade);
+                    live.find(|b| b.contains(src))
+                });
+                if let Some(branch) = branch {
+                    branch.fail(&reason);
+                    return gst::BusSyncReply::Drop;
+                }
                 let from_vsrc = vsrc
                     .upgrade()
                     .is_some_and(|v| message.src() == Some(v.upcast_ref::<gst::Object>()));
@@ -334,7 +380,7 @@ fn build(spec: &PipelineSpec, shared: &Arc<Shared>) -> Result<gst::Pipeline, Cap
         }
         gst::BusSyncReply::Drop
     });
-    Ok(pipeline)
+    Ok((pipeline, audio))
 }
 
 /// One log line on the video input's memory path (ADR 0017).
@@ -375,8 +421,14 @@ pub fn video_error(reason: &str, negotiated: bool) -> String {
     }
 }
 
-/// Sets PLAYING and waits until it is reached or failed.
-fn play(pipeline: &gst::Pipeline, shared: &Shared) -> Result<(), CaptureError> {
+/// Sets video PLAYING and waits until it is reached or failed, then starts
+/// the audio branches without waiting for them. Their first packets may be a
+/// fraction of a second younger than the video's.
+fn play(
+    pipeline: &gst::Pipeline,
+    audio: &[Arc<AudioBranch>],
+    shared: &Shared,
+) -> Result<(), CaptureError> {
     let failed = |what: String| {
         let _ = pipeline.set_state(gst::State::Null);
         CaptureError::Start(lock(&shared.error).clone().unwrap_or(what))
@@ -386,27 +438,40 @@ fn play(pipeline: &gst::Pipeline, shared: &Shared) -> Result<(), CaptureError> {
         .map_err(|e| failed(e.to_string()))?;
     let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
     result.map_err(|e| failed(e.to_string()))?;
+    // Not earlier, so a failed start leaves no branch behind.
+    audio.iter().for_each(|b| b.start(pipeline));
     Ok(())
 }
 
-/// Pushes every sample of the appsink `name` into the ring buffer.
+/// Pushes every sample of the appsink `name` into the ring buffer, for an
+/// audio stream as long as its `branch` is live.
 fn connect(
     pipeline: &gst::Pipeline,
     name: &str,
     stream: Stream,
     shared: &Arc<Shared>,
+    branch: Option<&Arc<AudioBranch>>,
 ) -> Result<(), CaptureError> {
     let sink = pipeline
         .by_name(name)
         .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
         .ok_or_else(|| CaptureError::Build(format!("no appsink named {name}")))?;
+    if branch.is_some() {
+        // No preroll: it would take the playing pipeline back to PAUSED.
+        sink.set_property("async", false);
+    }
     let ended = Arc::downgrade(shared);
-    let shared = Arc::clone(shared);
+    // Weak: a branch still starting when the capture is dropped must not
+    // keep the buffer.
+    let shared = ended.clone();
+    let branch = branch.map(Arc::downgrade);
+    let ended_branch = branch.clone();
     let idx = index(stream);
     sink.set_callbacks(
         gst_app::AppSinkCallbacks::builder()
             .new_sample(move |sink| {
                 let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                let shared = shared.upgrade().ok_or(gst::FlowError::Eos)?;
                 if let Some(caps) = sample.caps() {
                     lock(&shared.caps)[idx] = Some(caps.to_owned());
                 }
@@ -418,6 +483,13 @@ fn connect(
                     .current_running_time()
                     .map_or(packet.end(), gst::ClockTime::nseconds);
                 let mut buffer = lock(&shared.buffer);
+                // Checked under the lock: `restart` clears the buffer after
+                // it stopped the branches.
+                if let Some(branch) = &branch
+                    && !branch.upgrade().is_some_and(|b| b.is_live())
+                {
+                    return Err(gst::FlowError::Eos);
+                }
                 let pushed = match stream {
                     Stream::Video => {
                         *lock(&shared.last_video) = Some(Instant::now());
@@ -433,11 +505,10 @@ fn connect(
             .eos(move |_| {
                 // The pipeline posts EOS only once every sink has it; the
                 // video stream ending alone already ends the capture.
-                if stream != Stream::Video {
-                    // Clips keep working without this track; say so.
-                    eprintln!(
-                        "furikaerukoto: audio stream {stream:?} ended; clips lose that track"
-                    );
+                if let Some(branch) = &ended_branch {
+                    if let Some(branch) = branch.upgrade() {
+                        branch.fail("the audio stream ended");
+                    }
                 } else if let Some(shared) = ended.upgrade() {
                     lock(&shared.error).get_or_insert_with(|| STREAM_ENDED.to_owned());
                 }
@@ -512,10 +583,24 @@ mod tests {
             assert!(audio.len() > 50, "track {t}: {} packets", audio.len());
             assert!(audio.end().unwrap() < 10 * SECOND);
             let astart = audio.first_pts().unwrap();
+            // Audio starts once the encoder delivered its first frame.
             assert!(
-                astart >= vstart && astart - vstart < SECOND / 10,
-                "track {t}"
+                astart >= vstart && astart - vstart < SECOND,
+                "track {t}: audio from {astart}, video from {vstart}"
             );
+        }
+    }
+
+    #[test]
+    fn audio_shares_the_base_time_of_video() {
+        // ADR 0004: running times are only comparable with one base time.
+        let capture = Capture::start(spec(2), config()).unwrap();
+        sleep(Duration::from_millis(800));
+        let base = capture.pipeline.base_time();
+        assert!(base.is_some());
+        for name in ["venc", "asrc0", "aenc0", "asrc1", "aenc1"] {
+            let element = capture.pipeline.by_name(name).unwrap();
+            assert_eq!(element.base_time(), base, "{name}");
         }
     }
 
@@ -612,6 +697,136 @@ mod tests {
         let capture = Capture::start(s, config()).unwrap();
         sleep(Duration::from_millis(1500));
         assert_eq!(capture.error().as_deref(), Some(STREAM_ENDED));
+    }
+
+    /// Fails when it is started.
+    const NO_SOURCE: &str = "filesrc location=/nonexistent/furikaerukoto";
+    /// Fails after 30 buffers (0.7 s).
+    const DYING_SOURCE: &str = "audiotestsrc is-live=true ! identity error-after=30";
+
+    /// System audio works, the microphone is `source`.
+    fn spec_with_mic(source: &'static str) -> PipelineSpec {
+        let mut s = spec(1);
+        s.audio
+            .push(AudioSource::Custom(source, AudioRole::Microphone));
+        s
+    }
+
+    /// Video and system audio reach the present, no matter what happened to
+    /// the microphone.
+    fn assert_still_capturing(capture: &Capture) {
+        assert_eq!(capture.error(), None);
+        let now = capture.running_time().unwrap();
+        let buffer = capture.buffer();
+        let b = buffer.lock().unwrap();
+        let (video, system) = (b.video().end().unwrap(), b.audio(0).unwrap().end().unwrap());
+        assert!(now < video + SECOND / 2, "video at {video}, now {now}");
+        assert!(now < system + SECOND / 2, "system at {system}, now {now}");
+    }
+
+    #[test]
+    fn audio_source_failing_at_start_costs_only_its_track() {
+        let capture = Capture::start(spec_with_mic(NO_SOURCE), config()).unwrap();
+        sleep(Duration::from_millis(2000));
+        assert_still_capturing(&capture);
+        let lost = capture.lost_audio();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].0, AudioRole::Microphone);
+        assert!(lost[0].1.contains("/nonexistent/furikaerukoto"), "{lost:?}");
+        let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
+        assert!(clip.system.is_some());
+        assert!(clip.microphone.is_none());
+    }
+
+    #[test]
+    fn capture_starts_when_every_audio_source_fails() {
+        let mut s = spec_with_mic(NO_SOURCE);
+        s.audio[0] = AudioSource::Custom(NO_SOURCE, AudioRole::System);
+        let capture = Capture::start(s, config()).unwrap();
+        sleep(Duration::from_millis(1500));
+        assert_eq!(capture.error(), None);
+        assert_eq!(capture.lost_audio().len(), 2);
+        let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
+        assert!(clip.system.is_none() && clip.microphone.is_none());
+    }
+
+    #[test]
+    fn audio_source_failing_later_keeps_its_track_up_to_then() {
+        let capture = Capture::start(spec_with_mic(DYING_SOURCE), config()).unwrap();
+        sleep(Duration::from_millis(3000));
+        assert_still_capturing(&capture);
+        let lost = capture.lost_audio();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(lost[0].1.contains("Failed after iterations"), "{lost:?}");
+        let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
+        let mic = clip.microphone.expect("the part before the failure");
+        let end = mic.packets.last().unwrap().end();
+        assert!((SECOND / 4..SECOND * 3 / 2).contains(&end), "ends at {end}");
+    }
+
+    #[test]
+    fn audio_source_that_hangs_delays_neither_start_nor_stop() {
+        // Opening a FIFO nobody writes to blocks, as pipewiresrc does for
+        // 30 s when nothing links it.
+        let dir = std::env::temp_dir().join(format!("furikaerukoto-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("mic");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let source = format!("filesrc location={}", fifo.display());
+
+        // On a thread, so a hang fails the test instead of blocking it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let capture = Capture::start(spec_with_mic(source.leak()), config()).unwrap();
+            tx.send("started").unwrap();
+            sleep(Duration::from_millis(1500));
+            assert_still_capturing(&capture);
+            tx.send("captured").unwrap();
+            drop(capture);
+            tx.send("stopped").unwrap();
+        });
+        let steps: Vec<_> = (0..3)
+            .map_while(|_| rx.recv_timeout(Duration::from_secs(5)).ok())
+            .collect();
+        // Lets the blocked open() return.
+        let _ = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(steps, ["started", "captured", "stopped"]);
+    }
+
+    #[test]
+    fn video_failure_is_reported_even_if_audio_fails_too() {
+        let mut s = spec_with_mic(NO_SOURCE);
+        // Width 0 cannot be negotiated.
+        s.video = VideoSource::Test {
+            width: 0,
+            height: 180,
+            frames: None,
+        };
+        let reason = match Capture::start(s, config()) {
+            Err(e) => e.to_string(),
+            Ok(capture) => {
+                sleep(Duration::from_millis(1000));
+                capture.error().expect("video failed")
+            }
+        };
+        assert!(!reason.contains("/nonexistent"), "{reason}");
+    }
+
+    #[test]
+    fn restart_brings_a_lost_audio_track_back() {
+        let mut capture = Capture::start(spec_with_mic(DYING_SOURCE), config()).unwrap();
+        sleep(Duration::from_millis(1500));
+        assert_eq!(capture.lost_audio().len(), 1);
+        capture.restart().unwrap();
+        assert_eq!(capture.lost_audio(), []);
+        sleep(Duration::from_millis(500));
+        let buffer = capture.buffer();
+        assert!(buffer.lock().unwrap().audio(1).unwrap().len() > 5);
     }
 
     /// Dev system only (needs a VA-API GPU): `cargo test -- --ignored`.

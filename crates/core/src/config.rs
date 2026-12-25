@@ -116,6 +116,9 @@ pub struct AudioConfig {
     pub system: bool,
     /// Microphone (track 3, ADR 0003).
     pub microphone: bool,
+    /// Record the microphone even if it is a Bluetooth headset's, which
+    /// switches the headset to its low-quality profile (ADR 0021).
+    pub bluetooth_microphone: bool,
 }
 
 /// `[clips]`: where clips go (acted on by #15).
@@ -177,6 +180,7 @@ impl Default for AudioConfig {
         Self {
             system: true,
             microphone: true,
+            bluetooth_microphone: false,
         }
     }
 }
@@ -403,6 +407,7 @@ impl Config {
             ("video", "bitrate_kbps") => video.bitrate_kbps = integer(v, &BITRATE_KBPS)?,
             ("audio", "system") => self.audio.system = boolean(v)?,
             ("audio", "microphone") => self.audio.microphone = boolean(v)?,
+            ("audio", "bluetooth_microphone") => self.audio.bluetooth_microphone = boolean(v)?,
             ("clips", "directory") => self.clips.directory = Some(directory(v)?),
             ("notifications", "enabled") => self.notifications.enabled = boolean(v)?,
             ("popup", "enabled") => self.popup.enabled = boolean(v)?,
@@ -455,6 +460,7 @@ mod tests {
         assert_eq!(c.video.bitrate_kbps, 40_000);
         assert!(c.audio.system);
         assert!(c.audio.microphone);
+        assert!(!c.audio.bluetooth_microphone);
         assert_eq!(c.clips.directory, None);
     }
 
@@ -684,6 +690,12 @@ mod tests {
         set(&mut c, "video", "bitrate_kbps", Value::Integer(Some(8000)));
         set(&mut c, "audio", "system", Value::Boolean(false));
         set(&mut c, "audio", "microphone", Value::Boolean(false));
+        set(
+            &mut c,
+            "audio",
+            "bluetooth_microphone",
+            Value::Boolean(true),
+        );
         set(&mut c, "clips", "directory", Value::String("/clips"));
         set(&mut c, "notifications", "enabled", Value::Boolean(false));
         set(&mut c, "popup", "enabled", Value::Boolean(false));
@@ -705,7 +717,8 @@ mod tests {
                 },
                 audio: AudioConfig {
                     system: false,
-                    microphone: false
+                    microphone: false,
+                    bluetooth_microphone: true
                 },
                 clips: ClipsConfig {
                     directory: Some(PathBuf::from("/clips"))
@@ -760,6 +773,7 @@ bitrate_kbps = 40000
 [audio]
 system = true
 microphone = true
+bluetooth_microphone = false
 
 [clips]
 # directory = "/home/you/Videos/Clips"
@@ -802,6 +816,7 @@ bitrate_kbps = 60_000
 [audio]
 system = false
 microphone = true
+bluetooth_microphone = true
 [clips]
 directory = "/home/d/Clips"
 [notifications]
@@ -824,6 +839,7 @@ enabled = false
         assert_eq!(c.video.bitrate_kbps, 60_000);
         assert!(!c.audio.system);
         assert!(c.audio.microphone);
+        assert!(c.audio.bluetooth_microphone);
         assert_eq!(c.clips.directory, Some(PathBuf::from("/home/d/Clips")));
         assert!(!c.notifications.enabled);
         assert!(!c.popup.enabled);
@@ -853,6 +869,15 @@ enabled = false
         let e = Config::from_toml("[notifications]\nenabled = 1\n").unwrap_err();
         assert_eq!(e.key.as_deref(), Some("notifications.enabled"));
         assert_eq!(e.line, Some(2));
+    }
+
+    #[test]
+    fn bluetooth_microphone_must_be_a_boolean() {
+        let e = err("[audio]\nbluetooth_microphone = \"yes\"\n");
+        assert_eq!(
+            e.to_string(),
+            "audio.bluetooth_microphone (line 2): expected a boolean, got a string"
+        );
     }
 
     #[test]

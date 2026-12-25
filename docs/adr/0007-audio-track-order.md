@@ -1,6 +1,6 @@
 # 0007. Audio track order when a source is off or silent
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0021 (proposed)
 - **Date:** 2026-12-13
 - **Issue:** #53
 - **Amends:** 0003
