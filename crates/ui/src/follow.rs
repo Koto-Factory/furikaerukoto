@@ -7,6 +7,7 @@
 //! after it is newer and applied.
 
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use zbus::Message;
 use zbus::message::Type;
@@ -28,14 +29,47 @@ pub enum Action {
 #[derive(Debug, Default)]
 pub struct Follower {
     pending: Option<NonZeroU32>,
+    /// The `GetAll` that timed out, while no other was sent since. Its reply
+    /// is still in order with the signals, so it counts if it comes: a daemon
+    /// that recovers while idle sends no change to read again for.
+    overdue: Option<NonZeroU32>,
     have_snapshot: bool,
+    /// Replies from the daemon's current owner that could not be parsed.
+    unreadable: u8,
 }
+
+/// So many unreadable replies from one owner, and it is not read again: the
+/// first read and one more. The same daemon would only repeat itself, about
+/// once a second.
+const MAX_UNREADABLE: u8 = 2;
 
 impl Follower {
     /// A `GetAll` with this serial was sent. A reply to an earlier one is
     /// ignored from now on.
     pub fn reading(&mut self, serial: NonZeroU32) {
         self.pending = Some(serial);
+        self.overdue = None;
+    }
+
+    /// The `GetAll` with this serial got no reply for `waited`: the window
+    /// shows the daemon as unreachable, and the next change reads again.
+    /// `None` if that read is over or was superseded.
+    pub fn timed_out(&mut self, serial: NonZeroU32, waited: Duration) -> Option<Action> {
+        if self.pending != Some(serial) {
+            return None;
+        }
+        self.pending = None;
+        self.overdue = Some(serial);
+        self.have_snapshot = false;
+        Some(Action::Emit(Event::Unreachable(format!(
+            "the daemon did not answer within {} s",
+            waited.as_secs_f64()
+        ))))
+    }
+
+    /// A `GetAll` is waiting for its reply.
+    pub fn is_reading(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// What to do for `message`; `None` if it doesn't matter.
@@ -46,11 +80,16 @@ impl Follower {
             Type::MethodCall => return None,
         }
         match classify(message)? {
-            Incoming::OwnerChanged { running: true } => Some(Action::Read),
+            Incoming::OwnerChanged { running: true } => {
+                self.unreadable = 0;
+                Some(Action::Read)
+            }
             Incoming::OwnerChanged { running: false } => {
                 // A reply still on its way came from the daemon that left.
                 self.pending = None;
+                self.overdue = None;
                 self.have_snapshot = false;
+                self.unreadable = 0;
                 Some(Action::Emit(Event::DaemonGone))
             }
             Incoming::PropertiesChanged { .. } if self.pending.is_some() => None,
@@ -58,10 +97,13 @@ impl Follower {
                 update,
                 invalidated,
             } => {
-                if invalidated || !self.have_snapshot {
-                    Some(Action::Read)
-                } else {
+                if self.have_snapshot && !invalidated {
                     Some(Action::Emit(Event::Changed(update)))
+                } else if !self.have_snapshot && self.unreadable >= MAX_UNREADABLE {
+                    // The window keeps showing why, until a new owner.
+                    None
+                } else {
+                    Some(Action::Read)
                 }
             }
             Incoming::ClipSaved(path) => Some(Action::Emit(Event::ClipSaved(path))),
@@ -71,10 +113,11 @@ impl Follower {
 
     fn reply(&mut self, message: &Message) -> Option<Action> {
         let serial = message.header().reply_serial()?;
-        if self.pending != Some(serial) {
+        if self.pending != Some(serial) && self.overdue != Some(serial) {
             return None;
         }
         self.pending = None;
+        self.overdue = None;
         let event = if message.message_type() == Type::Error {
             let e = zbus::Error::from(message.clone());
             if is_not_running(&e) {
@@ -83,12 +126,16 @@ impl Follower {
                 Event::Unreachable(describe(&e))
             }
         } else {
-            match message.body().deserialize() {
-                Ok((all,)) => match status_from_all(all) {
-                    Ok(status) => Event::Snapshot(status),
-                    Err(reason) => Event::Unreachable(reason),
-                },
-                Err(e) => Event::Unreachable(format!("the daemon sent unreadable properties: {e}")),
+            let status = match message.body().deserialize() {
+                Ok((all,)) => status_from_all(all),
+                Err(e) => Err(format!("the daemon sent unreadable properties: {e}")),
+            };
+            match status {
+                Ok(status) => Event::Snapshot(status),
+                Err(reason) => {
+                    self.unreadable = self.unreadable.saturating_add(1);
+                    Event::Unreachable(reason)
+                }
             }
         };
         self.have_snapshot = matches!(event, Event::Snapshot(_));
@@ -134,6 +181,16 @@ mod tests {
         let changed = HashMap::from([("State".to_owned(), value(state))]);
         Message::signal(OBJECT_PATH, PROPERTIES, "PropertiesChanged")
             .build(&(INTERFACE, changed, Vec::<String>::new()))
+            .unwrap()
+    }
+
+    fn invalidated() -> Message {
+        Message::signal(OBJECT_PATH, PROPERTIES, "PropertiesChanged")
+            .build(&(
+                INTERFACE,
+                HashMap::<String, OwnedVariant>::new(),
+                vec!["State".to_owned()],
+            ))
             .unwrap()
     }
 
@@ -277,19 +334,177 @@ mod tests {
         assert_eq!(f.handle(&changed("recording")), Some(Action::Read));
     }
 
+    /// A reply that lacks every property.
+    fn unreadable_reply(call: &Message) -> Message {
+        Message::method_return(&call.header())
+            .build(&(HashMap::<String, OwnedVariant>::new(),))
+            .unwrap()
+    }
+
+    fn unreadable() -> Action {
+        Action::Emit(Event::Unreachable("the daemon did not report State".into()))
+    }
+
+    /// Two unreadable replies in a row: the first read and its re-read.
+    fn given_up() -> Follower {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        assert_eq!(f.handle(&unreadable_reply(&call)), Some(unreadable()));
+        assert_eq!(f.handle(&changed("recording")), Some(Action::Read));
+        let call = read(&mut f);
+        assert_eq!(f.handle(&unreadable_reply(&call)), Some(unreadable()));
+        f
+    }
+
+    #[test]
+    fn an_unreadable_reply_is_read_again_only_once() {
+        let mut f = given_up();
+        assert_eq!(f.handle(&changed("recording")), None);
+        assert_eq!(f.handle(&invalidated()), None);
+        // Saves still show.
+        assert_eq!(
+            f.handle(&clip_saved("/clips/a.mp4")),
+            Some(Action::Emit(Event::ClipSaved("/clips/a.mp4".into())))
+        );
+    }
+
+    fn time_out(f: &mut Follower, call: &Message) -> Option<Action> {
+        f.timed_out(call.primary_header().serial_num(), Duration::from_secs(25))
+    }
+
+    fn no_answer() -> Action {
+        Action::Emit(Event::Unreachable(
+            "the daemon did not answer within 25 s".into(),
+        ))
+    }
+
+    #[test]
+    fn an_unanswered_read_is_unreachable_and_the_next_change_reads_again() {
+        let mut f = Follower::default();
+        let first = read(&mut f);
+        assert_eq!(f.handle(&changed("starting")), None);
+        assert!(f.is_reading());
+        assert_eq!(time_out(&mut f, &first), Some(no_answer()));
+        assert!(!f.is_reading());
+        assert_eq!(f.handle(&changed("recording")), Some(Action::Read));
+
+        // The first answer is out of date once another read is on its way.
+        let second = read(&mut f);
+        assert_eq!(f.handle(&reply(&first, "starting")), None);
+        assert!(f.is_reading());
+        assert_eq!(
+            f.handle(&reply(&second, "recording")),
+            Some(Action::Emit(Event::Snapshot(status("recording"))))
+        );
+    }
+
+    #[test]
+    fn a_late_reply_nothing_superseded_is_used() {
+        // An idle daemon sends no changes: without this, the window would
+        // stay unreachable although the daemon answers again.
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        time_out(&mut f, &call);
+        assert_eq!(
+            f.handle(&reply(&call, "idle")),
+            Some(Action::Emit(Event::Snapshot(status("idle"))))
+        );
+        assert_eq!(
+            f.handle(&changed("starting")),
+            Some(Action::Emit(state_update("starting")))
+        );
+        assert_eq!(f.handle(&reply(&call, "idle")), None, "used only once");
+    }
+
+    #[test]
+    fn a_late_reply_from_a_daemon_that_left_is_ignored() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        time_out(&mut f, &call);
+        assert_eq!(f.handle(&owner("")), Some(Action::Emit(Event::DaemonGone)));
+        assert_eq!(f.handle(&reply(&call, "recording")), None);
+    }
+
+    #[test]
+    fn a_timeout_of_a_finished_or_superseded_read_is_ignored() {
+        let mut f = Follower::default();
+        let first = read(&mut f);
+        let second = read(&mut f);
+        assert_eq!(time_out(&mut f, &first), None);
+        assert!(f.is_reading());
+        f.handle(&reply(&second, "recording"));
+        assert_eq!(time_out(&mut f, &second), None);
+        assert_eq!(
+            f.handle(&changed("idle")),
+            Some(Action::Emit(state_update("idle")))
+        );
+    }
+
+    #[test]
+    fn a_timeout_after_a_snapshot_drops_the_snapshot() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        f.handle(&reply(&call, "recording"));
+        assert_eq!(f.handle(&invalidated()), Some(Action::Read));
+        let call = read(&mut f);
+        assert_eq!(time_out(&mut f, &call), Some(no_answer()));
+        // The window has nothing to apply the change to any more.
+        assert_eq!(f.handle(&changed("idle")), Some(Action::Read));
+    }
+
+    #[test]
+    fn a_timeout_does_not_count_as_an_unreadable_reply() {
+        let mut f = Follower::default();
+        for _ in 0..3 {
+            let call = read(&mut f);
+            assert_eq!(time_out(&mut f, &call), Some(no_answer()));
+            assert_eq!(f.handle(&changed("recording")), Some(Action::Read));
+        }
+        // Nor does it renew the one re-read.
+        let call = read(&mut f);
+        assert_eq!(f.handle(&unreadable_reply(&call)), Some(unreadable()));
+        assert_eq!(f.handle(&changed("recording")), Some(Action::Read));
+        let call = read(&mut f);
+        assert_eq!(time_out(&mut f, &call), Some(no_answer()));
+        assert_eq!(f.handle(&unreadable_reply(&call)), Some(unreadable()));
+        assert_eq!(f.handle(&changed("recording")), None);
+    }
+
+    #[test]
+    fn a_new_owner_may_be_read_again_after_an_unreadable_reply() {
+        // With and without the name being free in between.
+        for left in [true, false] {
+            let mut f = given_up();
+            if left {
+                f.handle(&owner(""));
+            }
+            assert_eq!(f.handle(&owner(":1.43")), Some(Action::Read));
+            let call = read(&mut f);
+            assert_eq!(f.handle(&unreadable_reply(&call)), Some(unreadable()));
+            assert_eq!(f.handle(&changed("recording")), Some(Action::Read));
+        }
+    }
+
+    #[test]
+    fn a_readable_reply_does_not_renew_the_re_read() {
+        let mut f = Follower::default();
+        let call = read(&mut f);
+        f.handle(&unreadable_reply(&call));
+        let call = read(&mut f);
+        f.handle(&reply(&call, "recording"));
+        // The snapshot is out of date now, so this read is needed.
+        assert_eq!(f.handle(&invalidated()), Some(Action::Read));
+        let call = read(&mut f);
+        assert_eq!(f.handle(&unreadable_reply(&call)), Some(unreadable()));
+        assert_eq!(f.handle(&changed("recording")), None);
+    }
+
     #[test]
     fn invalidated_properties_mean_reading_again() {
         let mut f = Follower::default();
         let call = read(&mut f);
         f.handle(&reply(&call, "recording"));
-        let invalidated = Message::signal(OBJECT_PATH, PROPERTIES, "PropertiesChanged")
-            .build(&(
-                INTERFACE,
-                HashMap::<String, OwnedVariant>::new(),
-                vec!["State".to_owned()],
-            ))
-            .unwrap();
-        assert_eq!(f.handle(&invalidated), Some(Action::Read));
+        assert_eq!(f.handle(&invalidated()), Some(Action::Read));
     }
 
     #[test]

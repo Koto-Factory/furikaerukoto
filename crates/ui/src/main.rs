@@ -32,6 +32,7 @@ mod model;
 mod popup;
 mod popup_bridge;
 mod popup_host;
+mod read_timer;
 mod restart;
 mod scan;
 mod settings_bridge;
