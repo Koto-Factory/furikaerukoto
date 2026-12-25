@@ -231,6 +231,8 @@ The mix adds both sources at unchanged volume before the encoder, so a mixed
 clip can't be split later. A source that stalls, fails or ends is silence in
 the mix and the other one goes on; when the last one is gone, the track ends.
 There is no limiter: if both together exceed full scale, the peaks clip.
+With FFmpeg 7 (Debian 13) the AAC encoder turns the whole mix down in those
+moments instead.
 
 Neither source is pinned to a device, and both set
 `node.dont-reconnect=false` (`pipewiresrc` otherwise connects with

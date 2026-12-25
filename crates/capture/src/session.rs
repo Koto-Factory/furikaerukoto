@@ -999,8 +999,10 @@ mod tests {
         }
     }
 
-    /// A healthy microphone at 880 Hz.
-    const MIC: &str = "audiotestsrc name=mic is-live=true freq=880";
+    /// A healthy microphone at 880 Hz. Quiet, so that the mix with system
+    /// audio (0.8) stays below full scale: above it, `FFmpeg` 7's AAC encoder
+    /// (Debian 13) turns the whole mix down, newer ones don't.
+    const MIC: &str = "audiotestsrc name=mic is-live=true freq=880 volume=0.1";
 
     /// Left channel of `track` at 48 kHz.
     fn decode(track: &Track) -> Vec<f32> {
@@ -1065,6 +1067,11 @@ mod tests {
         (0.7..0.9).contains(&amplitude)
     }
 
+    /// Like `present`, for the quieter microphone.
+    fn mic_present(amplitude: f32) -> bool {
+        (0.08..0.12).contains(&amplitude)
+    }
+
     fn mixed_clip(capture: &Capture) -> Track {
         let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
         assert!(clip.system.is_none() && clip.microphone.is_none());
@@ -1104,7 +1111,7 @@ mod tests {
         let mic = tone(&assert_mix_goes_on(&capture), 880.0);
         assert!(mic.len() > 15);
         let inner = &mic[3..mic.len() - 1];
-        assert!(inner.iter().all(|&a| present(a)), "{mic:?}");
+        assert!(inner.iter().all(|&a| mic_present(a)), "{mic:?}");
         // As close to the first video frame as an unmixed track.
         let buffer = capture.buffer();
         let b = buffer.lock().unwrap();
@@ -1175,13 +1182,13 @@ mod tests {
     #[test]
     fn mix_survives_a_source_that_fails_later() {
         let capture = Capture::start(
-            mixed_with("audiotestsrc is-live=true freq=880 ! identity error-after=60"),
+            mixed_with("audiotestsrc is-live=true freq=880 volume=0.1 ! identity error-after=60"),
             config(),
         )
         .unwrap();
         sleep(Duration::from_millis(4000));
         let mic = tone(&assert_mix_goes_on(&capture), 880.0);
-        assert!(present(mic[5]), "{mic:?}");
+        assert!(mic_present(mic[5]), "{mic:?}");
         assert!(mic[mic.len() - 3] < 0.01, "{mic:?}");
         assert_eq!(capture.lost_audio().len(), 1);
     }
@@ -1203,7 +1210,10 @@ mod tests {
         let mic = tone(&assert_mix_goes_on(&capture), 880.0);
         let silent = mic.iter().filter(|&&a| a < 0.01).count();
         assert!((12..=17).contains(&silent), "{mic:?}");
-        assert!(present(mic[5]) && present(mic[mic.len() - 3]), "{mic:?}");
+        assert!(
+            mic_present(mic[5]) && mic_present(mic[mic.len() - 3]),
+            "{mic:?}"
+        );
     }
 
     #[test]
@@ -1255,7 +1265,7 @@ mod tests {
 
     #[test]
     fn mix_notices_sources_that_end() {
-        const ENDING: &str = "audiotestsrc is-live=true freq=880 num-buffers=30";
+        const ENDING: &str = "audiotestsrc is-live=true freq=880 volume=0.1 num-buffers=30";
         let capture = Capture::start(mixed_with(ENDING), config()).unwrap();
         sleep(Duration::from_millis(2500));
         assert_mix_goes_on(&capture);
@@ -1283,7 +1293,7 @@ mod tests {
         sleep(Duration::from_millis(2000));
         assert_eq!(capture.lost_audio(), []);
         let mic = tone(&assert_mix_goes_on(&capture), 880.0);
-        assert!(present(mic[mic.len() - 3]), "{mic:?}");
+        assert!(mic_present(mic[mic.len() - 3]), "{mic:?}");
     }
 
     #[test]
