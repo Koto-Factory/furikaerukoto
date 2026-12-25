@@ -4,6 +4,7 @@
 pub use gstreamer as gst;
 pub use gstreamer_app as gst_app;
 
+pub mod levels;
 pub mod packet;
 pub mod pipeline;
 pub mod portal;
