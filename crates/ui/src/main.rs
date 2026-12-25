@@ -16,6 +16,7 @@
 
 mod app_bridge;
 mod app_bus;
+mod autostart_file;
 mod bridge;
 mod clip_ops;
 mod dbus;
@@ -30,6 +31,7 @@ mod popup;
 mod popup_bridge;
 mod popup_host;
 mod scan;
+mod settings_bridge;
 #[cfg(test)]
 mod test_bus;
 mod thumbs;
@@ -64,13 +66,21 @@ fn main() {
     let role = mode.role();
     match role {
         // Before Qt reads the platform theme.
-        Role::App { .. } => {
-            // A second launch shows the running app's window and ends here,
-            // before it builds a tray of its own.
-            match app_bridge::claim_app_name() {
+        Role::App { show_window } => {
+            // A second launch shows the running app's window (a background
+            // one does not, ADR 0018) and ends here, before it builds a tray
+            // of its own.
+            match app_bridge::claim_app_name(show_window) {
                 Ok(true) => {}
                 Ok(false) => {
-                    eprintln!("furikaerukoto-ui: already running; showed its window");
+                    eprintln!(
+                        "furikaerukoto-ui: already running{}",
+                        if show_window {
+                            "; showed its window"
+                        } else {
+                            ""
+                        }
+                    );
                     return;
                 }
                 Err(e) => {

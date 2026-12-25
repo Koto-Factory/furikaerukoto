@@ -137,11 +137,11 @@ tests.
 The Arch package (`packaging/arch/PKGBUILD`, ADR 0010) installs the binaries
 to `/usr/bin`, plus the `.desktop` file, the systemd user unit
 `app-fyi.yoroi.Furikaerukoto.service` and the D-Bus activation file, all
-with absolute paths. It neither enables nor starts the unit.
+with absolute paths. The unit has no `[Install]` section: it is not enabled
+at login, the app starts it (ADR 0014).
 
 ```bash
 (cd packaging/arch && makepkg -si)
-systemctl --user enable --now app-fyi.yoroi.Furikaerukoto.service
 journalctl --user -u app-fyi.yoroi.Furikaerukoto.service -f
 ```
 
@@ -237,8 +237,16 @@ The tray icon: a left click opens or closes the window; the menu shows the
 status (`Recording · 58 s`, `Paused`, an error), Pause / Resume recording
 (`Stop` / `Start`), Save clip, Open furikaerukoto and Quit. Quit is also in
 the window (Ctrl+Q, and on the settings page). Closing the window returns
-to the tray. Without a tray (`StatusNotifierWatcher` missing) the app shows
-the window and quits when it is closed.
+to the tray. While there is no tray (`org.kde.StatusNotifierWatcher` has no
+owner), closing the window quits the app. The app waits for the name, and
+once a tray was there, closing the window returns to it (ADR 0018).
+
+"Start with the desktop" on the settings page writes or removes
+`$XDG_CONFIG_HOME/autostart/fyi.yoroi.Furikaerukoto.desktop`
+(`Exec="…/furikaerukoto-ui" --background`, #84). The file is the setting:
+the page follows changes to it, and an entry with `Hidden=true` or
+`X-GNOME-Autostart-enabled=false` is off. `--background` never opens the
+window at start, even without a tray (ADR 0018).
 
 The window is a child process, `furikaerukoto-ui --window`: closing it
 returns all its memory, which a window destroyed inside a running Qt
@@ -254,7 +262,7 @@ Private interfaces (not API, may change):
 | `fyi.yoroi.Furikaerukoto.Window` | `/fyi/yoroi/Furikaerukoto/Window` | `fyi.yoroi.Furikaerukoto.Window1` | `Raise()` |
 
 A second launch finds `…App` taken, calls `Activate()` on the running app
-and exits with status 0.
+and exits with status 0. With `--background` it exits without the call.
 
 ## Save popup
 

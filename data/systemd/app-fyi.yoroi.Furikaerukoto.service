@@ -1,6 +1,7 @@
 # systemd user unit for the replay daemon (#18, ADR 0001, 0005, 0006).
 # The name follows the app-<ID>.service convention, so the portal can
 # derive the app ID from the cgroup; the daemon also registers it itself.
+# No [Install]: the app starts it (ADR 0014), so it is not enabled at login.
 # @bindir@ is replaced at install time (packaging/arch/PKGBUILD).
 
 [Unit]
@@ -28,6 +29,3 @@ ExecStart="@bindir@/furikaerukoto-daemon"
 # (ADR 0006), so this never re-opens the picker after a cancel.
 Restart=on-failure
 RestartSec=2
-
-[Install]
-WantedBy=graphical-session.target

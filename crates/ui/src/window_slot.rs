@@ -67,6 +67,12 @@ impl WindowSlot {
         }
     }
 
+    /// The tray came up after the app (ADR 0018): closing the window
+    /// returns to it from now on.
+    pub fn tray_appeared(&mut self) {
+        self.tray = true;
+    }
+
     /// Whether a window process runs.
     #[cfg(test)]
     #[must_use]
@@ -175,6 +181,15 @@ mod tests {
     fn without_a_tray_closing_the_window_quits() {
         let mut s = open(false);
         assert_eq!(s.handle(Request::WindowExited), Action::Quit);
+    }
+
+    #[test]
+    fn a_tray_that_comes_later_keeps_the_app() {
+        // At login the app can be up before the tray (ADR 0018).
+        let mut s = open(false);
+        s.tray_appeared();
+        assert_eq!(s.handle(Request::WindowExited), Action::Nothing);
+        assert_eq!(s.handle(Request::Toggle), Action::Spawn);
     }
 
     #[test]

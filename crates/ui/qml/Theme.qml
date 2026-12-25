@@ -106,6 +106,11 @@ QtObject {
     readonly property int rowPadding: 8
     readonly property int rowRule: 2
 
+    // Settings.
+    readonly property int settingsWidth: 640
+    readonly property int switchWidth: 60
+    readonly property int switchHeight: 34
+
     // Save popup.
     readonly property int toastWidth: 400
     readonly property int toastHeight: 128

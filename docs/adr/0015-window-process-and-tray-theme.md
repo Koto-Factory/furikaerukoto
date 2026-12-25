@@ -1,6 +1,6 @@
 # 0015. The window runs in its own process; the tray uses Qt's D-Bus tray
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0018
 - **Date:** 2026-12-14
 - **Issue:** #81
 - **Amends:** 0014 ("Window lifecycle", "Tray icon technology")
