@@ -1,6 +1,6 @@
 # 0022. The live buffer on D-Bus: `SaveLast` and `LiveBuffer`
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0020
 - **Date:** 2026-12-25
 - **Issue:** none yet (the "now" tab)
 

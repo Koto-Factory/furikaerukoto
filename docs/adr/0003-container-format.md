@@ -1,6 +1,6 @@
 # 0003. Container format
 
-- **Status:** Accepted, amended by 0007
+- **Status:** Accepted, amended by 0007 and 0020
 - **Date:** 2026-12-13
 - **Issue:** #5
 
