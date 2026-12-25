@@ -228,6 +228,7 @@ mod tests {
             system: false,
             microphone: false,
             bluetooth_microphone: false,
+            ..AudioConfig::default()
         };
         for devices in [None, Some(&[][..]), Some(&[headset()][..])] {
             let p = plan(off, devices);
