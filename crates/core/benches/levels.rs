@@ -1,4 +1,4 @@
-//! Audio metering benchmarks (ADR 0020). `meter_buffer` is the work added
+//! Audio metering benchmarks (ADR 0022). `meter_buffer` is the work added
 //! to the capture path: once per raw audio buffer and track, about 47 times
 //! a second for 1024 frames of 48 kHz stereo.
 

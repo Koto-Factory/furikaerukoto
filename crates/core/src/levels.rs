@@ -1,5 +1,5 @@
 //! Loudness history of one audio track, for the waveforms of the "now" tab
-//! (ADR 0020): one peak per 100 ms, as far back as the replay window.
+//! (ADR 0022): one peak per 100 ms, as far back as the replay window.
 
 use std::collections::VecDeque;
 

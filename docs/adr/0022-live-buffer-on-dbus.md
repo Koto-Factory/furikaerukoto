@@ -1,4 +1,4 @@
-# 0020. The live buffer on D-Bus: `SaveLast` and `LiveBuffer`
+# 0022. The live buffer on D-Bus: `SaveLast` and `LiveBuffer`
 
 - **Status:** Proposed
 - **Date:** 2026-12-25

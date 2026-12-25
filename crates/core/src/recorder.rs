@@ -55,7 +55,7 @@ impl fmt::Display for SaveError {
 
 impl std::error::Error for SaveError {}
 
-/// The running capture as the "now" tab shows it (`LiveBuffer`, ADR 0020):
+/// The running capture as the "now" tab shows it (`LiveBuffer`, ADR 0022):
 /// the setup actually in use, which `config.toml` may have moved on from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveBuffer {

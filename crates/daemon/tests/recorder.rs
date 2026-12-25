@@ -125,7 +125,7 @@ fn records_and_saves_a_clip_with_three_titled_tracks() {
     assert_eq!(recorder.status().status.state(), State::Recording);
 }
 
-/// ADR 0020: the last N seconds, from the keyframe before them.
+/// ADR 0022: the last N seconds, from the keyframe before them.
 #[test]
 fn save_last_writes_only_the_end_of_the_buffer() {
     let dir = TempDir::new("daemon-recorder-save-last");

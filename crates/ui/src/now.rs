@@ -1,4 +1,4 @@
-//! What the "now" tab shows (ADR 0020): the state of the live buffer in
+//! What the "now" tab shows (ADR 0022): the state of the live buffer in
 //! words, the time axis and the waveform bars. No Qt and no D-Bus here:
 //! [`crate::now_bridge`] feeds it and copies the [`NowView`] out.
 

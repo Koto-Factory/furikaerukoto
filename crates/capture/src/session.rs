@@ -183,7 +183,7 @@ impl Capture {
         self.snapshot_last(now, Nanos::MAX)
     }
 
-    /// [`Capture::snapshot`] of the last `span` only (ADR 0020).
+    /// [`Capture::snapshot`] of the last `span` only (ADR 0022).
     ///
     /// # Errors
     /// As [`Capture::snapshot`].
@@ -291,7 +291,7 @@ struct Shared {
     last_video: Mutex<Option<Instant>>,
     /// When the pipeline was (re)started.
     started: Mutex<Instant>,
-    /// Loudness of the audio tracks (ADR 0020).
+    /// Loudness of the audio tracks (ADR 0022).
     meters: Meters,
 }
 

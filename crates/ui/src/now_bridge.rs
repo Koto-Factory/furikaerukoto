@@ -1,4 +1,4 @@
-//! `LiveBuffer` in the QML module: the "now" tab (ADR 0020). It follows the
+//! `LiveBuffer` in the QML module: the "now" tab (ADR 0022). It follows the
 //! daemon like [`crate::bridge`], and while the page is on screen and
 //! something is recorded, a thread asks for the levels twice a second.
 //! Otherwise that thread sleeps. `--demo` shows a sample buffer instead.

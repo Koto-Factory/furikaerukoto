@@ -207,7 +207,7 @@ impl<R: Recorder> Service<R> {
         self.save_and_signal(&emitter).await
     }
 
-    /// Saves only the last `seconds` of the buffer (ADR 0020); otherwise
+    /// Saves only the last `seconds` of the buffer (ADR 0022); otherwise
     /// like `Save`.
     async fn save_last(
         &self,
@@ -223,7 +223,7 @@ impl<R: Recorder> Service<R> {
         self.report_save(result, &emitter).await
     }
 
-    /// The running capture for the "now" tab (ADR 0020); empty unless
+    /// The running capture for the "now" tab (ADR 0022); empty unless
     /// recording. Answered on request only, never signalled.
     fn live_buffer(&self) -> HashMap<String, OwnedVariant> {
         self.recorder.live_buffer().map_or_default(live_dict)

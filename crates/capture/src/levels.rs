@@ -1,4 +1,4 @@
-//! Audio metering for the "now" tab (ADR 0020): a pad probe in front of each
+//! Audio metering for the "now" tab (ADR 0022): a pad probe in front of each
 //! AAC encoder notes the peak of every raw buffer. The packets themselves
 //! are not touched.
 

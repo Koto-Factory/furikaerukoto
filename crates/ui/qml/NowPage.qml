@@ -1,4 +1,4 @@
-// The live buffer (ADR 0020): how much is held, what it sounds like, and the
+// The live buffer (ADR 0022): how much is held, what it sounds like, and the
 // save buttons. All texts and decisions come from LiveBuffer. Sizes shrink
 // evenly from the design's to a compact set as the window gets lower.
 import QtQuick

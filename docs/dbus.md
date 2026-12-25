@@ -19,8 +19,8 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Kind | Member | Type | Description |
 |---|---|---|---|
 | Method | `Save` | `() → s path` | Saves the buffer as a clip and returns its path. |
-| Method | `SaveLast` | `(u seconds) → s path` | Saves only the last `seconds` of the buffer (ADR 0020). |
-| Method | `LiveBuffer` | `() → a{sv}` | The setup in use and the loudness of the buffered audio (ADR 0020). Empty unless recording. |
+| Method | `SaveLast` | `(u seconds) → s path` | Saves only the last `seconds` of the buffer (ADR 0022). |
+| Method | `LiveBuffer` | `() → a{sv}` | The setup in use and the loudness of the buffered audio (ADR 0022). Empty unless recording. |
 | Method | `Start` | `() → ()` | Starts recording from `idle` or `error`; a no-op otherwise. Returns at once. |
 | Method | `Stop` | `() → ()` | Stops recording, ends the screen cast and drops the buffer; a no-op while `idle`. |
 | Property | `State` | `s` | `idle`, `starting`, `recording` or `error`. Read-only. |

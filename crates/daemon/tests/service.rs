@@ -261,7 +261,7 @@ fn save_returns_the_path_and_emits_clip_saved() {
     });
 }
 
-/// ADR 0020: `SaveLast` is `Save` with a length, down to the signals.
+/// ADR 0022: `SaveLast` is `Save` with a length, down to the signals.
 #[test]
 fn save_last_passes_the_seconds_and_reports_like_save() {
     run(|| async {

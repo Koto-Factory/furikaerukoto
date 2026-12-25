@@ -1,4 +1,4 @@
-//! The "now" tab's calls to the daemon (ADR 0020): `SaveLast` and
+//! The "now" tab's calls to the daemon (ADR 0022): `SaveLast` and
 //! `LiveBuffer`.
 
 use std::collections::HashMap;

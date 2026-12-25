@@ -64,7 +64,7 @@ impl<P: Payload> ReplayBuffer<P> {
     }
 
     /// Like [`ReplayBuffer::select`], for a clip of the last `span` only
-    /// (ADR 0020): it starts at the last keyframe at or before `now − span`.
+    /// (ADR 0022): it starts at the last keyframe at or before `now − span`.
     /// A `span` longer than the window selects the window.
     ///
     /// # Errors

@@ -16,7 +16,7 @@ and `#776D8F`, text `#EDEDED` / `#A6A6A6`. The "rose + green" are the game
 (`#E39AAB`) and mic (`#93CFA8`) waveform colours. Fonts: M PLUS Rounded 1c
 (text) and Mochiy Pop One (headings).
 
-The "now" tab (`screenshots/now-demo.png`, ADR 0020) differs from its board where the
+The "now" tab (`screenshots/now-demo.png`, ADR 0022) differs from its board where the
 board would not be true: the marked box is what "save 0:30" keeps, because the hotkey
 saves the whole buffer; the buttons have no hotkey badges; it says "your screen",
 because the app doesn't know the game's window.
