@@ -5,13 +5,17 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use common::{TempDir, probe};
+use furikaerukoto_capture::wake_phrase::{Detector, LoadError};
 use furikaerukoto_core::config::{AudioTracks, Codec, Config, EncoderKind, Resolution};
 use furikaerukoto_core::recorder::{Recorder, SaveError};
 use furikaerukoto_core::status::State;
+use furikaerukoto_core::wake_phrase::Listening;
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 
 const TEST_SOURCES: Sources = Sources::Test {
@@ -499,4 +503,101 @@ fn twenty_pause_resume_cycles() {
         recorder.stop_and_wait();
         assert_eq!(recorder.status().status.state(), State::Idle);
     }
+}
+
+/// Hears the phrase in everything.
+struct Eager;
+
+impl Detector for Eager {
+    fn feed(&mut self, _: &[i16]) -> Result<f32, String> {
+        Ok(1.0)
+    }
+    fn reset(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A recorder with test sources and an [`Eager`] detector, how often that
+/// was made, and how often the phrase was heard.
+fn listening(config: Config, clip_dir: &Path) -> (CaptureRecorder, [Arc<AtomicUsize>; 2]) {
+    let recorder = recorder_for(setup(config, clip_dir, TEST_SOURCES));
+    let (made, heard) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+    let counts = [Arc::clone(&made), Arc::clone(&heard)];
+    recorder.listen_with(
+        move || {
+            made.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Eager))
+        },
+        move || {
+            heard.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    (recorder, counts)
+}
+
+fn with_wake_phrase() -> Config {
+    let mut config = small_config();
+    config.wake_phrase.enabled = true;
+    config
+}
+
+fn wait_for_wake_phrase(recorder: &CaptureRecorder, want: Listening) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while recorder.status().wake_phrase != want {
+        assert!(Instant::now() < deadline, "{:?}", recorder.status());
+        sleep(Duration::from_millis(20));
+    }
+}
+
+/// #110: opt-in; without it nothing is loaded.
+#[test]
+fn the_wake_phrase_is_off_unless_enabled() {
+    let dir = TempDir::new("daemon-recorder-wake-off");
+    let (recorder, [made, heard]) = listening(small_config(), dir.path());
+    recorder.start_and_wait();
+    wait_for_buffer(&recorder, 1.0);
+    assert_eq!(recorder.status().wake_phrase, Listening::Off);
+    assert_eq!(made.load(Ordering::SeqCst), 0);
+    assert_eq!(heard.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_wake_phrase_is_heard_while_recording_only() {
+    let dir = TempDir::new("daemon-recorder-wake-on");
+    let (recorder, [made, heard]) = listening(with_wake_phrase(), dir.path());
+    assert_eq!(recorder.status().wake_phrase, Listening::Off);
+    recorder.start_and_wait();
+    wait_for_wake_phrase(&recorder, Listening::Listening);
+    wait_for_buffer(&recorder, 1.0);
+    assert_eq!(heard.load(Ordering::SeqCst), 1);
+
+    recorder.stop_and_wait();
+    assert_eq!(recorder.status().wake_phrase, Listening::Off);
+    recorder.start_and_wait();
+    wait_for_wake_phrase(&recorder, Listening::Listening);
+    assert_eq!(made.load(Ordering::SeqCst), 2, "once per start");
+}
+
+#[test]
+fn without_a_microphone_recording_goes_on_and_says_so() {
+    let dir = TempDir::new("daemon-recorder-wake-no-mic");
+    let mut config = with_wake_phrase();
+    config.audio.microphone = false;
+    let (recorder, [made, _]) = listening(config, dir.path());
+    recorder.start_and_wait();
+    let status = recorder.status();
+    assert_eq!(status.status.state(), State::Recording);
+    assert_eq!(status.wake_phrase, Listening::NoMicrophone);
+    assert_eq!(made.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn without_the_model_recording_goes_on_and_says_so() {
+    let dir = TempDir::new("daemon-recorder-wake-no-model");
+    let recorder = recorder_for(setup(with_wake_phrase(), dir.path(), TEST_SOURCES));
+    recorder.listen_with(|| Err(LoadError::NoModel("gone".into())), || {});
+    recorder.start_and_wait();
+    wait_for_wake_phrase(&recorder, Listening::NoModel);
+    wait_for_buffer(&recorder, 1.0);
+    save(&recorder).unwrap();
 }

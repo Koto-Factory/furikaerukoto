@@ -193,6 +193,9 @@ impl<R: Recorder> Service<R> {
         if changes.buffered_bytes {
             self.buffered_bytes_changed(emitter).await?;
         }
+        if changes.wake_phrase {
+            self.wake_phrase_changed(emitter).await?;
+        }
         Ok(())
     }
 }
@@ -273,6 +276,14 @@ impl<R: Recorder> Service<R> {
     #[zbus(property)]
     fn last_error(&self) -> String {
         self.reported().status.last_error().to_owned()
+    }
+
+    /// Whether the daemon listens for the wake phrase, and why not
+    /// (ADR 0024): `off`, `listening`, `no_model`, `no_microphone`,
+    /// `bluetooth` or `failed`.
+    #[zbus(property)]
+    fn wake_phrase(&self) -> String {
+        self.reported().wake_phrase.to_string()
     }
 
     /// A clip was saved to `path`.

@@ -13,6 +13,7 @@ use furikaerukoto_core::config::Codec;
 use furikaerukoto_core::levels::Levels;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::Event;
+use furikaerukoto_core::wake_phrase::Listening;
 use furikaerukoto_daemon::{
     BUS_NAME, IdleRecorder, OBJECT_PATH, Service, popup_present, refresh, save_and_signal, serve,
     set_notifications,
@@ -41,6 +42,8 @@ trait Furikaerukoto {
     fn buffered_bytes(&self) -> zbus::Result<u64>;
     #[zbus(property)]
     fn last_error(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn wake_phrase(&self) -> zbus::Result<String>;
     #[zbus(signal)]
     fn clip_saved(&self, path: String) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -214,6 +217,7 @@ fn introspection_shows_the_interface() {
             r#"<property name="BufferedSeconds" type="d" access="read""#,
             r#"<property name="BufferedBytes" type="t" access="read""#,
             r#"<property name="LastError" type="s" access="read""#,
+            r#"<property name="WakePhrase" type="s" access="read""#,
             r#"<signal name="ClipSaved">"#,
             r#"<signal name="SaveFailed">"#,
         ] {
@@ -243,6 +247,32 @@ fn properties_show_the_recorder_snapshot() {
         assert_eq!(p.buffered_seconds().await.unwrap(), 12.5);
         assert_eq!(p.buffered_bytes().await.unwrap(), 4096);
         assert_eq!(p.last_error().await.unwrap(), "");
+    });
+}
+
+/// #110: whether the daemon listens, and why not.
+#[test]
+fn wake_phrase_is_reported_and_signalled() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(1.0, 1));
+        let f = Fixture::new(Arc::clone(&rec)).await;
+        let p = f.proxy().await;
+        assert_eq!(p.wake_phrase().await.unwrap(), "off");
+
+        let props = fdo::PropertiesProxy::builder(&f.client)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
+            .build()
+            .await
+            .unwrap();
+        let mut changed = props.receive_properties_changed().await.unwrap();
+        rec.update(|s| s.wake_phrase = Listening::NoModel);
+        f.refresh::<FakeRecorder>().await;
+        let signal = next(&mut changed).await.expect("PropertiesChanged");
+        let args = signal.args().unwrap();
+        let names: Vec<&str> = args.changed_properties().keys().map(|k| &**k).collect();
+        assert_eq!(names, ["WakePhrase"]);
+        assert_eq!(p.wake_phrase().await.unwrap(), "no_model");
     });
 }
 

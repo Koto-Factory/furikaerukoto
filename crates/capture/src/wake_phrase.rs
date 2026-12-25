@@ -6,10 +6,10 @@
 
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{fmt, fs, io};
 
 use furikaerukoto_core::wake_phrase::{Listening, MODEL, Trigger};
@@ -165,9 +165,24 @@ fn downmix(bytes: &[u8]) -> Vec<i16> {
 #[derive(Debug, Clone)]
 pub struct Listener {
     state: Arc<Mutex<Listening>>,
+    /// Set once the thread is done and the model freed.
+    ended: Arc<AtomicBool>,
 }
 
 impl Listener {
+    /// Waits until detection has ended and its memory is free, at most
+    /// `timeout`: a detector that hangs cannot be stopped.
+    pub fn wait_ended(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !self.ended.load(Ordering::Acquire) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     /// Whether it listens, and why not. [`Listening::Off`] until the model
     /// is loaded and after the capture has ended.
     #[must_use]
@@ -188,6 +203,7 @@ impl Listener {
     ) -> Self {
         let listener = Self {
             state: Arc::default(),
+            ended: Arc::default(),
         };
         let shared = listener.clone();
         std::thread::spawn(move || {
@@ -202,6 +218,7 @@ impl Listener {
             if let Err(e) = end {
                 eprintln!("furikaerukoto: not listening for the wake phrase: {e}");
             }
+            shared.ended.store(true, Ordering::Release);
         });
         listener
     }

@@ -180,8 +180,10 @@ fn listening_ends_with_the_capture() {
     let capture = capture(true, true);
     let listener = capture.listen(fake(|_| Ok(0.0)), || {}).unwrap();
     wait_for_state(&listener, Listening::Listening);
+    assert!(!listener.wait_ended(Duration::ZERO));
     drop(capture);
-    wait_for_state(&listener, Listening::Off);
+    assert!(listener.wait_ended(Duration::from_secs(5)));
+    assert_eq!(listener.state(), Listening::Off);
 }
 
 #[test]
