@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
-- **Issue:** none yet
+- **Issue:** #111
 - **Amends:** the brief's "VA-API hardware encoding" (section 2), 0017 (video
   chain)
 
