@@ -125,6 +125,45 @@ fn records_and_saves_a_clip_with_three_titled_tracks() {
     assert_eq!(recorder.status().status.state(), State::Recording);
 }
 
+/// ADR 0020: the last N seconds, from the keyframe before them.
+#[test]
+fn save_last_writes_only_the_end_of_the_buffer() {
+    let dir = TempDir::new("daemon-recorder-save-last");
+    let recorder = started(small_config(), dir.path());
+    wait_for_buffer(&recorder, 4.0);
+    let path = zbus::block_on(recorder.save_last(Duration::from_secs(2))).unwrap();
+    let p = probe(&path);
+    assert!(p.tracks[0].buffers[0].1, "clip starts on a keyframe");
+    let seconds = Duration::from_nanos(p.duration).as_secs_f64();
+    assert!((1.9..3.1).contains(&seconds), "{seconds} s");
+    assert_eq!(p.tracks.len(), 3);
+}
+
+/// The live buffer shows the setup in use and only the tracks that are on.
+#[test]
+fn live_buffer_reports_the_setup_in_use_while_recording() {
+    let dir = TempDir::new("daemon-recorder-live");
+    let mut config = small_config();
+    config.audio.system = false;
+    config.video.framerate = 30;
+    let recorder = recorder_for(setup(config, dir.path(), TEST_SOURCES));
+    assert_eq!(recorder.live_buffer(), None);
+    recorder.start_and_wait();
+    wait_for_buffer(&recorder, 1.0);
+
+    let live = recorder.live_buffer().unwrap();
+    assert_eq!(live.window, Duration::from_secs(5));
+    assert_eq!(live.codec, Codec::Hevc);
+    assert_eq!(live.size, Some((320, 180)));
+    assert_eq!(live.framerate, 30);
+    assert_eq!(live.clip_dir, dir.path());
+    let roles: Vec<_> = live.levels.tracks.iter().map(|t| t.0).collect();
+    assert_eq!(roles, ["microphone"]);
+
+    recorder.stop();
+    assert_eq!(recorder.live_buffer(), None);
+}
+
 #[test]
 fn config_picks_codec_size_and_audio_tracks() {
     let dir = TempDir::new("daemon-recorder-config");

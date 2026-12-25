@@ -3,12 +3,15 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::config::Codec;
+use furikaerukoto_core::levels::Levels;
+use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::Event;
 use furikaerukoto_daemon::{
     BUS_NAME, IdleRecorder, OBJECT_PATH, Service, popup_present, refresh, save_and_signal, serve,
@@ -17,7 +20,7 @@ use furikaerukoto_daemon::{
 use support::{FakeNotifications, PrivateBus, next, run};
 use zbus::connection::Builder;
 use zbus::proxy::CacheProperties;
-use zbus::{Connection, fdo};
+use zbus::{Connection, OwnedVariant, fdo};
 
 #[zbus::proxy(
     interface = "fyi.yoroi.Furikaerukoto1",
@@ -26,6 +29,8 @@ use zbus::{Connection, fdo};
 )]
 trait Furikaerukoto {
     fn save(&self) -> zbus::Result<String>;
+    fn save_last(&self, seconds: u32) -> zbus::Result<String>;
+    fn live_buffer(&self) -> zbus::Result<HashMap<String, OwnedVariant>>;
     fn start(&self) -> zbus::Result<()>;
     fn stop(&self) -> zbus::Result<()>;
     #[zbus(property)]
@@ -48,6 +53,9 @@ trait Furikaerukoto {
 struct FakeRecorder {
     status: Mutex<RecorderStatus>,
     save_result: Mutex<Option<Result<PathBuf, SaveError>>>,
+    /// The spans `save_last` was called with.
+    spans: Mutex<Vec<Duration>>,
+    live: Mutex<Option<LiveBuffer>>,
     starts: AtomicUsize,
     stops: AtomicUsize,
 }
@@ -84,6 +92,15 @@ impl Recorder for FakeRecorder {
             .unwrap()
             .clone()
             .expect("test did not set a save result")
+    }
+
+    async fn save_last(&self, span: Duration) -> Result<PathBuf, SaveError> {
+        self.spans.lock().unwrap().push(span);
+        self.save().await
+    }
+
+    fn live_buffer(&self) -> Option<LiveBuffer> {
+        self.live.lock().unwrap().clone()
     }
 
     fn start(&self) {
@@ -189,6 +206,8 @@ fn introspection_shows_the_interface() {
         assert!(xml.contains(r#"<interface name="fyi.yoroi.Furikaerukoto1">"#));
         for member in [
             r#"<method name="Save">"#,
+            r#"<method name="SaveLast">"#,
+            r#"<method name="LiveBuffer">"#,
             r#"<method name="Start">"#,
             r#"<method name="Stop">"#,
             r#"<property name="State" type="s" access="read""#,
@@ -239,6 +258,97 @@ fn save_returns_the_path_and_emits_clip_saved() {
         assert_eq!(p.save().await.unwrap(), "/clips/a.mp4");
         let signal = next(&mut saved).await.expect("ClipSaved");
         assert_eq!(signal.args().unwrap().path, "/clips/a.mp4");
+    });
+}
+
+/// ADR 0020: `SaveLast` is `Save` with a length, down to the signals.
+#[test]
+fn save_last_passes_the_seconds_and_reports_like_save() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(60.0, 1));
+        rec.will_save(Ok(PathBuf::from("/clips/short.mp4")));
+        let f = Fixture::new(Arc::clone(&rec)).await;
+        let p = f.proxy().await;
+        let mut saved = p.receive_clip_saved().await.unwrap();
+        let mut failed = p.receive_save_failed().await.unwrap();
+
+        assert_eq!(p.save_last(30).await.unwrap(), "/clips/short.mp4");
+        assert_eq!(*rec.spans.lock().unwrap(), [Duration::from_secs(30)]);
+        let signal = next(&mut saved).await.expect("ClipSaved");
+        assert_eq!(signal.args().unwrap().path, "/clips/short.mp4");
+
+        rec.will_save(Err(SaveError::NotRecording));
+        let err = p.save_last(30).await.unwrap_err();
+        assert_eq!(
+            method_error_name(&err),
+            "fyi.yoroi.Furikaerukoto1.Error.NotRecording"
+        );
+        let signal = next(&mut failed).await.expect("SaveFailed");
+        assert_eq!(signal.args().unwrap().reason, "recording is not running");
+    });
+}
+
+#[test]
+fn save_last_of_zero_seconds_fails() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(60.0, 1));
+        let f = Fixture::new(Arc::clone(&rec)).await;
+        let err = f.proxy().await.save_last(0).await.unwrap_err();
+        assert_eq!(
+            method_error_name(&err),
+            "fyi.yoroi.Furikaerukoto1.Error.SaveFailed"
+        );
+        assert!(rec.spans.lock().unwrap().is_empty());
+    });
+}
+
+fn entry<T: TryFrom<OwnedVariant>>(live: &HashMap<String, OwnedVariant>, key: &str) -> T {
+    let value = live
+        .get(key)
+        .unwrap_or_else(|| panic!("no {key} in {live:?}"));
+    T::try_from(value.try_clone().unwrap())
+        .unwrap_or_else(|_| panic!("{key} has the wrong type: {value:?}"))
+}
+
+#[test]
+fn live_buffer_describes_the_capture_and_is_empty_without_one() {
+    run(|| async {
+        let rec = Arc::new(FakeRecorder::recording(60.0, 1));
+        let f = Fixture::new(Arc::clone(&rec)).await;
+        let p = f.proxy().await;
+        assert!(p.live_buffer().await.unwrap().is_empty());
+
+        let live = LiveBuffer {
+            window: Duration::from_secs(60),
+            codec: Codec::Hevc,
+            size: Some((2560, 1440)),
+            framerate: 60,
+            clip_dir: PathBuf::from("/clips"),
+            levels: Levels {
+                first: 7,
+                tracks: vec![("system", vec![0, 128, 255])],
+            },
+        };
+        *rec.live.lock().unwrap() = Some(live.clone());
+        let d = p.live_buffer().await.unwrap();
+        assert_eq!(entry::<u32>(&d, "window_seconds"), 60);
+        assert_eq!(entry::<String>(&d, "codec"), "hevc");
+        assert_eq!(entry::<u32>(&d, "width"), 2560);
+        assert_eq!(entry::<u32>(&d, "height"), 1440);
+        assert_eq!(entry::<u32>(&d, "framerate"), 60);
+        assert_eq!(entry::<String>(&d, "directory"), "/clips");
+        assert_eq!(entry::<u64>(&d, "level_start"), 7);
+        assert_eq!(entry::<u32>(&d, "level_milliseconds"), 100);
+        let levels: HashMap<String, Vec<u8>> = entry(&d, "levels");
+        assert_eq!(
+            levels,
+            HashMap::from([("system".to_owned(), vec![0, 128, 255])])
+        );
+
+        // The size is left out until the encoder has reported it.
+        *rec.live.lock().unwrap() = Some(LiveBuffer { size: None, ..live });
+        let d = p.live_buffer().await.unwrap();
+        assert!(!d.contains_key("width") && !d.contains_key("height"));
     });
 }
 
