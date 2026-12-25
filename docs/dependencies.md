@@ -22,7 +22,7 @@ and is added only after the lead approves it.
 
 | Package | Used by | Why | Approved |
 |---|---|---|---|
-| `gstreamer`, `gst-plugins-base-libs` | `capture`, `daemon`, `ui` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, `videoscale`, `audiorate`, test sources, `audioconvert` | 2026-12-13 |
+| `gstreamer`, `gst-plugins-base-libs` | `capture`, `daemon`, `ui` (build, CI, runtime) | Core library; `appsink`, `appsrc`, `videorate`, `videoscale`, `audiorate`, `audiomixer`, test sources, `audioconvert` | 2026-12-13 |
 | `gst-plugins-bad-libs` | `capture` (CI, runtime) | `h265parse`, `h264parse` | 2026-12-13 |
 | `gst-plugins-good` | `capture`, `ui` (CI, runtime) | `aacparse`, `mp4mux`; `qtdemux` and `jpegenc` for thumbnails (#69) | 2026-12-13 |
 | `gst-libav` | `capture`, `ui` (CI, runtime) | `avenc_aac` (AAC encoder, FFmpeg); `avdec_h265`/`avdec_h264` decode thumbnail frames where VA-API cannot (and in CI) (#69) | 2026-12-13 |

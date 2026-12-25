@@ -181,11 +181,24 @@ that runs `furikaerukoto save` (KDE: System Settings → Shortcuts → Add New
 Sway: `bindsym Ctrl+Shift+F9 exec furikaerukoto save`).
 ## Audio tracks
 
-Clips carry up to two AAC tracks after the video, in this order and with
-these titles: **System** (the default output's monitor) and **Microphone**
-(the default input). `[audio] system` / `microphone` in `config.toml`
-switch them off; a track that is off, or silent for the whole clip, is
-left out, and the titles say which is which (ADR 0007).
+Two sources are recorded: system audio (the default output's monitor) and
+the microphone (the default input). `[audio] system` / `microphone` in
+`config.toml` switch them off. `[audio] tracks` says how a clip stores them
+(ADR 0020); the track titles say what is in it (ADR 0007):
+
+| `tracks` | Audio tracks after the video |
+|---|---|
+| `"mixed"` (default) | One AAC track with both sources, titled **Mixed** |
+| `"separate"` | **System**, then **Microphone**, an AAC track each |
+
+With only one source on or available at the start, both give the same: one
+track titled **System** or **Microphone**. A track that is silent because
+its source delivered nothing for the whole clip is left out.
+
+The mix adds both sources at unchanged volume before the encoder, so a mixed
+clip can't be split later. A source that stalls, fails or ends is silence in
+the mix and the other one goes on; when the last one is gone, the track ends.
+There is no limiter: if both together exceed full scale, the peaks clip.
 
 Neither source is pinned to a device, and both set
 `node.dont-reconnect=false` (`pipewiresrc` otherwise connects with
@@ -200,7 +213,7 @@ reconnect.
 
 Audio never stops the video (ADR 0021). Each start lists the devices there
 are and leaves out a track without one. An audio source that fails, at the
-start or later, ends only its own track. Both are logged with the reason and
+start or later, ends only its own track or its part of the mix. Both are logged with the reason and
 are not on D-Bus yet; `Stop`, then `Start` tries again.
 
 A Bluetooth headset as default input is not recorded: using its microphone
