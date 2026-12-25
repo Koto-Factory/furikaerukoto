@@ -19,6 +19,8 @@ mod app_bus;
 mod autostart_file;
 mod bridge;
 mod clip_ops;
+mod config_bridge;
+mod config_file;
 mod dbus;
 mod demo;
 mod file_manager;
@@ -31,6 +33,7 @@ mod popup;
 mod popup_bridge;
 mod popup_host;
 mod read_timer;
+mod restart;
 mod scan;
 mod settings_bridge;
 #[cfg(test)]
