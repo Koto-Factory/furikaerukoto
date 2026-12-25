@@ -1,5 +1,5 @@
 //! One audio track's part of the pipeline, kept from affecting video
-//! (ADR 0019).
+//! (ADR 0021).
 //!
 //! Each track is a bin of its own with a locked state: the pipeline never
 //! changes it, so a source that fails or blocks (`pipewiresrc` waits up to

@@ -1,5 +1,5 @@
 //! Which audio tracks a start records, given the configuration and the
-//! devices that exist (ADR 0019). Finding the devices is the caller's job.
+//! devices that exist (ADR 0021). Finding the devices is the caller's job.
 
 use crate::config::AudioConfig;
 

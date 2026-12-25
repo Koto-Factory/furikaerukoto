@@ -123,7 +123,7 @@ pub fn audio_sink(i: usize) -> String {
     format!("audio{i}")
 }
 
-/// Name of the bin holding audio track `i`, source to `appsink` (ADR 0019).
+/// Name of the bin holding audio track `i`, source to `appsink` (ADR 0021).
 #[must_use]
 pub fn audio_bin(i: usize) -> String {
     format!("abin{i}")

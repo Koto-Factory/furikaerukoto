@@ -198,7 +198,7 @@ is corrected at 10 ms, under one AAC frame (ADR 0002).
 While a device is gone and nothing replaces it, the stream waits for a
 reconnect.
 
-Audio never stops the video (ADR 0019). Each start lists the devices there
+Audio never stops the video (ADR 0021). Each start lists the devices there
 are and leaves out a track without one. An audio source that fails, at the
 start or later, ends only its own track. Both are logged with the reason and
 are not on D-Bus yet; `Stop`, then `Start` tries again.

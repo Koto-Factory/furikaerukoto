@@ -1,4 +1,4 @@
-//! Lists the audio devices `PipeWire` offers (ADR 0019), through GStreamer's
+//! Lists the audio devices `PipeWire` offers (ADR 0021), through GStreamer's
 //! device provider from `gst-plugin-pipewire`, the package `pipewiresrc`
 //! comes from.
 

@@ -142,7 +142,7 @@ fn passes_payloads_through_and_rebases_timestamps_to_the_clip_start() {
     assert!(probe.tracks[2].buffers[0].0 > 12 * MS);
 }
 
-/// A source that failed (ADR 0019) or started late leaves a track shorter
+/// A source that failed (ADR 0021) or started late leaves a track shorter
 /// than the video.
 #[test]
 fn partial_audio_track_keeps_its_place_in_time() {

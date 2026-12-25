@@ -87,7 +87,7 @@ pub struct AudioConfig {
     /// Microphone (track 3, ADR 0003).
     pub microphone: bool,
     /// Record the microphone even if it is a Bluetooth headset's, which
-    /// switches the headset to its low-quality profile (ADR 0019).
+    /// switches the headset to its low-quality profile (ADR 0021).
     pub bluetooth_microphone: bool,
 }
 

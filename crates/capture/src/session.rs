@@ -143,7 +143,7 @@ impl Capture {
     }
 
     /// The audio tracks that failed since the (re)start, with the reason.
-    /// They don't end the capture (ADR 0019): clips have such a track up to
+    /// They don't end the capture (ADR 0021): clips have such a track up to
     /// the failure, or not at all.
     #[must_use]
     pub fn lost_audio(&self) -> Vec<(AudioRole, String)> {
@@ -296,7 +296,7 @@ fn index(stream: Stream) -> usize {
 
 /// Parses the description, forces the monotonic system clock (ADR 0002),
 /// connects the appsinks and records the first bus error. An error inside
-/// an audio branch ends only that branch (ADR 0019).
+/// an audio branch ends only that branch (ADR 0021).
 fn build(
     spec: &PipelineSpec,
     shared: &Arc<Shared>,

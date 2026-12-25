@@ -1,4 +1,4 @@
-# 0019. Audio never stops video; Bluetooth microphones are opt-in
+# 0021. Audio never stops video; Bluetooth microphones are opt-in
 
 - **Status:** Proposed
 - **Date:** 2026-12-25

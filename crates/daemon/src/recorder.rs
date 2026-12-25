@@ -309,7 +309,7 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
 }
 
 /// The sources of `audio` to record with the devices there are now
-/// (ADR 0019); says why for each one left out.
+/// (ADR 0021); says why for each one left out.
 fn available_audio(audio: AudioConfig) -> AudioConfig {
     if !audio.system && !audio.microphone {
         return audio;

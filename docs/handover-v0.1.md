@@ -69,7 +69,7 @@ treat the 84 ms remux figure as the reference.
   monitor unplug stops PipeWire frames for more than 10 s, the stall watchdog puts the
   daemon in `error`. ADR 0006 says there is no automatic retry, so you have to restart
   the unit. If this happens in practice, ADR 0006 needs revisiting.
-- **Audio edge cases (#62):** fixed by ADR 0019: audio no longer stops video, and a
+- **Audio edge cases (#62):** fixed by ADR 0021: audio no longer stops video, and a
   Bluetooth microphone is opt-in. What is left is under "Known limits" in
   [dbus.md](dbus.md#audio-tracks).
 - **UI (#60):**
