@@ -142,6 +142,29 @@ fn passes_payloads_through_and_rebases_timestamps_to_the_clip_start() {
     assert!(probe.tracks[2].buffers[0].0 > 12 * MS);
 }
 
+/// A source that failed (ADR 0019) or started late leaves a track shorter
+/// than the video.
+#[test]
+fn partial_audio_track_keeps_its_place_in_time() {
+    let dir = TempDir::new("partial");
+    let path = dir.path().join("clip.mp4");
+    let mut clip = clip();
+    let start = clip.start;
+    let mic = clip.microphone.as_mut().unwrap();
+    mic.packets
+        .retain(|p| (start + 400 * MS..start + 800 * MS).contains(&p.pts));
+    let (first, count) = (mic.packets[0].pts - start, mic.packets.len());
+
+    save_clip(clip, &path).unwrap();
+
+    let probe = probe(&path);
+    assert!(probe.duration > SECOND);
+    let mic = &probe.tracks[2];
+    assert_eq!(mic.title.as_deref(), Some("Microphone"));
+    assert_eq!(mic.buffers.len(), count);
+    assert!(mic.buffers[0].0.abs_diff(first) < 100_000);
+}
+
 #[test]
 fn overwrites_raw_buffer_timestamps() {
     // The encoder's raw PTS is 1000 h ahead of running time (ADR 0004); only

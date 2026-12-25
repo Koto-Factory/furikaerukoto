@@ -72,6 +72,9 @@ pub enum AudioSource {
     SystemMonitor,
     /// Default input (microphone).
     Microphone,
+    /// Any `gst-launch` source, for tests of ones that fail.
+    #[cfg(test)]
+    Custom(&'static str, AudioRole),
 }
 
 impl AudioSource {
@@ -82,6 +85,8 @@ impl AudioSource {
             Self::Test { role, .. } => role,
             Self::SystemMonitor => AudioRole::System,
             Self::Microphone => AudioRole::Microphone,
+            #[cfg(test)]
+            Self::Custom(_, role) => role,
         }
     }
 }
@@ -116,6 +121,12 @@ pub const VIDEO_SINK: &str = "video";
 #[must_use]
 pub fn audio_sink(i: usize) -> String {
     format!("audio{i}")
+}
+
+/// Name of the bin holding audio track `i`, source to `appsink` (ADR 0019).
+#[must_use]
+pub fn audio_bin(i: usize) -> String {
+    format!("abin{i}")
 }
 
 /// Caps a `PipeWire` video stream may have: DMA-BUF first (zero-copy into
@@ -219,8 +230,14 @@ pub fn describe(spec: &PipelineSpec) -> String {
                 "pipewiresrc name=asrc{i} do-timestamp=true stream-properties=\"props,\
                  media.category=Capture,node.dont-reconnect=false\""
             ),
+            #[cfg(test)]
+            AudioSource::Custom(source, _) => (*source).to_owned(),
         };
-        d += &format!(" {source} ! queue ! {}", audio_encode_chain(i));
+        d += &format!(
+            " ( name={} {source} ! queue ! {} )",
+            audio_bin(i),
+            audio_encode_chain(i)
+        );
     }
     d
 }
