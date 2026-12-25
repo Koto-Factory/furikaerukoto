@@ -21,7 +21,9 @@ use furikaerukoto_capture::portal::{self, ScreenCast};
 use furikaerukoto_capture::remux::{self, Clip};
 use furikaerukoto_capture::session::{Capture, Stream};
 use furikaerukoto_core::audio_plan;
-use furikaerukoto_core::config::{AudioConfig, AudioTracks, Codec, Config, Resolution};
+use furikaerukoto_core::config::{
+    AudioConfig, AudioTracks, Codec, Config, EncoderKind, Resolution,
+};
 use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
@@ -40,7 +42,7 @@ const GOP_SECONDS: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sources {
     /// The `ScreenCast` portal (one monitor) and the default `PipeWire` sink
-    /// monitor and source, encoded with VA-API. Production.
+    /// monitor and source, encoded as configured. Production.
     Desktop,
     /// Test patterns and sine tones, encoded in software. Tests and CI.
     Test {
@@ -69,12 +71,14 @@ pub struct Setup {
 }
 
 /// The pipeline for `config` with `video` as input. A test video source
-/// gets software encoders and test tones; a `PipeWire` one VA-API and the
-/// default `PipeWire` devices.
+/// gets software encoders and test tones; a `PipeWire` one the configured
+/// encoder and the default `PipeWire` devices.
 #[must_use]
 pub fn pipeline_spec(config: &Config, video: VideoSource) -> PipelineSpec {
     let test = matches!(video, VideoSource::Test { .. });
     let encoder = match (config.video.codec, test) {
+        // Always H.264 (ADR 0023).
+        _ if config.video.encoder == EncoderKind::Software => Encoder::X264,
         (Codec::Hevc, false) => Encoder::VaH265,
         (Codec::H264, false) => Encoder::VaH264,
         (Codec::Hevc, true) => Encoder::X265,
@@ -652,6 +656,17 @@ mod tests {
         assert_eq!(pipeline_spec(&config, TEST).encoder, Encoder::OpenH264);
         config.video.codec = Codec::Hevc;
         assert_eq!(pipeline_spec(&config, TEST).encoder, Encoder::X265);
+    }
+
+    #[test]
+    fn software_is_always_x264_whatever_the_codec() {
+        let mut config = Config::default();
+        config.video.encoder = EncoderKind::Software;
+        for codec in [Codec::Hevc, Codec::H264] {
+            config.video.codec = codec;
+            assert_eq!(pipeline_spec(&config, SCREEN).encoder, Encoder::X264);
+            assert_eq!(pipeline_spec(&config, TEST).encoder, Encoder::X264);
+        }
     }
 
     #[test]

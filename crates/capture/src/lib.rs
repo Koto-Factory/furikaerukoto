@@ -23,6 +23,7 @@ pub const TEST_ELEMENTS: &[&str] = &[
     "audioresample",
     "audiorate",
     "audiomixer",
+    "x264enc",
     "x265enc",
     "h265parse",
     "avenc_aac",

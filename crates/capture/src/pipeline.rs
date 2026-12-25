@@ -26,14 +26,17 @@ pub enum VideoSource {
     },
 }
 
-/// Video encoder. VA-API in production; software encoders for tests and CI
-/// without a GPU. None emits B-frames (ADR 0004).
+/// Video encoder: VA-API, or `x264enc` if the user chose software (ADR 0023);
+/// the others are for tests and CI without a GPU. None emits B-frames
+/// (ADR 0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoder {
     /// VA-API HEVC (`vah265enc`), production default.
     VaH265,
     /// VA-API H.264 (`vah264enc`), production.
     VaH264,
+    /// Software H.264 (`x264enc`), production without a GPU encoder.
+    X264,
     /// Software HEVC (`x265enc`), tests and CI.
     X265,
     /// Software H.264 (`openh264enc`), tests and CI.
@@ -44,7 +47,7 @@ impl Encoder {
     /// Whether the encoder produces H.264 (else HEVC).
     #[must_use]
     pub fn is_h264(self) -> bool {
-        matches!(self, Self::VaH264 | Self::OpenH264)
+        matches!(self, Self::VaH264 | Self::X264 | Self::OpenH264)
     }
 
     /// The `GStreamer` element.
@@ -53,20 +56,28 @@ impl Encoder {
         match self {
             Self::VaH265 => "vah265enc",
             Self::VaH264 => "vah264enc",
+            Self::X264 => "x264enc",
             Self::X265 => "x265enc",
             Self::OpenH264 => "openh264enc",
         }
     }
 }
 
-/// Why `encoder` cannot be used, in words the tray can show, if it is a GPU
-/// encoder and `available` doesn't know its element (ADR 0023). `VA-API`
-/// elements only exist when the GPU and its driver offer them.
+/// Why `encoder` cannot be used, in words the tray can show, if it is one the
+/// user can choose and `available` doesn't know its element (ADR 0023).
+/// `VA-API` elements only exist when the GPU and its driver offer them.
 #[must_use]
-pub fn missing_gpu_encoder(encoder: Encoder, available: impl Fn(&str) -> bool) -> Option<String> {
+pub fn missing_encoder(encoder: Encoder, available: impl Fn(&str) -> bool) -> Option<String> {
     let (name, other, other_codec) = match encoder {
         Encoder::VaH265 => ("HEVC", Encoder::VaH264, "h264"),
         Encoder::VaH264 => ("H.264", Encoder::VaH265, "hevc"),
+        Encoder::X264 => {
+            return (!available(encoder.element())).then(|| {
+                "encoding on the CPU needs GStreamer's x264enc; install \
+                 gst-plugins-ugly (Arch) or gstreamer1.0-plugins-ugly (Debian)"
+                    .to_owned()
+            });
+        }
         Encoder::X265 | Encoder::OpenH264 => return None,
     };
     if available(encoder.element()) {
@@ -74,12 +85,14 @@ pub fn missing_gpu_encoder(encoder: Encoder, available: impl Fn(&str) -> bool) -
     } else if available(other.element()) {
         Some(format!(
             "this GPU or its driver offers no {name} encoder; \
-             try codec = \"{other_codec}\" under [video] in config.toml"
+             try codec = \"{other_codec}\" or encoder = \"software\" \
+             under [video] in config.toml"
         ))
     } else {
         Some(
             "this GPU or its driver offers neither HEVC nor H.264 encoding, \
-             or GStreamer's VA-API plugin is not installed"
+             or GStreamer's VA-API plugin is not installed; \
+             encoder = \"software\" under [video] in config.toml uses the CPU"
                 .to_owned(),
         )
     }
@@ -220,17 +233,44 @@ pub fn pipewire_caps(fps: Option<u32>) -> String {
     format!("video/x-raw(memory:DMABuf){rate};video/x-raw{rate}")
 }
 
-/// [`pipewire_caps`] as a `gst-launch` element: a caps list with
-/// alternatives can't stand bare between two `!`.
+/// The same for software mode: system memory only, as the CPU reads the
+/// frames (ADR 0023).
+#[must_use]
+pub fn pipewire_system_caps(fps: Option<u32>) -> String {
+    let rate = fps.map_or(String::new(), |f| format!(",framerate={f}/1"));
+    format!("video/x-raw{rate}")
+}
+
+/// `caps` as a `gst-launch` element: a caps list with alternatives can't
+/// stand bare between two `!`.
+fn capsfilter(caps: &str) -> String {
+    format!("capsfilter caps=\"{caps}\"")
+}
+
+/// [`pipewire_caps`] as a `gst-launch` element.
 #[must_use]
 pub fn pipewire_capsfilter(fps: Option<u32>) -> String {
-    format!("capsfilter caps=\"{}\"", pipewire_caps(fps))
+    capsfilter(&pipewire_caps(fps))
 }
+
+/// Between `videorate` and a software encoder: drops the oldest frame when
+/// the encoder falls behind (ADR 0023). Without it the encoder blocks the
+/// source, and `videorate` fills the gap with duplicates that have to be
+/// encoded too, so it falls behind for good.
+const DROP_OLD_FRAMES: &str = "queue name=vqueue leaky=downstream max-size-buffers=2 \
+     max-size-bytes=0 max-size-time=0";
 
 /// `gst-launch` style description of the whole pipeline.
 #[must_use]
 pub fn describe(spec: &PipelineSpec) -> String {
     let fps = spec.fps;
+    let pipewire = |fps| {
+        capsfilter(&if spec.encoder == Encoder::X264 {
+            pipewire_system_caps(fps)
+        } else {
+            pipewire_caps(fps)
+        })
+    };
     let source = match spec.video {
         VideoSource::Test {
             width,
@@ -244,12 +284,12 @@ pub fn describe(spec: &PipelineSpec) -> String {
         VideoSource::PipeWire { fd, node } => format!(
             "pipewiresrc name=vsrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 \
              ! {}",
-            pipewire_capsfilter(None)
+            pipewire(None)
         ),
     };
     let rate = match spec.video {
         VideoSource::Test { .. } => format!("video/x-raw,framerate={fps}/1"),
-        VideoSource::PipeWire { .. } => pipewire_capsfilter(Some(fps)),
+        VideoSource::PipeWire { .. } => pipewire(Some(fps)),
     };
     let size = spec.scale.map_or(String::new(), |(w, h)| {
         format!(",width={w},height={h},pixel-aspect-ratio=1/1")
@@ -260,26 +300,32 @@ pub fn describe(spec: &PipelineSpec) -> String {
         ""
     };
     let (gop, kbps) = (spec.gop_frames, spec.bitrate_kbps);
+    let cpu_scale = if spec.scale.is_some() {
+        format!("videoscale{borders} ! video/x-raw{size} ! ")
+    } else {
+        String::new()
+    };
     let encode = match spec.encoder {
         Encoder::VaH265 | Encoder::VaH264 => format!(
             "vapostproc{borders} ! video/x-raw(memory:VAMemory),format=NV12{size} \
              ! {} name=venc rate-control=cbr bitrate={kbps} b-frames=0 key-int-max={gop}",
             spec.encoder.element()
         ),
+        // Converted first: I420 is less than half of BGRx to scale.
+        Encoder::X264 => format!(
+            "{DROP_OLD_FRAMES} ! videoconvert ! video/x-raw,format=I420 ! {cpu_scale}x264enc \
+             name=venc speed-preset=ultrafast tune=zerolatency bframes=0 bitrate={kbps} \
+             key-int-max={gop}"
+        ),
         Encoder::X265 | Encoder::OpenH264 => {
-            let scale = if spec.scale.is_some() {
-                format!("videoscale{borders} ! video/x-raw{size} ! ")
-            } else {
-                String::new()
-            };
             if spec.encoder == Encoder::OpenH264 {
                 format!(
-                    "{scale}openh264enc name=venc rate-control=bitrate bitrate={} gop-size={gop}",
+                    "{cpu_scale}openh264enc name=venc rate-control=bitrate bitrate={} gop-size={gop}",
                     u64::from(kbps) * 1000
                 )
             } else {
                 format!(
-                    "{scale}x265enc name=venc speed-preset=ultrafast tune=zerolatency \
+                    "{cpu_scale}x265enc name=venc speed-preset=ultrafast tune=zerolatency \
                      bitrate={kbps} key-int-max={gop} option-string=bframes=0"
                 )
             }
@@ -540,20 +586,117 @@ mod tests {
         assert!(d.contains("h264parse ! video/x-h264,stream-format=avc,alignment=au"));
     }
 
+    fn software_spec() -> PipelineSpec {
+        PipelineSpec {
+            encoder: Encoder::X264,
+            ..production_spec()
+        }
+    }
+
+    #[test]
+    fn software_mode_encodes_h264_on_the_cpu() {
+        let d = describe(&software_spec());
+        assert!(
+            d.contains(
+                "videoconvert ! video/x-raw,format=I420 \
+                 ! x264enc name=venc speed-preset=ultrafast tune=zerolatency bframes=0 \
+                 bitrate=40000 key-int-max=60 \
+                 ! h264parse ! video/x-h264,stream-format=avc,alignment=au"
+            ),
+            "{d}"
+        );
+        for gpu in ["vapostproc", "VAMemory", "vah26"] {
+            assert!(!d.contains(gpu), "{gpu} in {d}");
+        }
+        build(&PipelineSpec {
+            encoder: Encoder::X264,
+            ..test_spec()
+        });
+    }
+
+    #[test]
+    fn software_mode_asks_for_system_memory_only() {
+        let d = describe(&software_spec());
+        assert!(!d.contains("DMABuf"), "{d}");
+        assert!(
+            d.contains(
+                "keepalive-time=1000 ! capsfilter caps=\"video/x-raw\" \
+                 ! videorate name=vrate skip-to-first=true \
+                 ! capsfilter caps=\"video/x-raw,framerate=60/1\""
+            ),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn software_mode_drops_old_frames_after_videorate() {
+        // ADR 0023: before videorate, it would fill the gaps again.
+        let d = describe(&software_spec());
+        let queue = d
+            .find(
+                "queue name=vqueue leaky=downstream max-size-buffers=2 \
+                 max-size-bytes=0 max-size-time=0",
+            )
+            .expect("queue");
+        assert!(d.find("videorate").unwrap() < queue, "{d}");
+        assert!(queue < d.find("videoconvert").unwrap(), "{d}");
+    }
+
+    #[test]
+    fn the_gpu_chain_never_drops_frames() {
+        for encoder in [Encoder::VaH265, Encoder::VaH264] {
+            let d = describe(&PipelineSpec {
+                encoder,
+                ..production_spec()
+            });
+            assert!(!d.contains("vqueue"), "{d}");
+            assert!(!d.contains("leaky"), "{d}");
+        }
+    }
+
+    #[test]
+    fn software_mode_scales_on_the_cpu() {
+        let scaled = |spec| PipelineSpec {
+            scale: Some((160, 90)),
+            ..spec
+        };
+        let d = describe(&scaled(software_spec()));
+        assert!(
+            d.contains(
+                "videoscale add-borders=true \
+                 ! video/x-raw,width=160,height=90,pixel-aspect-ratio=1/1 ! x264enc"
+            ),
+            "{d}"
+        );
+        build(&PipelineSpec {
+            encoder: Encoder::X264,
+            ..scaled(test_spec())
+        });
+    }
+
+    #[test]
+    fn missing_software_encoder_names_the_package() {
+        let reason = missing_encoder(Encoder::X264, |_| false).expect("missing");
+        for part in ["x264enc", "gst-plugins-ugly", "gstreamer1.0-plugins-ugly"] {
+            assert!(reason.contains(part), "{reason}");
+        }
+        assert_eq!(missing_encoder(Encoder::X264, |e| e == "x264enc"), None);
+    }
+
     #[test]
     fn missing_gpu_encoder_suggests_the_other_codec() {
         assert_eq!(
-            missing_gpu_encoder(Encoder::VaH265, |e| e == "vah264enc").as_deref(),
+            missing_encoder(Encoder::VaH265, |e| e == "vah264enc").as_deref(),
             Some(
                 "this GPU or its driver offers no HEVC encoder; \
-                 try codec = \"h264\" under [video] in config.toml"
+                 try codec = \"h264\" or encoder = \"software\" under [video] in config.toml"
             )
         );
         assert_eq!(
-            missing_gpu_encoder(Encoder::VaH264, |e| e == "vah265enc").as_deref(),
+            missing_encoder(Encoder::VaH264, |e| e == "vah265enc").as_deref(),
             Some(
                 "this GPU or its driver offers no H.264 encoder; \
-                 try codec = \"hevc\" under [video] in config.toml"
+                 try codec = \"hevc\" or encoder = \"software\" under [video] in config.toml"
             )
         );
     }
@@ -561,31 +704,27 @@ mod tests {
     #[test]
     fn no_gpu_encoder_at_all_suggests_no_codec() {
         for encoder in [Encoder::VaH265, Encoder::VaH264] {
-            let reason = missing_gpu_encoder(encoder, |_| false).expect("missing");
+            let reason = missing_encoder(encoder, |_| false).expect("missing");
             assert!(reason.contains("neither HEVC nor H.264"), "{reason}");
             assert!(!reason.contains("codec ="), "{reason}");
+            assert!(reason.contains("encoder = \"software\""), "{reason}");
         }
     }
 
     #[test]
     fn an_encoder_that_is_there_is_not_missing() {
-        assert_eq!(
-            missing_gpu_encoder(Encoder::VaH265, |e| e == "vah265enc"),
-            None
-        );
-        assert_eq!(
-            missing_gpu_encoder(Encoder::VaH264, |e| e == "vah264enc"),
-            None
-        );
+        assert_eq!(missing_encoder(Encoder::VaH265, |e| e == "vah265enc"), None);
+        assert_eq!(missing_encoder(Encoder::VaH264, |e| e == "vah264enc"), None);
         // Not the GPU's fault: these keep GStreamer's own message.
         for encoder in [Encoder::X265, Encoder::OpenH264] {
-            assert_eq!(missing_gpu_encoder(encoder, |_| false), None);
+            assert_eq!(missing_encoder(encoder, |_| false), None);
         }
     }
 
     #[test]
     fn encoder_codecs() {
         assert!(Encoder::VaH264.is_h264());
+        assert!(Encoder::X264.is_h264());
         assert!(Encoder::OpenH264.is_h264());
         assert!(!Encoder::VaH265.is_h264());
         assert!(!Encoder::X265.is_h264());
