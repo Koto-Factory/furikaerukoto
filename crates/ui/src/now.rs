@@ -383,6 +383,7 @@ mod tests {
                 buffered_seconds: seconds,
                 buffered_bytes: 300_000_000,
                 last_error: error.into(),
+                wake_phrase: "off".into(),
             }),
             ..UiState::default()
         }

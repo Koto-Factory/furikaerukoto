@@ -294,6 +294,17 @@ Item {
                 }
             }
 
+            WakePhraseSection {
+                width: parent.width
+                visible: page.known
+                enabled: settings.fileError === ""
+                active: settings.wakePhrase
+                microphone: settings.microphone
+                listening: daemon.wakePhrase
+                error: page.errorOf("wake_phrase.enabled")
+                onSwitched: on => settings.setSwitch("wake_phrase.enabled", on)
+            }
+
             SettingsSection {
                 width: parent.width
                 visible: page.known

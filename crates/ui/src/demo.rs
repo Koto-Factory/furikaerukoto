@@ -165,6 +165,7 @@ pub fn sample_status() -> Status {
         buffered_seconds: 120.4,
         buffered_bytes: 604_000_000,
         last_error: String::new(),
+        wake_phrase: "off".into(),
     }
 }
 

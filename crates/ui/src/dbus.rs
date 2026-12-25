@@ -70,6 +70,8 @@ pub fn status_from_all(mut all: HashMap<String, OwnedVariant>) -> Result<Status,
         buffered_seconds: take(&mut all, "BufferedSeconds")?,
         buffered_bytes: take(&mut all, "BufferedBytes")?,
         last_error: take(&mut all, "LastError")?,
+        // An older daemon that still runs after an update has none.
+        wake_phrase: take(&mut all, "WakePhrase").unwrap_or_else(|_| "off".into()),
     })
 }
 
@@ -84,6 +86,7 @@ pub fn update_from_changed(changed: HashMap<String, OwnedVariant>) -> PropertyUp
             "BufferedSeconds" => update.buffered_seconds = value.try_into().ok(),
             "BufferedBytes" => update.buffered_bytes = value.try_into().ok(),
             "LastError" => update.last_error = value.try_into().ok(),
+            "WakePhrase" => update.wake_phrase = value.try_into().ok(),
             _ => {}
         }
     }
@@ -222,6 +225,7 @@ mod tests {
             ("BufferedSeconds".to_owned(), value(30.5_f64)),
             ("BufferedBytes".to_owned(), value(1024_u64)),
             ("LastError".to_owned(), value("")),
+            ("WakePhrase".to_owned(), value("listening")),
         ])
     }
 
@@ -254,8 +258,17 @@ mod tests {
                 buffered_seconds: 30.5,
                 buffered_bytes: 1024,
                 last_error: String::new(),
+                wake_phrase: "listening".into(),
             })
         );
+    }
+
+    /// After an update the old daemon may still run.
+    #[test]
+    fn a_daemon_without_the_wake_phrase_is_fine() {
+        let mut all = all_properties();
+        all.remove("WakePhrase");
+        assert_eq!(status_from_all(all).unwrap().wake_phrase, "off");
     }
 
     #[test]
@@ -280,12 +293,14 @@ mod tests {
         let changed = HashMap::from([
             ("BufferedSeconds".to_owned(), value(12.0_f64)),
             ("BufferedBytes".to_owned(), value("not a number")),
+            ("WakePhrase".to_owned(), value("bluetooth")),
             ("Unknown".to_owned(), value(1_u8)),
         ]);
         assert_eq!(
             update_from_changed(changed),
             PropertyUpdate {
                 buffered_seconds: Some(12.0),
+                wake_phrase: Some("bluetooth".into()),
                 ..PropertyUpdate::default()
             }
         );

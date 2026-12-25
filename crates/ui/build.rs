@@ -3,7 +3,7 @@
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 30] = [
+const QML: [&str; 31] = [
     "qml/App.qml",
     "qml/Main.qml",
     "qml/AppHeader.qml",
@@ -30,6 +30,7 @@ const QML: [&str; 30] = [
     "qml/ChoicePills.qml",
     "qml/NumberField.qml",
     "qml/SettingsBanner.qml",
+    "qml/WakePhraseSection.qml",
     "qml/SaveToast.qml",
     "qml/PopupPreview.qml",
     "qml/SaveOverlay.qml",
@@ -41,6 +42,8 @@ fn main() {
         .qml_files(QML.map(QmlFile::from))
         .qml_file(QmlFile::from("qml/Theme.qml").singleton(true));
     CxxQtBuilder::new_qml_module(module)
+        // The wake phrase's model is downloaded with it (ADR 0024).
+        .qt_module("Network")
         .files([
             "src/bridge.rs",
             "src/library_bridge.rs",
@@ -49,6 +52,7 @@ fn main() {
             "src/app_bridge.rs",
             "src/settings_bridge.rs",
             "src/config_bridge.rs",
+            "src/wake_bridge.rs",
         ])
         .cpp_files([
             "cpp/folder_watcher.cpp",
@@ -57,6 +61,7 @@ fn main() {
             "cpp/autostart_watcher.cpp",
             "cpp/layer_shell.cpp",
             "cpp/app_support.cpp",
+            "cpp/model_download.cpp",
         ])
         .qrc_resources([
             "fonts/MPLUSRounded1c-Regular.ttf",
