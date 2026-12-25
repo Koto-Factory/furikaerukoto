@@ -1,6 +1,6 @@
 # 0024. A wake phrase saves a clip; its model is downloaded on request
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 - **Issue:** #110
 - **Builds on:** 0019 (settings), 0021 (audio never stops video), 0022 (tap
