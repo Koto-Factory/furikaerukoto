@@ -6,6 +6,7 @@ Controls.AbstractButton {
     id: button
 
     property color fill: Theme.accent
+    property int textSize: Theme.sizeButton
 
     implicitHeight: Theme.buttonHeight
     activeFocusOnTab: true
@@ -26,7 +27,7 @@ Controls.AbstractButton {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         font.family: Theme.textFamily
-        font.pixelSize: Theme.sizeButton
+        font.pixelSize: button.textSize
         font.weight: Theme.weightHeavy
         color: Theme.text
         opacity: button.enabled ? 1 : 0.4

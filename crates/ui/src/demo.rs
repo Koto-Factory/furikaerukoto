@@ -6,13 +6,15 @@ use std::sync::OnceLock;
 use furikaerukoto_core::naming::LocalDateTime;
 
 use crate::library::{ClipInfo, Date, VideoInfo};
+use crate::model::Status;
+use crate::now::Live;
 use crate::popup::SaveResult;
 
 /// How the window was started.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(clippy::struct_excessive_bools)] // command-line flags
 pub struct Mode {
-    /// `--demo`: the library shows sample clips.
+    /// `--demo`: the "now" tab and the library show samples.
     pub demo: bool,
     /// `--demo-popup`: show the save popup preview instead of the window.
     pub demo_popup: bool,
@@ -25,7 +27,12 @@ pub struct Mode {
     /// `--screenshot PATH`: render, save a PNG to `PATH` and quit (run with
     /// `QT_QPA_PLATFORM=offscreen` to need no display).
     pub screenshot: Option<String>,
+    /// `--tab NAME`: the tab shown first, as an index into [`TABS`].
+    pub tab: i32,
 }
+
+/// The names `--tab` takes, in the order of the header.
+const TABS: [&str; 3] = ["now", "clips", "settings"];
 
 /// What a process of `furikaerukoto-ui` is (ADRs 0014 and 0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +66,11 @@ impl Mode {
                 "--background" => mode.background = true,
                 "--window" => mode.window = true,
                 "--screenshot" => mode.screenshot = Some(args.next().ok_or(arg)?),
+                "--tab" => {
+                    let name = args.next().ok_or(arg)?;
+                    let tab = (0..).zip(TABS).find(|(_, t)| *t == name);
+                    mode.tab = tab.ok_or(name)?.0;
+                }
                 _ => return Err(arg),
             }
         }
@@ -143,6 +155,55 @@ pub fn sample_clips(today: Date, clip_dir: &str) -> Vec<ClipInfo> {
             true,
         ),
     ]
+}
+
+/// A sample recording for the "now" tab: a full two-minute buffer.
+#[must_use]
+pub fn sample_status() -> Status {
+    Status {
+        state: "recording".to_owned(),
+        buffered_seconds: 120.4,
+        buffered_bytes: 604_000_000,
+        last_error: String::new(),
+    }
+}
+
+/// The live buffer that goes with [`sample_status`]: steady game sound with
+/// louder scenes, and a few words into the microphone.
+#[must_use]
+pub fn sample_live(clip_dir: &str) -> Live {
+    const LEVELS: u64 = 1200;
+    // A repeatable stand-in for noise, 0..range.
+    let noise = |i: u64, range: u64| (i * 7919 + i * i * 104_729) % 1009 * range / 1009;
+    // Whether `i` (a tenth of a second) lies in one of the scenes.
+    let within =
+        |i: u64, scenes: &[(u64, u64)]| scenes.iter().any(|&(from, to)| (from..to).contains(&i));
+    let level = |v: u64| u8::try_from(v).unwrap_or(u8::MAX);
+    let system = (0..LEVELS).map(|i| {
+        level(if within(i, &[(310, 385), (930, 1000), (1030, 1090)]) {
+            150 + noise(i, 105)
+        } else {
+            50 + noise(i / 7, 80)
+        })
+    });
+    let microphone = (0..LEVELS).map(|i| {
+        level(if within(i, &[(420, 455), (960, 1010)]) {
+            130 + noise(i, 125)
+        } else {
+            noise(i / 5, 60)
+        })
+    });
+    Live {
+        window_seconds: 120,
+        codec: "hevc".to_owned(),
+        height: Some(1440),
+        framerate: 60,
+        directory: clip_dir.to_owned(),
+        level_start: 0,
+        level_milliseconds: 100,
+        system: Some(system.collect()),
+        microphone: Some(microphone.collect()),
+    }
 }
 
 /// Sample save results for the popup preview, in the order it cycles.
@@ -251,6 +312,19 @@ mod tests {
             })
         );
         assert_eq!(args(&["--screenshot"]), Err("--screenshot".to_owned()));
+        assert_eq!(args(&["--tab", "clips"]).unwrap().tab, 1);
+        assert_eq!(args(&["--demo"]).unwrap().tab, 0);
+        assert_eq!(args(&["--tab", "trim"]), Err("trim".to_owned()));
+        assert_eq!(args(&["--tab"]), Err("--tab".to_owned()));
+    }
+
+    #[test]
+    fn the_sample_buffer_is_full() {
+        let live = sample_live("/c");
+        let levels = usize::try_from(live.window_seconds * 1000 / live.level_milliseconds).unwrap();
+        assert_eq!(live.system.as_ref().unwrap().len(), levels);
+        assert_eq!(live.microphone.as_ref().unwrap().len(), levels);
+        assert!(sample_status().buffered_seconds >= f64::from(live.window_seconds));
     }
 
     #[test]

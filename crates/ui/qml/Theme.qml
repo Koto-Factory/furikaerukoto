@@ -34,6 +34,8 @@ QtObject {
     readonly property int sizeSubheading: 22
     readonly property int sizePanelHeading: 26
     readonly property int sizeHeading: 28
+    readonly property int sizeHero: 96
+    readonly property int sizeHeroCompact: 52
     readonly property real brandSubtitleSpacing: 1.4
 
     // Colours.
@@ -52,6 +54,8 @@ QtObject {
     readonly property color danger: "#E39AAB"
     readonly property color gameColor: "#E39AAB"
     readonly property color micColor: "#93CFA8"
+    readonly property color gameColorDim: "#5A3541"
+    readonly property color micColorDim: "#30473A"
 
     // Dotted background.
     readonly property int dotSpacing: 32
@@ -105,6 +109,34 @@ QtObject {
     readonly property int buttonHeight: 52
     readonly property int rowPadding: 8
     readonly property int rowRule: 2
+
+    // The live buffer. "Compact" values are for the lowest window; pages
+    // between the two heights mix them.
+    readonly property int nowFullHeight: 790
+    readonly property int nowCompactHeight: 520
+    readonly property int nowTextWidth: 760
+    readonly property int nowTextLines: 4
+    readonly property int nowPanelPaddingSide: 35
+    readonly property int nowPanelPaddingTop: 28
+    readonly property int nowPanelPaddingBottom: 32
+    readonly property int nowPanelPaddingCompact: 16
+    readonly property int nowGap: 16
+    readonly property int nowAxisHeight: 20
+    readonly property int nowSwatchSize: 14
+    readonly property int nowSwatchRadius: 4
+    readonly property int nowSwatchStroke: 2
+    readonly property int nowButtonWidth: 380
+    readonly property int nowButtonHeight: 72
+    readonly property int waveBarWidth: 8
+    readonly property int waveBarGap: 4
+    readonly property int waveGameHeight: 96
+    readonly property int waveGameHeightCompact: 48
+    readonly property int waveMicHeight: 48
+    readonly property int waveMicHeightCompact: 28
+    readonly property int waveBoxInset: 12
+    readonly property int waveBoxRadius: 16
+    // Dash and gap, in stroke widths.
+    readonly property var dashPattern: [2.5, 2]
 
     // Settings.
     readonly property int settingsWidth: 640
