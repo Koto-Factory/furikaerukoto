@@ -16,6 +16,7 @@
 
 mod app_bridge;
 mod app_bus;
+mod autostart_file;
 mod bridge;
 mod clip_ops;
 mod dbus;
@@ -30,6 +31,7 @@ mod popup;
 mod popup_bridge;
 mod popup_host;
 mod scan;
+mod settings_bridge;
 #[cfg(test)]
 mod test_bus;
 mod thumbs;

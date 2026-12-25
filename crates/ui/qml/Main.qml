@@ -97,16 +97,8 @@ Window {
                     id: library
                     active: root.currentTab === 1 && root.active
                 }
-                PlaceholderPage {
-                    title: "settings"
-                    note: "settings are coming soon"
-
-                    PillButton {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "quit furikaerukoto"
-                        fill: Theme.ink
-                        onClicked: link.quitApp()
-                    }
+                SettingsPage {
+                    onQuitClicked: link.quitApp()
                 }
             }
         }

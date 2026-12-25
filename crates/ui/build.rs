@@ -3,7 +3,7 @@
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 21] = [
+const QML: [&str; 23] = [
     "qml/App.qml",
     "qml/Main.qml",
     "qml/AppHeader.qml",
@@ -21,6 +21,8 @@ const QML: [&str; 21] = [
     "qml/DetailRow.qml",
     "qml/LibraryPage.qml",
     "qml/PlaceholderPage.qml",
+    "qml/SettingsPage.qml",
+    "qml/SwitchRow.qml",
     "qml/SaveToast.qml",
     "qml/PopupPreview.qml",
     "qml/SaveOverlay.qml",
@@ -37,11 +39,13 @@ fn main() {
             "src/library_bridge.rs",
             "src/popup_bridge.rs",
             "src/app_bridge.rs",
+            "src/settings_bridge.rs",
         ])
         .cpp_files([
             "cpp/folder_watcher.cpp",
             "cpp/desktop.cpp",
             "cpp/config_watcher.cpp",
+            "cpp/autostart_watcher.cpp",
             "cpp/layer_shell.cpp",
             "cpp/app_support.cpp",
         ])
