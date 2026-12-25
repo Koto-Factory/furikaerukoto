@@ -104,6 +104,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     /// `[popup]`
     pub popup: PopupConfig,
+    /// `[wake_phrase]`
+    pub wake_phrase: WakePhraseConfig,
 }
 
 /// `[buffer]`: how much history is kept and how much memory it may use.
@@ -199,6 +201,14 @@ impl Default for PopupConfig {
     fn default() -> Self {
         Self { enabled: true }
     }
+}
+
+/// `[wake_phrase]`: saving a clip by voice (#110, ADR 0024). Off unless the
+/// user asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WakePhraseConfig {
+    /// Whether the daemon listens for the phrase.
+    pub enabled: bool,
 }
 
 impl Default for BufferConfig {
@@ -404,13 +414,14 @@ fn directory(v: Value<'_>) -> Result<PathBuf, String> {
 const UNKNOWN: &str = "unknown key";
 
 /// Top-level tables of the file.
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 7] = [
     "buffer",
     "video",
     "audio",
     "clips",
     "notifications",
     "popup",
+    "wake_phrase",
 ];
 
 /// Checks a top-level entry: it must be one of [`TABLES`] and a table.
@@ -478,6 +489,7 @@ impl Config {
             ("clips", "directory") => self.clips.directory = Some(directory(v)?),
             ("notifications", "enabled") => self.notifications.enabled = boolean(v)?,
             ("popup", "enabled") => self.popup.enabled = boolean(v)?,
+            ("wake_phrase", "enabled") => self.wake_phrase.enabled = boolean(v)?,
             _ => return Err(UNKNOWN.into()),
         }
         Ok(())
@@ -853,6 +865,7 @@ mod tests {
         set(&mut c, "clips", "directory", Value::String("/clips"));
         set(&mut c, "notifications", "enabled", Value::Boolean(false));
         set(&mut c, "popup", "enabled", Value::Boolean(false));
+        set(&mut c, "wake_phrase", "enabled", Value::Boolean(true));
         assert_eq!(
             c,
             Config {
@@ -881,6 +894,7 @@ mod tests {
                 },
                 notifications: NotificationsConfig { enabled: false },
                 popup: PopupConfig { enabled: false },
+                wake_phrase: WakePhraseConfig { enabled: true },
             }
         );
     }
@@ -1005,6 +1019,21 @@ enabled = false
         assert_eq!(c.clips.directory, Some(PathBuf::from("/home/d/Clips")));
         assert!(!c.notifications.enabled);
         assert!(!c.popup.enabled);
+    }
+
+    #[test]
+    fn the_wake_phrase_is_opt_in() {
+        assert!(!Config::default().wake_phrase.enabled);
+        assert!(
+            !Config::from_toml("[wake_phrase]\n")
+                .unwrap()
+                .wake_phrase
+                .enabled
+        );
+        let on = Config::from_toml("[wake_phrase]\nenabled = true\n").unwrap();
+        assert!(on.wake_phrase.enabled);
+        let e = err("[wake_phrase]\nenabled = \"yes\"\n");
+        assert_eq!(e.key.as_deref(), Some("wake_phrase.enabled"));
     }
 
     #[test]

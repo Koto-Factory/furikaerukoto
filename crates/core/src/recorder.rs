@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::config::Codec;
 use crate::levels::Levels;
 use crate::status::{Changes, Status};
+use crate::wake_phrase::Listening;
 
 /// A snapshot of what the recorder reports on D-Bus.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -20,6 +21,8 @@ pub struct RecorderStatus {
     pub buffered: Duration,
     /// Bytes held by the buffer (`BufferedBytes`).
     pub buffered_bytes: u64,
+    /// Whether the wake phrase is listened for (`WakePhrase`).
+    pub wake_phrase: Listening,
 }
 
 impl RecorderStatus {
@@ -31,6 +34,7 @@ impl RecorderStatus {
             last_error: self.status.last_error() != newer.status.last_error(),
             buffered_seconds: self.buffered != newer.buffered,
             buffered_bytes: self.buffered_bytes != newer.buffered_bytes,
+            wake_phrase: self.wake_phrase != newer.wake_phrase,
         }
     }
 }
@@ -135,6 +139,18 @@ mod tests {
                 ..Changes::default()
             }
         );
+
+        let mut b = a.clone();
+        b.wake_phrase = Listening::NoModel;
+        let changes = a.changes(&b);
+        assert_eq!(
+            changes,
+            Changes {
+                wake_phrase: true,
+                ..Changes::default()
+            }
+        );
+        assert!(changes.any());
 
         let mut b = a.clone();
         b.status.apply(Event::StartRequested).unwrap();
