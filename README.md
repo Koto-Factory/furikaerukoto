@@ -113,9 +113,13 @@ sudo pacman -R furikaerukoto-git
   "Microphone"; a track that is off or silent for the whole clip is left out.
 - **Notifications** tell you when a clip is saved, when saving fails, and when capture
   stops (that one stays until dismissed).
-- **Bluetooth headsets:** recording the microphone while a Bluetooth headset is the
-  default input switches it to its low-quality headset profile. Set
-  `microphone = false` under `[audio]` to avoid that.
+- **Bluetooth headsets:** using a Bluetooth headset's microphone switches the headset to
+  its low-quality profile, so the microphone is not recorded if one is the default input
+  when recording starts. Set `bluetooth_microphone = true` under `[audio]` to record it
+  anyway. If the headset becomes the default input while recording, it is recorded and
+  does switch; set `microphone = false` to rule that out.
+- **No microphone or audio output?** Recording works without them; clips leave that track
+  out. After plugging one in, pause and resume recording to include it.
 - **Logs:** `journalctl --user -u app-fyi.yoroi.Furikaerukoto.service`.
 
 ## Configuration
@@ -138,6 +142,7 @@ bitrate_kbps = 40000
 [audio]
 system = true
 microphone = true
+bluetooth_microphone = false  # true: also record a Bluetooth headset's microphone
 
 [clips]
 # directory = "/home/you/Videos/Clips"
