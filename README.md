@@ -108,7 +108,8 @@ sudo pacman -R furikaerukoto-git
   folder as it changes. Play, copy file (to paste into a chat or upload), show in
   folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
   Renaming renames the file. `--demo` shows samples instead. The save popup
-  exists as a view only (`--demo-popup`, #70); "settings" has only "Start with the desktop" so far. Only if Qt 6 was there at install
+  exists as a view only (`--demo-popup`, #70). "settings" edits the
+  [configuration](#configuration) and has "Start with the desktop". Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
   `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same
@@ -116,15 +117,21 @@ sudo pacman -R furikaerukoto-git
   "Microphone"; a track that is off or silent for the whole clip is left out.
 - **Notifications** tell you when a clip is saved, when saving fails, and when capture
   stops (that one stays until dismissed).
-- **Bluetooth headsets:** recording the microphone while a Bluetooth headset is the
-  default input switches it to its low-quality headset profile. Set
-  `microphone = false` under `[audio]` to avoid that.
+- **Bluetooth headsets:** using a Bluetooth headset's microphone switches the headset to
+  its low-quality profile, so the microphone is not recorded if one is the default input
+  when recording starts. Set `bluetooth_microphone = true` under `[audio]` to record it
+  anyway. If the headset becomes the default input while recording, it is recorded and
+  does switch; set `microphone = false` to rule that out.
+- **No microphone or audio output?** Recording works without them; clips leave that track
+  out. After plugging one in, pause and resume recording to include it.
 - **Logs:** `journalctl --user -u app-fyi.yoroi.Furikaerukoto.service`.
 
 ## Configuration
 
-`~/.config/furikaerukoto/config.toml` (or under `$XDG_CONFIG_HOME`). Every key is
-optional; these are the defaults:
+In the window, on the settings page, or by hand in
+`~/.config/furikaerukoto/config.toml` (or under `$XDG_CONFIG_HOME`). The page changes one
+key at a time and keeps your comments (ADR 0019). Every key is optional; these are the
+defaults:
 
 ```toml
 [buffer]
@@ -141,6 +148,7 @@ bitrate_kbps = 40000
 [audio]
 system = true
 microphone = true
+bluetooth_microphone = false  # true: also record a Bluetooth headset's microphone
 
 [clips]
 # directory = "/home/you/Videos/Clips"
@@ -152,9 +160,9 @@ enabled = true
 enabled = true           # the save popup overlay; applies at once
 ```
 
-The daemon reads the config at start. Restart it after a change (the popup follows
-`[popup]` changes on its own). Unknown keys are
-errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
+A change applies when recording next starts: pause and resume it in the tray, or use
+"restart recording" on the settings page. Both clear the buffer. The popup follows
+`[popup]` changes on its own. Unknown keys are errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
 1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
 puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 
@@ -166,7 +174,7 @@ puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 | `crates/capture` | GStreamer capture, encode and remux pipelines; portals |
 | `crates/daemon` | systemd user service, D-Bus API, notifications |
 | `crates/cli` | `furikaerukoto` command-line client |
-| `crates/ui` | Qt Quick window: clip library, save popup (ADR 0008) |
+| `crates/ui` | Qt Quick window: clip library, settings, save popup (ADR 0008) |
 | `data/` | `.desktop`, systemd unit and D-Bus service templates |
 | `docs/` | [Brief](docs/initial-brief.md), [ADRs](docs/adr/), [D-Bus API and behaviour](docs/dbus.md), [backlog](docs/backlog.md), [dependencies](docs/dependencies.md), [v0.1 handover](docs/handover-v0.1.md) |
 

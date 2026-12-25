@@ -15,11 +15,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use furikaerukoto_capture::audio_devices;
 use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
 use furikaerukoto_capture::portal::{self, ScreenCast};
 use furikaerukoto_capture::remux::{self, Clip};
 use furikaerukoto_capture::session::{Capture, Stream};
-use furikaerukoto_core::config::{Codec, Config, Resolution};
+use furikaerukoto_core::audio_plan;
+use furikaerukoto_core::config::{AudioConfig, Codec, Config, Resolution};
 use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
@@ -289,8 +291,12 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
             (video, Some(cast))
         }
     };
-    let spec = pipeline_spec(&setup.config, video);
-    match Capture::start(spec, setup.config.replay_config()) {
+    let mut config = setup.config.clone();
+    if setup.sources == Sources::Desktop {
+        config.audio = available_audio(config.audio);
+    }
+    let spec = pipeline_spec(&config, video);
+    match Capture::start(spec, config.replay_config()) {
         Ok(capture) => Ok((capture, cast)),
         Err(e) => {
             // Ends the portal session, so the sharing indicator goes off.
@@ -300,6 +306,20 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
             Err(e.to_string())
         }
     }
+}
+
+/// The sources of `audio` to record with the devices there are now
+/// (ADR 0021); says why for each one left out.
+fn available_audio(audio: AudioConfig) -> AudioConfig {
+    if !audio.system && !audio.microphone {
+        return audio;
+    }
+    let devices = audio_devices::list(audio_devices::TIMEOUT);
+    let plan = audio_plan::plan(audio, devices.as_deref());
+    for note in &plan.notes {
+        eprintln!("furikaerukoto-daemon: {note}");
+    }
+    plan.audio
 }
 
 /// The stored token; a token that can't be read is logged and treated as
