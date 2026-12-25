@@ -112,6 +112,11 @@ sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
   cancel that, it stays unbound until the daemon restarts. On KDE, change it in System Settings →
   Shortcuts → furikaerukoto. If your compositor has no GlobalShortcuts portal, bind
   `furikaerukoto save` to a key there.
+- **By voice (off by default):** say "hey jarvis" to save the whole replay, like the hotkey
+  does. In the settings, under "wake phrase", first download the detection model (7.4 MB
+  from [LiveKit's releases](https://github.com/livekit/livekit-wakeword/releases) on
+  GitHub), then turn on "Save by voice" and restart recording. More under
+  [Saving by voice](#saving-by-voice).
 - **CLI:**
 
   ```bash
@@ -188,6 +193,9 @@ enabled = true
 
 [popup]
 enabled = true           # the save popup overlay; applies at once
+
+[wake_phrase]
+enabled = false          # save by saying "hey jarvis"; needs the model from the settings page
 ```
 
 A change applies when recording next starts: pause and resume it in the tray, or use
@@ -195,6 +203,22 @@ A change applies when recording next starts: pause and resume it in the tray, or
 `[popup]` changes on its own. Unknown keys are errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
 1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
 puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
+
+### Saving by voice
+
+- **Privacy:** detection runs on your computer. What the microphone hears is never sent
+  anywhere and not kept beyond the replay buffer. Downloading the model is the only time
+  furikaerukoto uses the network, and only when you click "download".
+- **It hears what is recorded:** only your microphone, only while recording, and only if
+  the microphone is part of the recording. With the microphone off, or a Bluetooth one left
+  out, it doesn't listen; the settings page says so.
+- **It makes mistakes.** Speak at a normal volume: in a small test with one voice it heard
+  all of the normal takes and missed most of the quiet ones. It can also hear the phrase
+  when nobody said it, for example from speakers; that saves a clip you didn't ask for.
+- **Cost:** about 4 % of one CPU core and 45 MB of memory while it listens; nothing when off.
+- **The model** is kept in `~/.local/share/furikaerukoto/models/` (or under
+  `$XDG_DATA_HOME`). "remove" on the settings page deletes it and turns the feature off.
+  Uninstalling the package leaves it there.
 
 ### No video encoder in your GPU?
 

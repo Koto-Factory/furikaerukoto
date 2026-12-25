@@ -27,6 +27,7 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Property | `BufferedSeconds` | `d` | Span of the buffer in seconds. Read-only. |
 | Property | `BufferedBytes` | `t` | Bytes held by the buffer. Read-only. |
 | Property | `LastError` | `s` | Why `State` is `error`; empty otherwise. Read-only. |
+| Property | `WakePhrase` | `s` | Whether the wake phrase is listened for, and why not; see below. Read-only. |
 | Signal | `ClipSaved` | `(s path)` | A clip was saved and is in place at `path`. |
 | Signal | `SaveFailed` | `(s reason)` | A save failed. |
 
@@ -67,6 +68,23 @@ when its value changes, so clients never need to poll. The daemon compares the
 recorder's state once a second and after every `Save`, and sends a signal only
 for values that changed. `BufferedSeconds` therefore changes at most once a
 second.
+
+### `WakePhrase`
+
+Whether the daemon listens to the microphone for the wake phrase (ADR 0024).
+A detected phrase saves like the hotkey, with the same signals.
+
+| Value | Meaning |
+|---|---|
+| `off` | Switched off (`[wake_phrase] enabled`), not recording, or the model is still loading. |
+| `listening` | The microphone is being listened to. |
+| `no_model` | The model is missing or not the expected file. The window downloads it; the daemon never does. |
+| `no_microphone` | The recording has no microphone, or it failed. |
+| `bluetooth` | The microphone was left out because it is a Bluetooth one (ADR 0021). |
+| `failed` | Detection failed; the log says why. |
+
+Anything but `listening` stays until recording next starts. Recording itself is
+never affected. Clients must treat values they don't know as not listening.
 
 ### `Save`
 
