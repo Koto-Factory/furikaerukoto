@@ -45,6 +45,26 @@ impl fmt::Display for Codec {
     }
 }
 
+/// What encodes the video (ADR 0023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EncoderKind {
+    /// `"gpu"`: the GPU's encoder, through VA-API.
+    #[default]
+    Gpu,
+    /// `"software"`: the CPU, always H.264.
+    Software,
+}
+
+impl fmt::Display for EncoderKind {
+    /// As in the file.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Gpu => "gpu",
+            Self::Software => "software",
+        })
+    }
+}
+
 /// Output resolution of the video stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
@@ -99,7 +119,9 @@ pub struct BufferConfig {
 /// `[video]`: encoder settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoConfig {
-    /// Encoder codec.
+    /// GPU or CPU.
+    pub encoder: EncoderKind,
+    /// Codec of the GPU encoder; ignored in software (ADR 0023).
     pub codec: Codec,
     /// Output size.
     pub resolution: Resolution,
@@ -192,6 +214,7 @@ impl Default for VideoConfig {
     /// The spike's measured setup: HEVC, native size, 60 fps, 40 Mbit/s.
     fn default() -> Self {
         Self {
+            encoder: EncoderKind::Gpu,
             codec: Codec::Hevc,
             resolution: Resolution::Native,
             framerate: 60,
@@ -328,6 +351,14 @@ fn codec(v: Value<'_>) -> Result<Codec, String> {
     }
 }
 
+fn encoder(v: Value<'_>) -> Result<EncoderKind, String> {
+    match v.string()? {
+        "gpu" => Ok(EncoderKind::Gpu),
+        "software" => Ok(EncoderKind::Software),
+        other => Err(format!(r#"must be "gpu" or "software", got "{other}""#)),
+    }
+}
+
 fn audio_tracks(v: Value<'_>) -> Result<AudioTracks, String> {
     match v.string()? {
         "mixed" => Ok(AudioTracks::Mixed),
@@ -435,6 +466,7 @@ impl Config {
         match (table, key) {
             ("buffer", "seconds") => b.seconds = integer(v, &SECONDS)?,
             ("buffer", "memory_cap_mb") => b.memory_cap_mb = Some(integer(v, &MEMORY_CAP_MB)?),
+            ("video", "encoder") => video.encoder = encoder(v)?,
             ("video", "codec") => video.codec = codec(v)?,
             ("video", "resolution") => video.resolution = resolution(v)?,
             ("video", "framerate") => video.framerate = integer(v, &FRAMERATE)?,
@@ -672,6 +704,30 @@ mod tests {
     }
 
     #[test]
+    fn encoder_values() {
+        assert_eq!(encoder(Value::String("gpu")), Ok(EncoderKind::Gpu));
+        assert_eq!(
+            encoder(Value::String("software")),
+            Ok(EncoderKind::Software)
+        );
+        assert_eq!(
+            encoder(Value::String("cpu")),
+            Err(r#"must be "gpu" or "software", got "cpu""#.into())
+        );
+        assert_eq!(
+            encoder(Value::Boolean(true)),
+            Err("expected a string, got a boolean".into())
+        );
+    }
+
+    #[test]
+    fn the_gpu_encodes_unless_told_otherwise() {
+        assert_eq!(Config::default().video.encoder, EncoderKind::Gpu);
+        let c = Config::from_toml("[video]\ncodec = \"h264\"\n").unwrap();
+        assert_eq!(c.video.encoder, EncoderKind::Gpu);
+    }
+
+    #[test]
     fn resolution_values() {
         assert_eq!(resolution(Value::String("native")), Ok(Resolution::Native));
         assert_eq!(
@@ -694,6 +750,9 @@ mod tests {
     fn names_are_the_ones_the_file_uses() {
         for name in ["hevc", "h264"] {
             assert_eq!(codec(Value::String(name)).unwrap().to_string(), name);
+        }
+        for name in ["gpu", "software"] {
+            assert_eq!(encoder(Value::String(name)).unwrap().to_string(), name);
         }
         for name in ["native", "1920x1080"] {
             assert_eq!(resolution(Value::String(name)).unwrap().to_string(), name);
@@ -777,6 +836,7 @@ mod tests {
         let set = |c: &mut Config, t, k, v| c.set(t, k, v).unwrap();
         set(&mut c, "buffer", "seconds", Value::Integer(Some(30)));
         set(&mut c, "buffer", "memory_cap_mb", Value::Integer(Some(500)));
+        set(&mut c, "video", "encoder", Value::String("software"));
         set(&mut c, "video", "codec", Value::String("h264"));
         set(&mut c, "video", "resolution", Value::String("1280x720"));
         set(&mut c, "video", "framerate", Value::Integer(Some(30)));
@@ -801,6 +861,7 @@ mod tests {
                     memory_cap_mb: Some(500)
                 },
                 video: VideoConfig {
+                    encoder: EncoderKind::Software,
                     codec: Codec::H264,
                     resolution: Resolution::Scaled {
                         width: 1280,
@@ -860,6 +921,7 @@ seconds = 60
 # memory_cap_mb = 375
 
 [video]
+encoder = "gpu"
 codec = "hevc"
 resolution = "native"
 framerate = 60
@@ -905,6 +967,7 @@ tracks = "mixed"
 seconds = 120
 memory_cap_mb = 1024
 [video]
+encoder = "software"
 codec = "h264"
 resolution = "2560x1440"
 framerate = 144
@@ -924,6 +987,7 @@ enabled = false
         let c = Config::from_toml(text).unwrap();
         assert_eq!(c.buffer.seconds, 120);
         assert_eq!(c.buffer.memory_cap_mb, Some(1024));
+        assert_eq!(c.video.encoder, EncoderKind::Software);
         assert_eq!(c.video.codec, Codec::H264);
         assert_eq!(
             c.video.resolution,
