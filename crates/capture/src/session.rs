@@ -17,7 +17,7 @@ use crate::levels::Meters;
 use crate::packet::{GstPayload, sample_to_packet};
 use crate::pipeline::{
     AudioRole, MIX_BIN, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_encoder, audio_out,
-    audio_sink, describe,
+    audio_sink, describe, missing_gpu_encoder,
 };
 use crate::remux::{Clip, Track};
 
@@ -35,6 +35,8 @@ pub enum Stream {
 pub enum CaptureError {
     /// GStreamer could not be initialised or the pipeline not built.
     Build(String),
+    /// The GPU encoder is missing; the text says so for the user (ADR 0023).
+    NoEncoder(String),
     /// The pipeline refused to start.
     Start(String),
 }
@@ -43,6 +45,7 @@ impl fmt::Display for CaptureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Build(e) => write!(f, "cannot build capture pipeline: {e}"),
+            Self::NoEncoder(e) => f.write_str(e),
             Self::Start(e) => write!(f, "cannot start capture pipeline: {e}"),
         }
     }
@@ -340,6 +343,10 @@ fn build(
     spec: &PipelineSpec,
     shared: &Arc<Shared>,
 ) -> Result<(gst::Pipeline, Vec<Arc<AudioBranch>>), CaptureError> {
+    let installed = |name: &str| gst::ElementFactory::find(name).is_some();
+    if let Some(reason) = missing_gpu_encoder(spec.encoder, installed) {
+        return Err(CaptureError::NoEncoder(reason));
+    }
     let pipeline = gst::parse::launch(&describe(spec))
         .map_err(|e| CaptureError::Build(e.to_string()))?
         .downcast::<gst::Pipeline>()
