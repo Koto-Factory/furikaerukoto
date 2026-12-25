@@ -14,6 +14,9 @@ Item {
     // False until a valid file was read once: there is nothing to show yet.
     readonly property bool known: settings.seconds > 0
 
+    // The CPU encodes: always H.264 (ADR 0023).
+    readonly property bool software: settings.encoder === "software"
+
     // The reason the last change of `key` was refused.
     function errorOf(key) {
         return settings.failedKey === key ? settings.failure : "";
@@ -183,19 +186,36 @@ Item {
 
                 SettingRow {
                     width: parent.width
+                    text: "Encoder"
+                    note: "The GPU hardly slows games down. The CPU is for GPUs without a video encoder: it keeps about one and a half cores busy at 1080p and 60 fps, all the time while recording."
+                    error: page.errorOf("video.encoder")
+                    ChoicePills {
+                        name: "Encoder"
+                        options: [{ text: "GPU", value: "gpu" }, { text: "CPU", value: "software" }]
+                        value: settings.encoder
+                        onChosen: encoder => settings.setText("video.encoder", encoder)
+                    }
+                }
+                SettingRow {
+                    width: parent.width
                     text: "Codec"
-                    note: "HEVC looks better at the same size; H.264 plays everywhere."
+                    note: page.software
+                        ? "The CPU always encodes H.264."
+                        : "HEVC looks better at the same size; H.264 plays everywhere."
                     error: page.errorOf("video.codec")
                     ChoicePills {
                         name: "Codec"
-                        options: [{ text: "HEVC", value: "hevc" }, { text: "H.264", value: "h264" }]
-                        value: settings.codec
+                        options: page.software
+                            ? [{ text: "H.264", value: "h264" }]
+                            : [{ text: "HEVC", value: "hevc" }, { text: "H.264", value: "h264" }]
+                        value: page.software ? "h264" : settings.codec
                         onChosen: codec => settings.setText("video.codec", codec)
                     }
                 }
                 SettingRow {
                     width: parent.width
                     text: "Resolution"
+                    note: page.software ? "With the CPU, 1080p at most is recommended." : ""
                     error: page.errorOf("video.resolution")
                     ChoicePills {
                         // Another size from the file gets a pill of its own.

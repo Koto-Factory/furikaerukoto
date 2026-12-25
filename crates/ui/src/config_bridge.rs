@@ -37,6 +37,7 @@ pub mod qobject {
         #[qproperty(i32, seconds, READ, NOTIFY)]
         #[qproperty(i32, memory_cap, READ, NOTIFY)]
         #[qproperty(i32, automatic_cap, READ, NOTIFY)]
+        #[qproperty(QString, encoder, READ, NOTIFY)]
         #[qproperty(QString, codec, READ, NOTIFY)]
         #[qproperty(QString, resolution, READ, NOTIFY)]
         #[qproperty(i32, framerate, READ, NOTIFY)]
@@ -100,6 +101,8 @@ pub struct SettingsRust {
     memory_cap: i32,
     /// What automatic comes to, in MB.
     automatic_cap: i32,
+    encoder: QString,
+    /// What the file says; software ignores it (ADR 0023).
     codec: QString,
     resolution: QString,
     framerate: i32,
@@ -201,6 +204,8 @@ impl qobject::Settings {
         set!(self, memory_cap, memory_cap_changed, cap);
         let automatic = int(automatic_cap(c));
         set!(self, automatic_cap, automatic_cap_changed, automatic);
+        let encoder = QString::from(&c.video.encoder.to_string());
+        set!(self, encoder, encoder_changed, encoder);
         let codec = QString::from(&c.video.codec.to_string());
         set!(self, codec, codec_changed, codec);
         let resolution = QString::from(&c.video.resolution.to_string());
