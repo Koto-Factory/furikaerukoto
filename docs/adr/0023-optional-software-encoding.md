@@ -4,7 +4,7 @@
 - **Date:** 2026-12-25
 - **Issue:** #111
 - **Amends:** the brief's "VA-API hardware encoding" (section 2), 0017 (video
-  chain)
+  chain), 0004 (constant frame rate and keyframe interval, software mode only)
 
 ## Context
 
@@ -70,6 +70,48 @@ of getting frames from the compositor into system memory. ADR 0017 measured
 the last one at 1080p60 as about 12 % of one core for us and the same again
 for KWin.
 
+### When the encoder falls behind
+
+Measured 2026-12-25 with throwaway code, GStreamer 1.28.10. `pipewiresrc` was
+connected to a private `PipeWire` instance with a synthetic 60 fps picture that
+carries its capture time, next to `audiotestsrc`. "Today" is ADR 0004's chain
+with `x264enc` behind it, without a queue. "Queue" adds the queue decided
+below. "Added delay" is a fixed wait per frame before `x264enc` ultrafast.
+Slow phases of 40 s (added delay), 35 s (one CPU thread) and 22 s (`veryslow`).
+
+| Slow encoder | Chain | New pictures/s | Worst timestamp error | Longest keyframe interval |
+|---|---|---|---|---|
+| added delay, 720p, ~43 fps | today | **0.3** | **28.8 s** | 1.0 s |
+| | queue | 43 | 6.5 ms | 1.5 s |
+| added delay, 720p, ~33 fps | today | **0.2** | **22.0 s** | 1.0 s |
+| | queue | 33 | 3.6 ms | 1.9 s |
+| added delay, 720p, ~17 fps | queue | 17 | 6.4 ms | **3.7 s** |
+| ultrafast, 1440p, one CPU thread | today | **0.4** | **23.1 s** | 1.0 s |
+| | queue, timed keyframes | 47 | 28.8 ms | 1.03 s |
+| `veryslow`, 1080p | today | 40 | 189 ms | 0.7 s |
+| | queue | 48 | 4.9 ms | 0.7 s |
+
+"Timestamp error" is a frame's timestamp minus the time it was captured: how
+far the picture is off from the sound.
+
+- **Today's chain fails.** Nothing between source and encoder can drop a
+  frame, so a slow encoder blocks `pipewiresrc`. `videorate` then fills the
+  missed time with duplicates, which the slow encoder has to encode too. The
+  picture all but freezes, and old pictures get late timestamps. It is milder
+  where duplicates are cheap to encode (`veryslow`).
+- **A dropping queue fixes that.** Frames are dropped evenly, pictures reached
+  the encoder at most 0.11 s after capture, and 60 fps came back once an added
+  delay was removed.
+- **Keyframes drift apart** with the queue alone, because their interval is
+  counted in frames.
+- No audio was lost and memory stayed flat, with either chain.
+
+Not settled: with too little CPU the timestamp error reached 30 ms, more than
+one AAC frame (21.3 ms). It did not build up, and part of it comes from the
+test source. In all five added-delay and one-thread runs of today's chain,
+video stopped and had not come back when the run ended (8 to 46 s later); the
+test source may have caused that. KWin, a real game and the GPU chain were not tested.
+
 ## Decision
 
 ### An explicit setting, never a silent fallback
@@ -93,6 +135,22 @@ for KWin.
 - In software mode the `PipeWire` source asks for system memory only
   (`video/x-raw`), converted on the CPU. The GPU path keeps ADR 0017's order.
 
+### Drop frames when the encoder falls behind
+- In software mode a queue of two frames sits between `videorate` and the
+  conversion for the encoder, and drops the oldest frame when full:
+  `queue leaky=downstream max-size-buffers=2 max-size-bytes=0 max-size-time=0`.
+  It must come after `videorate`, or the dropped frames would be filled with
+  duplicates again.
+- This amends ADR 0004 for software mode: the frame rate is constant only
+  while the encoder keeps up. Under overload a clip has gaps between frames
+  instead of duplicates, with correct timestamps.
+- A keyframe is forced whenever a new GOP period (1 s) begins in running time,
+  so the GOP stays a fixed time when frames are missing. `key-int-max` stays
+  as the upper limit.
+- The GPU chain is unchanged and stays constant frame rate. It has the same
+  weakness in principle if a GPU encoder falls behind; that is not measured
+  and not part of this ADR.
+
 ### Say what is wrong
 - If the chosen GPU encoder is missing, `LastError` says so in plain words,
   for example: `this GPU or its driver offers no HEVC encoder; try codec =
@@ -107,9 +165,13 @@ for KWin.
 
 ## To verify in the story
 
-- **Falling behind:** what the pipeline does when the encoder is slower than
-  the screen. It must drop frames and keep audio in sync, not build up delay
-  or memory. If it cannot, this ADR is wrong as written and gets revised.
+- **Falling behind:** a CI test with a deliberately slow encoder. Frames are
+  dropped, delay and memory stay bounded, keyframes stay 1 s apart, video
+  recovers, and audio stays in sync to under one AAC frame (21.3 ms). The last
+  point is still open, see the measurements. If it cannot be met, this ADR is
+  revised again.
+- **KWin:** the same with a real screen cast, since only a synthetic `PipeWire`
+  source was measured.
 - **A real game** on the RX 6500 XT system at 1080p60: frame rate with
   recording off and on.
 - **Compatibility:** saved clips play in browsers and chat apps, and
@@ -126,6 +188,8 @@ for KWin.
   has to say that the GPU is the intended way.
 - A second video path to test and support, with bug reports about frame drops
   that are really about slow CPUs.
+- Clips recorded while the CPU was overloaded have a variable frame rate, which
+  editors handle less well (ADR 0004). The alternative is a frozen picture.
 - H.264 at `ultrafast` compresses worse than HEVC on the GPU. At the default
   40 Mbit/s that hardly shows; at low bitrates it will.
 
@@ -142,5 +206,11 @@ for KWin.
   cores. Not worth it at 40 Mbit/s.
 - **Automatic fallback to software:** works out of the box, but hides broken
   drivers and costs performance without asking. Rejected.
+- **Keep ADR 0004's chain in software mode:** always constant frame rate, but
+  the picture freezes and drifts from the sound under overload (measured
+  above). Rejected.
+- **Queue without timed keyframes:** simpler, but keyframes were up to 3.7 s
+  apart at 17 fps, which makes eviction and clip starts that much coarser.
+  Rejected.
 - **NVENC for NVIDIA cards:** the better answer for them, and compatible with
   this ADR, but it does nothing for the RX 6500 XT. A separate decision.
