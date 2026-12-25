@@ -80,7 +80,8 @@ Facts that bear on it:
   The README has to say so, and how to switch the microphone off.
 - `"separate"` keeps its known problem when shared unedited.
 - There are two audio layouts to test instead of one.
-- The mix does not fix capture failing to start without a microphone (#62).
+- A source that is missing or fails costs only itself (ADR 0021), in the mix as
+  well: the other one goes on. Which sources failed is still only in the log.
 
 ## Alternatives considered
 

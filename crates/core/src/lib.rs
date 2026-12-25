@@ -9,9 +9,11 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
+pub mod audio_plan;
 pub mod autostart;
 pub mod clip;
 pub mod config;
+pub mod config_edit;
 pub mod lifecycle;
 pub mod locations;
 pub mod mp4;

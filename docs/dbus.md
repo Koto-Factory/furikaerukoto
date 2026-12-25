@@ -196,11 +196,29 @@ so the audio after it stays in sync; drift between timestamps and samples
 is corrected at 10 ms, under one AAC frame (ADR 0002).
 
 While a device is gone and nothing replaces it, the stream waits for a
-reconnect. Known limits (#62): an audio source that reports an error still
-stops capture (ADR 0006); with no microphone at all, capture may fail to
-start; a Bluetooth headset as default input is switched to its low-quality
-headset profile while the microphone is recorded (set `microphone = false`
-to avoid that). A stream moved by hand (pavucontrol, Plasma) is remembered
+reconnect.
+
+Audio never stops the video (ADR 0021). Each start lists the devices there
+are and leaves out a track without one. An audio source that fails, at the
+start or later, ends only its own track. Both are logged with the reason and
+are not on D-Bus yet; `Stop`, then `Start` tries again.
+
+A Bluetooth headset as default input is not recorded: using its microphone
+switches it to its low-quality headset profile.
+`[audio] bluetooth_microphone = true` records it anyway.
+
+Known limits:
+
+- A device plugged in after the start is not recorded if its track was left
+  out or failed. That includes a start at login before the devices are up.
+- If the default input becomes a Bluetooth one while recording, the stream
+  follows it and the headset switches profile.
+- With a virtual input as default (noise suppression, for example) and a
+  Bluetooth headset connected, the microphone is left out, because the
+  default can't be told.
+- The first fraction of a second of a recording has no audio.
+
+A stream moved by hand (pavucontrol, Plasma) is remembered
 by WirePlumber and stays on that device instead of following the default.
 
 ## Notifications
