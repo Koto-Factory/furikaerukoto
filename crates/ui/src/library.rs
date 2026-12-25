@@ -73,7 +73,7 @@ pub struct ClipInfo {
     pub size_bytes: u64,
     /// The video stream, if known.
     pub video: Option<VideoInfo>,
-    /// Audio track titles in file order (ADR 0007: `System`, `Microphone`).
+    /// Audio track titles in file order (ADR 0007, 0020: `System`, `Microphone`, `Mixed`).
     pub audio_tracks: Vec<String>,
 }
 
@@ -232,7 +232,7 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// `game + mic` from the track titles (ADR 0007); unknown titles in lower
+/// `game + mic` from the track titles (ADR 0007, 0020); unknown titles in lower
 /// case; `none` without audio.
 #[must_use]
 pub fn format_audio(tracks: &[String]) -> String {
@@ -244,6 +244,7 @@ pub fn format_audio(tracks: &[String]) -> String {
         .map(|t| match t.as_str() {
             "System" => "game".to_owned(),
             "Microphone" => "mic".to_owned(),
+            "Mixed" => "game + mic".to_owned(),
             other => other.to_lowercase(),
         })
         .collect::<Vec<_>>()
@@ -440,6 +441,7 @@ mod tests {
         let s = |v: &[&str]| v.iter().map(|&t| t.to_owned()).collect::<Vec<_>>();
         assert_eq!(format_audio(&s(&["System"])), "game");
         assert_eq!(format_audio(&s(&["Microphone"])), "mic");
+        assert_eq!(format_audio(&s(&["Mixed"])), "game + mic");
         assert_eq!(format_audio(&s(&["System", "Microphone"])), "game + mic");
         assert_eq!(format_audio(&s(&["Commentary"])), "commentary");
     }

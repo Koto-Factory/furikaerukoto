@@ -113,8 +113,13 @@ sudo pacman -R furikaerukoto-git
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
   `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same
-  second). MP4 with HEVC or H.264 video, plus up to two AAC tracks titled "System" and
-  "Microphone"; a track that is off or silent for the whole clip is left out.
+  second). MP4 with HEVC or H.264 video, plus one AAC track with
+  everything in it: game, voice chat and your microphone. So **whoever you send a clip to
+  hears your microphone**; set `microphone = false` under `[audio]` to leave it out.
+- **Editing the audio?** A mixed clip can't be split into game and microphone later. Set
+  `tracks = "separate"` under `[audio]` before recording to get a track each, titled
+  "System" and "Microphone"; many players then only play the first. A track that is off or
+  silent for the whole clip is left out.
 - **Notifications** tell you when a clip is saved, when saving fails, and when capture
   stops (that one stays until dismissed).
 - **Bluetooth headsets:** using a Bluetooth headset's microphone switches the headset to
@@ -136,7 +141,7 @@ defaults:
 ```toml
 [buffer]
 seconds = 60
-# memory_cap_mb = 378    # default: (video + audio bit rate) × seconds × 1.25, in 10⁶ bytes
+# memory_cap_mb = 377    # default: (video + audio bit rate) × seconds × 1.25, in 10⁶ bytes
 
 [video]
 codec = "hevc"           # or "h264"
@@ -149,6 +154,7 @@ bitrate_kbps = 40000
 system = true
 microphone = true
 bluetooth_microphone = false  # true: also record a Bluetooth headset's microphone
+tracks = "mixed"         # one audio track with everything; "separate": one per source
 
 [clips]
 # directory = "/home/you/Videos/Clips"

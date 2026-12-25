@@ -109,16 +109,41 @@ pub struct VideoConfig {
     pub bitrate_kbps: u32,
 }
 
-/// `[audio]`: which sources are recorded (acted on by #13).
+/// How the recorded audio sources are stored in a clip (ADR 0020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioTracks {
+    /// `"mixed"`: one track with every source in it.
+    #[default]
+    Mixed,
+    /// `"separate"`: one track per source.
+    Separate,
+}
+
+/// `[audio]`: which sources are recorded (acted on by #13), and how they
+/// are stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioConfig {
-    /// System audio (track 2, ADR 0003).
+    /// System audio.
     pub system: bool,
-    /// Microphone (track 3, ADR 0003).
+    /// Microphone.
     pub microphone: bool,
     /// Record the microphone even if it is a Bluetooth headset's, which
     /// switches the headset to its low-quality profile (ADR 0021).
     pub bluetooth_microphone: bool,
+    /// One track for all sources, or one each (ADR 0020).
+    pub tracks: AudioTracks,
+}
+
+impl AudioConfig {
+    /// How many audio tracks this records.
+    #[must_use]
+    pub fn track_count(&self) -> u32 {
+        let sources = u32::from(self.system) + u32::from(self.microphone);
+        match self.tracks {
+            AudioTracks::Mixed => sources.min(1),
+            AudioTracks::Separate => sources,
+        }
+    }
 }
 
 /// `[clips]`: where clips go (acted on by #15).
@@ -181,13 +206,14 @@ impl Default for AudioConfig {
             system: true,
             microphone: true,
             bluetooth_microphone: false,
+            tracks: AudioTracks::Mixed,
         }
     }
 }
 
 impl Config {
     /// The buffer limits this configuration implies: the window, and either
-    /// the explicit cap or (video + enabled audio tracks) bit rate × window ×
+    /// the explicit cap or (video + audio tracks) bit rate × window ×
     /// 1.25 (ADR 0002).
     #[must_use]
     pub fn replay_config(&self) -> ReplayConfig {
@@ -198,7 +224,7 @@ impl Config {
                 memory_cap: usize::try_from(u64::from(mb) * 1_000_000).unwrap_or(usize::MAX),
             };
         }
-        let tracks = u64::from(self.audio.system) + u64::from(self.audio.microphone);
+        let tracks = u64::from(self.audio.track_count());
         let bits = u64::from(self.video.bitrate_kbps) * 1000 + tracks * AUDIO_BITRATE;
         ReplayConfig::for_bitrate(window, bits)
     }
@@ -299,6 +325,14 @@ fn codec(v: Value<'_>) -> Result<Codec, String> {
         "hevc" => Ok(Codec::Hevc),
         "h264" => Ok(Codec::H264),
         other => Err(format!(r#"must be "hevc" or "h264", got "{other}""#)),
+    }
+}
+
+fn audio_tracks(v: Value<'_>) -> Result<AudioTracks, String> {
+    match v.string()? {
+        "mixed" => Ok(AudioTracks::Mixed),
+        "separate" => Ok(AudioTracks::Separate),
+        other => Err(format!(r#"must be "mixed" or "separate", got "{other}""#)),
     }
 }
 
@@ -408,6 +442,7 @@ impl Config {
             ("audio", "system") => self.audio.system = boolean(v)?,
             ("audio", "microphone") => self.audio.microphone = boolean(v)?,
             ("audio", "bluetooth_microphone") => self.audio.bluetooth_microphone = boolean(v)?,
+            ("audio", "tracks") => self.audio.tracks = audio_tracks(v)?,
             ("clips", "directory") => self.clips.directory = Some(directory(v)?),
             ("notifications", "enabled") => self.notifications.enabled = boolean(v)?,
             ("popup", "enabled") => self.popup.enabled = boolean(v)?,
@@ -461,14 +496,23 @@ mod tests {
         assert!(c.audio.system);
         assert!(c.audio.microphone);
         assert!(!c.audio.bluetooth_microphone);
+        assert_eq!(c.audio.tracks, AudioTracks::Mixed);
         assert_eq!(c.clips.directory, None);
     }
 
     #[test]
-    fn default_cap_counts_video_and_both_audio_tracks() {
+    fn default_cap_counts_video_and_the_mixed_audio_track() {
         let r = Config::default().replay_config();
         assert_eq!(r.window, 60 * SECOND);
-        // (40 Mbit/s + 2 × 160 kbit/s) × 60 s / 8 × 1.25 = 377.4 MB.
+        // (40 Mbit/s + 160 kbit/s) × 60 s / 8 × 1.25 = 376.5 MB.
+        assert_eq!(r, ReplayConfig::for_bitrate(60 * SECOND, 40_160_000));
+    }
+
+    #[test]
+    fn separate_audio_tracks_count_each() {
+        let mut c = Config::default();
+        c.audio.tracks = AudioTracks::Separate;
+        let r = c.replay_config();
         assert_eq!(r, ReplayConfig::for_bitrate(60 * SECOND, 40_320_000));
         assert_eq!(r.memory_cap, 378_000_000);
     }
@@ -476,6 +520,7 @@ mod tests {
     #[test]
     fn disabled_audio_tracks_do_not_count() {
         let mut c = Config::default();
+        c.audio.tracks = AudioTracks::Separate;
         c.audio.microphone = false;
         assert_eq!(
             c.replay_config(),
@@ -558,6 +603,54 @@ mod tests {
             boolean(Value::Integer(Some(1))),
             Err("expected a boolean, got an integer".into())
         );
+    }
+
+    #[test]
+    fn audio_tracks_values() {
+        assert_eq!(audio_tracks(Value::String("mixed")), Ok(AudioTracks::Mixed));
+        assert_eq!(
+            audio_tracks(Value::String("separate")),
+            Ok(AudioTracks::Separate)
+        );
+        assert_eq!(
+            audio_tracks(Value::String("both")),
+            Err(r#"must be "mixed" or "separate", got "both""#.into())
+        );
+        assert_eq!(
+            audio_tracks(Value::Integer(Some(2))),
+            Err("expected a string, got an integer".into())
+        );
+    }
+
+    #[test]
+    fn audio_tracks_is_read_from_the_file() {
+        let c = Config::from_toml("[audio]\ntracks = \"separate\"\n").unwrap();
+        assert_eq!(c.audio.tracks, AudioTracks::Separate);
+        // Files from before ADR 0020 don't have the key.
+        let c = Config::from_toml("[audio]\nmicrophone = true\n").unwrap();
+        assert_eq!(c.audio.tracks, AudioTracks::Mixed);
+        let e = Config::from_toml("[audio]\nsystem = true\ntracks = \"both\"\n").unwrap_err();
+        assert_eq!(e.key.as_deref(), Some("audio.tracks"));
+        assert_eq!(e.line, Some(3));
+    }
+
+    #[test]
+    fn track_count_follows_sources_and_layout() {
+        let count = |system, microphone, tracks| {
+            AudioConfig {
+                system,
+                microphone,
+                tracks,
+                ..AudioConfig::default()
+            }
+            .track_count()
+        };
+        assert_eq!(count(true, true, AudioTracks::Mixed), 1);
+        assert_eq!(count(true, false, AudioTracks::Mixed), 1);
+        assert_eq!(count(false, false, AudioTracks::Mixed), 0);
+        assert_eq!(count(true, true, AudioTracks::Separate), 2);
+        assert_eq!(count(false, true, AudioTracks::Separate), 1);
+        assert_eq!(count(false, false, AudioTracks::Separate), 0);
     }
 
     #[test]
@@ -696,6 +789,7 @@ mod tests {
             "bluetooth_microphone",
             Value::Boolean(true),
         );
+        set(&mut c, "audio", "tracks", Value::String("separate"));
         set(&mut c, "clips", "directory", Value::String("/clips"));
         set(&mut c, "notifications", "enabled", Value::Boolean(false));
         set(&mut c, "popup", "enabled", Value::Boolean(false));
@@ -718,7 +812,8 @@ mod tests {
                 audio: AudioConfig {
                     system: false,
                     microphone: false,
-                    bluetooth_microphone: true
+                    bluetooth_microphone: true,
+                    tracks: AudioTracks::Separate
                 },
                 clips: ClipsConfig {
                     directory: Some(PathBuf::from("/clips"))
@@ -774,6 +869,7 @@ bitrate_kbps = 40000
 system = true
 microphone = true
 bluetooth_microphone = false
+tracks = "mixed"
 
 [clips]
 # directory = "/home/you/Videos/Clips"
@@ -817,6 +913,7 @@ bitrate_kbps = 60_000
 system = false
 microphone = true
 bluetooth_microphone = true
+tracks = "separate"
 [clips]
 directory = "/home/d/Clips"
 [notifications]
@@ -840,6 +937,7 @@ enabled = false
         assert!(!c.audio.system);
         assert!(c.audio.microphone);
         assert!(c.audio.bluetooth_microphone);
+        assert_eq!(c.audio.tracks, AudioTracks::Separate);
         assert_eq!(c.clips.directory, Some(PathBuf::from("/home/d/Clips")));
         assert!(!c.notifications.enabled);
         assert!(!c.popup.enabled);

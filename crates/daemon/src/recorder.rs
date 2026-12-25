@@ -16,12 +16,12 @@ use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use furikaerukoto_capture::audio_devices;
-use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
+use furikaerukoto_capture::pipeline::{AudioSource, Encoder, PipelineSpec, VideoSource};
 use furikaerukoto_capture::portal::{self, ScreenCast};
 use furikaerukoto_capture::remux::{self, Clip};
 use furikaerukoto_capture::session::{Capture, Stream};
 use furikaerukoto_core::audio_plan;
-use furikaerukoto_core::config::{AudioConfig, Codec, Config, Resolution};
+use furikaerukoto_core::config::{AudioConfig, AudioTracks, Codec, Config, Resolution};
 use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
@@ -81,18 +81,18 @@ pub fn pipeline_spec(config: &Config, video: VideoSource) -> PipelineSpec {
         (Codec::H264, true) => Encoder::OpenH264,
     };
     let mut audio = Vec::new();
-    for (enabled, role, freq) in [
-        (config.audio.system, AudioRole::System, 440),
-        (config.audio.microphone, AudioRole::Microphone, 880),
+    for (enabled, source, freq) in [
+        (config.audio.system, AudioSource::SystemMonitor, 440),
+        (config.audio.microphone, AudioSource::Microphone, 880),
     ] {
-        if !enabled {
-            continue;
+        if enabled {
+            let role = source.role();
+            audio.push(if test {
+                AudioSource::Test { freq, role }
+            } else {
+                source
+            });
         }
-        audio.push(match (test, role) {
-            (true, role) => AudioSource::Test { freq, role },
-            (false, AudioRole::System) => AudioSource::SystemMonitor,
-            (false, AudioRole::Microphone) => AudioSource::Microphone,
-        });
     }
     PipelineSpec {
         video,
@@ -105,6 +105,7 @@ pub fn pipeline_spec(config: &Config, video: VideoSource) -> PipelineSpec {
             Resolution::Scaled { width, height } => Some((width, height)),
         },
         audio,
+        mix: config.audio.tracks == AudioTracks::Mixed,
     }
 }
 
@@ -603,6 +604,8 @@ fn run_blocking(
 
 #[cfg(test)]
 mod tests {
+    use furikaerukoto_capture::pipeline::AudioRole;
+
     use super::*;
 
     const TEST: VideoSource = VideoSource::Test {
@@ -625,7 +628,19 @@ mod tests {
                 bitrate_kbps: 40_000,
                 scale: None,
                 audio: vec![AudioSource::SystemMonitor, AudioSource::Microphone],
+                mix: true,
             }
+        );
+    }
+
+    #[test]
+    fn separate_tracks_are_not_mixed() {
+        let mut config = Config::default();
+        config.audio.tracks = AudioTracks::Separate;
+        let spec = pipeline_spec(&config, SCREEN);
+        assert_eq!(
+            spec.audio_tracks(),
+            [AudioRole::System, AudioRole::Microphone]
         );
     }
 

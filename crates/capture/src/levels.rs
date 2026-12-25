@@ -1,5 +1,6 @@
-//! Audio metering for the "now" tab (ADR 0022): a pad probe in front of each
-//! AAC encoder notes the peak of every raw buffer. The packets themselves
+//! Audio metering for the "now" tab (ADR 0022): a pad probe on each source,
+//! in front of its AAC encoder or the mixer (ADR 0020), notes the peak of
+//! every raw buffer. The packets themselves
 //! are not touched.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,6 +18,8 @@ pub fn role_key(role: AudioRole) -> &'static str {
     match role {
         AudioRole::System => "system",
         AudioRole::Microphone => "microphone",
+        // Sources are metered, never the mix; here for completeness.
+        AudioRole::Mixed => "mixed",
     }
 }
 
@@ -29,17 +32,17 @@ pub struct Meters {
 }
 
 impl Meters {
-    /// Meters the raw audio arriving at `encoder` as `role`, keeping
+    /// Meters the raw audio arriving at `element` as `role`, keeping
     /// `window`. Replaces an earlier meter of the same role, so a rebuilt
     /// pipeline starts with an empty history.
-    pub fn attach(&self, encoder: &gst::Element, role: AudioRole, window: Nanos) {
+    pub fn attach(&self, element: &gst::Element, role: AudioRole, window: Nanos) {
         let history = Arc::new(Mutex::new(LevelHistory::new(window)));
         {
             let mut tracks = lock(&self.tracks);
             tracks.retain(|(r, _)| *r != role);
             tracks.push((role, Arc::clone(&history)));
         }
-        let Some(pad) = encoder.static_pad("sink") else {
+        let Some(pad) = element.static_pad("sink") else {
             return;
         };
         pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
@@ -77,7 +80,7 @@ fn running_time(pad: &gst::Pad, buffer: &gst::BufferRef) -> Option<(Nanos, Nanos
     Some((start.nseconds(), end.nseconds()))
 }
 
-/// `avenc_aac` takes nothing but 32-bit float; anything else would be
+/// The encoder and the mixer take 32-bit float; anything else would be
 /// misread as noise, so it is not metered.
 fn is_f32le(pad: &gst::Pad) -> bool {
     pad.current_caps().is_some_and(|caps| {

@@ -6,8 +6,12 @@
 //! 30 s for a link) has no part in starting or stopping video. The branch
 //! starts on its own thread once video plays, on the pipeline's clock and
 //! base time, so its timestamps are comparable (ADR 0002, 0004).
+//!
+//! Mixed tracks (ADR 0020) are the same idea twice: the mixer with its
+//! encoder is one branch, and each source that feeds it another, so a source
+//! still costs only itself.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::gst;
@@ -31,12 +35,17 @@ struct Inner {
     failure: Option<String>,
 }
 
-/// An audio track of a running pipeline.
+/// An audio track of a running pipeline, or a source or the mixer of a
+/// mixed one.
 #[derive(Debug)]
 pub(crate) struct AudioBranch {
     bin: gst::Element,
     role: AudioRole,
     inner: Mutex<Inner>,
+    /// For a mixer: the sources that feed it.
+    sources: OnceLock<Vec<Weak<AudioBranch>>>,
+    /// For a source of a mix: its mixer.
+    mixer: OnceLock<Weak<AudioBranch>>,
 }
 
 impl AudioBranch {
@@ -50,7 +59,28 @@ impl AudioBranch {
                 phase: Phase::Starting,
                 failure: None,
             }),
+            sources: OnceLock::new(),
+            mixer: OnceLock::new(),
         })
+    }
+
+    /// Makes `self` the mixer that `sources` feed. It starts them, and ends
+    /// with the last of them.
+    pub fn mix(self: &Arc<Self>, sources: &[Arc<Self>]) {
+        for source in sources {
+            let _ = source.mixer.set(Arc::downgrade(self));
+        }
+        let _ = self
+            .sources
+            .set(sources.iter().map(Arc::downgrade).collect());
+    }
+
+    fn sources(&self) -> impl Iterator<Item = Arc<Self>> {
+        self.sources
+            .get()
+            .into_iter()
+            .flatten()
+            .filter_map(Weak::upgrade)
     }
 
     pub fn role(&self) -> AudioRole {
@@ -77,7 +107,16 @@ impl AudioBranch {
     /// earlier: on its way to PLAYING the pipeline looks at its children
     /// again, and one that fails or hangs would fail or hang it too, locked
     /// state or not.
+    ///
+    /// The source of a mix is started by its mixer, once that runs: a mixer
+    /// that isn't running yet would refuse the source's data for good.
     pub fn start(self: &Arc<Self>, pipeline: &gst::Pipeline) {
+        if self.mixer.get().is_none() {
+            self.start_now(pipeline);
+        }
+    }
+
+    fn start_now(self: &Arc<Self>, pipeline: &gst::Pipeline) {
         let branch = Arc::clone(self);
         let pipeline = pipeline.clone();
         std::thread::spawn(move || {
@@ -91,7 +130,6 @@ impl AudioBranch {
             if let Some(base) = pipeline.base_time() {
                 branch.bin.set_base_time(base);
             }
-            drop(pipeline);
             let result = branch.bin.set_state(gst::State::Playing);
             let stopped = {
                 let mut inner = branch.lock();
@@ -106,6 +144,8 @@ impl AudioBranch {
                 let _ = branch.bin.set_state(gst::State::Null);
             } else if let Err(e) = result {
                 branch.fail(&e.to_string());
+            } else {
+                branch.sources().for_each(|s| s.start_now(&pipeline));
             }
         });
     }
@@ -124,6 +164,7 @@ impl AudioBranch {
         let track = match self.role {
             AudioRole::System => "system audio",
             AudioRole::Microphone => "the microphone",
+            AudioRole::Mixed => "the mixed audio track",
         };
         eprintln!("furikaerukoto: {track} failed, recording goes on without it: {reason}");
         if was == Phase::Started {
@@ -132,17 +173,32 @@ impl AudioBranch {
             let bin = self.bin.clone();
             std::thread::spawn(move || bin.set_state(gst::State::Null));
         }
+        // Without sources the mixer would record silence for ever.
+        if let Some(mixer) = self.mixer.get().and_then(Weak::upgrade)
+            && !mixer.sources().any(|s| s.is_live())
+        {
+            mixer.fail("none of its sources is left");
+        }
     }
 
-    /// Stops the branch and takes it out of `pipeline`, which must happen
+    /// Stops `branches` and takes them out of `pipeline`, which must happen
     /// before the pipeline stops: that would wait for a branch whose start
     /// hangs, locked state or not. Such a start is not waited for; it cleans
     /// up when it returns.
-    pub fn stop(&self, pipeline: &gst::Pipeline) {
-        let _ = pipeline.remove(&self.bin);
-        let was = std::mem::replace(&mut self.lock().phase, Phase::Stopped);
-        if was == Phase::Started {
-            let _ = self.bin.set_state(gst::State::Null);
+    pub fn stop_all(branches: &[Arc<Self>], pipeline: &gst::Pipeline) {
+        // All of them first: taking one out cuts its link to the mixer, which
+        // must not count as a failure of the other.
+        let was: Vec<_> = branches
+            .iter()
+            .map(|b| std::mem::replace(&mut b.lock().phase, Phase::Stopped))
+            .collect();
+        for branch in branches {
+            let _ = pipeline.remove(&branch.bin);
+        }
+        for (branch, was) in branches.iter().zip(was) {
+            if was == Phase::Started {
+                let _ = branch.bin.set_state(gst::State::Null);
+            }
         }
     }
 

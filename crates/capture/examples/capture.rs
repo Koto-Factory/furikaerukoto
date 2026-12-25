@@ -7,7 +7,7 @@
 //! run shows the portal dialog; later runs reuse the token in `--token`.
 //!
 //! `cargo run --release -p furikaerukoto-capture --example capture -- \
-//!     [--seconds 60] [--bitrate 40000] [--fps 60] [--no-audio] [--token FILE]`
+//!     [--seconds 60] [--bitrate 40000] [--fps 60] [--no-audio] [--separate] [--token FILE]`
 
 use std::fs;
 use std::os::fd::AsRawFd;
@@ -26,6 +26,7 @@ struct Args {
     bitrate: u32,
     fps: u32,
     audio: bool,
+    mix: bool,
     token: PathBuf,
 }
 
@@ -35,6 +36,7 @@ fn args() -> Args {
         bitrate: 40_000,
         fps: 60,
         audio: true,
+        mix: true,
         token: std::env::temp_dir().join("furikaerukoto-capture-example.token"),
     };
     let mut it = std::env::args().skip(1);
@@ -45,6 +47,7 @@ fn args() -> Args {
             "--bitrate" => a.bitrate = value().parse().expect("bitrate"),
             "--fps" => a.fps = value().parse().expect("fps"),
             "--no-audio" => a.audio = false,
+            "--separate" => a.mix = false,
             "--token" => a.token = value().into(),
             other => panic!("unknown argument {other}"),
         }
@@ -112,8 +115,9 @@ fn main() {
         } else {
             vec![]
         },
+        mix: a.mix,
     };
-    let audio_bps = if a.audio { 2 * 160_000 } else { 0 };
+    let audio_bps = spec.audio_tracks().len() as u64 * 160_000;
     let config = ReplayConfig::for_bitrate(60 * SECOND, u64::from(a.bitrate) * 1000 + audio_bps);
     let capture = Capture::start(spec, config).unwrap_or_else(|e| panic!("{e}"));
     let warmup = Duration::from_secs(5);
