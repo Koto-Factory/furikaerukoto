@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
-use cxx_qt_lib::{QHash, QHashPair_QString_QVariant, QList, QString, QVariant};
+use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QVariant};
 
 use crate::app_bus;
 use crate::demo::{Mode, sample_live, sample_status};
@@ -305,7 +305,8 @@ impl qobject::LiveBuffer {
     }
 }
 
-type Map = QHash<QHashPair_QString_QVariant>;
+/// Not `QHash`: QML in Qt 6.8 (Debian 13) cannot read a `QVariantHash`.
+type Map = QMap<QMapPair_QString_QVariant>;
 
 fn text(s: &str) -> QVariant {
     QVariant::from(&QString::from(s))

@@ -18,7 +18,7 @@ use std::sync::mpsc;
 
 use cxx_qt::{CxxQtType, Threading};
 
-use cxx_qt_lib::{QHash, QHashPair_QString_QVariant, QList, QString, QUrl, QVariant};
+use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QUrl, QVariant};
 
 use furikaerukoto_core::config::Config;
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
@@ -377,7 +377,8 @@ fn not_yet(action: &str, path: &QString) {
     eprintln!("furikaerukoto-ui: {action} is not implemented yet (#69, #21): {path}");
 }
 
-type Map = QHash<QHashPair_QString_QVariant>;
+/// Not `QHash`: QML in Qt 6.8 (Debian 13) cannot read a `QVariantHash`.
+type Map = QMap<QMapPair_QString_QVariant>;
 
 fn map(entries: &[(&str, QVariant)]) -> QVariant {
     let mut m = Map::default();
