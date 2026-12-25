@@ -36,6 +36,8 @@ recommends=(
   pipewire qml6-module-org-kde-layershell va-driver-all wireplumber
   xdg-desktop-portal
 )
+# x264enc, only for encoder = "software" (ADR 0023).
+suggests=(gstreamer1.0-plugins-ugly)
 
 die() {
   echo "build-deb.sh: $*" >&2
@@ -119,6 +121,7 @@ Maintainer: Daniel Fürst
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
 Depends: $shlibs, $(join "${runtime_deps[@]}")
 Recommends: $(join "${recommends[@]}")
+Suggests: $(join "${suggests[@]}")
 Section: video
 Priority: optional
 Homepage: https://github.com/Daniel-Fuerst/furikaerukoto

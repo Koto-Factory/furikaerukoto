@@ -3,8 +3,8 @@
 振り返ること ("looking back"): an instant-replay clipper for Linux.
 
 The daemon keeps the last N seconds of your screen and audio in memory. Press one
-hotkey and they are saved as a clip. Wayland only (xdg-desktop-portal), hardware
-encoding through VA-API, no cloud.
+hotkey and they are saved as a clip. Wayland only (xdg-desktop-portal), made for
+hardware encoding through VA-API, no cloud.
 
 **Status:** v0.1 (instant replay), **not yet run on a real desktop session.** The code
 records, saves on a hotkey, the CLI or the window, and can start with the desktop. It is tested in
@@ -17,9 +17,11 @@ prototype ran; other compositors and GPUs are untested. Known problems are liste
 - Wayland with xdg-desktop-portal (ScreenCast and, for the hotkey, GlobalShortcuts).
   KDE Plasma 6 is the main target.
 - PipeWire with WirePlumber.
-- A VA-API GPU that encodes HEVC or H.264.
+- A VA-API GPU that encodes HEVC or H.264. Without one, the CPU can do it at a cost: see
+  [No video encoder in your GPU?](#no-video-encoder-in-your-gpu)
 - GStreamer (developed and tested with 1.28) with `gst-plugins-base`, `-good`, `-bad`, `gst-libav`,
-  `gst-plugin-va` and `gst-plugin-pipewire`.
+  `gst-plugin-va` and `gst-plugin-pipewire`. Only for encoding on the CPU:
+  `gst-plugins-ugly`.
 - For the window (optional): Qt 6 (base and declarative); `layer-shell-qt` for the save
   popup (KDE, Hyprland, Sway; on GNOME there is no popup, only the notification).
 - Rust 1.100 or newer to build (pinned in `rust-toolchain.toml`).
@@ -165,8 +167,9 @@ seconds = 60
 # memory_cap_mb = 377    # default: (video + audio bit rate) × seconds × 1.25, in 10⁶ bytes
 
 [video]
-codec = "hevc"           # or "h264"
-resolution = "native"    # or e.g. "1920x1080": even sides 64–8192, scaled on the GPU,
+encoder = "gpu"          # "software": H.264 on the CPU, for GPUs without an encoder
+codec = "hevc"           # or "h264"; ignored with encoder = "software"
+resolution = "native"    # or e.g. "1920x1080": even sides 64–8192, scaled to fit,
                          # letterboxed if the aspect ratio differs
 framerate = 60
 bitrate_kbps = 40000
@@ -193,6 +196,21 @@ A change applies when recording next starts: pause and resume it in the tray, or
 1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
 puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 
+### No video encoder in your GPU?
+
+Some GPUs only decode video, for example the Radeon RX 6500 XT; on NVIDIA cards the
+VA-API driver does. Recording then stops with an error that says so. You can encode on
+the CPU instead ([ADR 0023](docs/adr/0023-optional-software-encoding.md)):
+
+1. Install `gst-plugins-ugly` (Arch) or `gstreamer1.0-plugins-ugly` (Debian).
+2. Choose "CPU" as the encoder on the settings page, or set `encoder = "software"` under
+   `[video]`. It never switches by itself.
+
+It costs game performance all the time while recording: about one and a half cores at
+1080p60 on an i5-13600K. Set `resolution` to `"1920x1080"` or less; at 1440p60 that CPU
+could not keep up once a game used all of it. When the CPU falls behind, clips have fewer
+frames, but picture and sound stay together. Clips are always H.264.
+
 ## Layout
 
 | Path | Purpose |
@@ -214,8 +232,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Tests use `videotestsrc`, `audiotestsrc` and software encoders (`x265enc`,
-`openh264enc` from gst-plugins-bad), and run their own `dbus-daemon`: no portal, GPU or
+Tests use `videotestsrc`, `audiotestsrc` and software encoders (`x265enc` and
+`openh264enc` from gst-plugins-bad, `x264enc` from gst-plugins-ugly), and run their own `dbus-daemon`: no portal, GPU or
 session bus is needed. The workspace includes the UI, so building it needs Qt 6. See
 [docs/dbus.md](docs/dbus.md#trying-it) for running a development build.
 
