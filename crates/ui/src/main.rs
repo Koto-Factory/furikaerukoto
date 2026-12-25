@@ -103,6 +103,7 @@ fn main() {
     }
 
     let mut app = QGuiApplication::new();
+    app_bridge::qt_started();
     let mut engine = QQmlApplicationEngine::new();
 
     QGuiApplication::set_desktop_file_name(&QString::from(APP_ID));
