@@ -208,7 +208,7 @@ the CPU instead ([ADR 0023](docs/adr/0023-optional-software-encoding.md)):
 
 It costs game performance all the time while recording: about one and a half cores at
 1080p60 on an i5-13600K. Set `resolution` to `"1920x1080"` or less; at 1440p60 that CPU
-could not keep up once a game used all of it. When the CPU falls behind, clips have fewer
+could not keep up once other programs kept it busy. When it falls behind, clips have fewer
 frames, but picture and sound stay together. Clips are always H.264.
 
 ## Layout
