@@ -169,7 +169,7 @@ defaults:
 ```toml
 [buffer]
 seconds = 60
-# memory_cap_mb = 377    # default: (video + audio bit rate) × seconds × 1.25, in 10⁶ bytes
+# memory_cap_mb = 49     # default: (video + audio bit rate) × seconds × 1.25, in 10⁶ bytes
 
 [video]
 encoder = "gpu"          # "software": H.264 on the CPU, for GPUs without an encoder
@@ -177,7 +177,7 @@ codec = "hevc"           # or "h264"; ignored with encoder = "software"
 resolution = "native"    # or e.g. "1920x1080": even sides 64–8192, scaled to fit,
                          # letterboxed if the aspect ratio differs
 framerate = 60
-bitrate_kbps = 40000
+bitrate_kbps = 5000
 
 [audio]
 system = true

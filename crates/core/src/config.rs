@@ -221,14 +221,14 @@ impl Default for BufferConfig {
 }
 
 impl Default for VideoConfig {
-    /// The spike's measured setup: HEVC, native size, 60 fps, 40 Mbit/s.
+    /// The spike's setup (HEVC, native size, 60 fps), but at 5 Mbit/s, not 40.
     fn default() -> Self {
         Self {
             encoder: EncoderKind::Gpu,
             codec: Codec::Hevc,
             resolution: Resolution::Native,
             framerate: 60,
-            bitrate_kbps: 40_000,
+            bitrate_kbps: 5000,
         }
     }
 }
@@ -529,14 +529,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_the_spike() {
+    fn defaults_are_the_documented_ones() {
         let c = Config::default();
         assert_eq!(c.buffer.seconds, 60);
         assert_eq!(c.buffer.memory_cap_mb, None);
         assert_eq!(c.video.codec, Codec::Hevc);
         assert_eq!(c.video.resolution, Resolution::Native);
         assert_eq!(c.video.framerate, 60);
-        assert_eq!(c.video.bitrate_kbps, 40_000);
+        assert_eq!(c.video.bitrate_kbps, 5000);
         assert!(c.audio.system);
         assert!(c.audio.microphone);
         assert!(!c.audio.bluetooth_microphone);
@@ -548,8 +548,8 @@ mod tests {
     fn default_cap_counts_video_and_the_mixed_audio_track() {
         let r = Config::default().replay_config();
         assert_eq!(r.window, 60 * SECOND);
-        // (40 Mbit/s + 160 kbit/s) × 60 s / 8 × 1.25 = 376.5 MB.
-        assert_eq!(r, ReplayConfig::for_bitrate(60 * SECOND, 40_160_000));
+        // (5 Mbit/s + 160 kbit/s) × 60 s / 8 × 1.25 = 48.4 MB.
+        assert_eq!(r, ReplayConfig::for_bitrate(60 * SECOND, 5_160_000));
     }
 
     #[test]
@@ -557,8 +557,8 @@ mod tests {
         let mut c = Config::default();
         c.audio.tracks = AudioTracks::Separate;
         let r = c.replay_config();
-        assert_eq!(r, ReplayConfig::for_bitrate(60 * SECOND, 40_320_000));
-        assert_eq!(r.memory_cap, 378_000_000);
+        assert_eq!(r, ReplayConfig::for_bitrate(60 * SECOND, 5_320_000));
+        assert_eq!(r.memory_cap, 49_875_000);
     }
 
     #[test]
@@ -568,7 +568,7 @@ mod tests {
         c.audio.microphone = false;
         assert_eq!(
             c.replay_config(),
-            ReplayConfig::for_bitrate(60 * SECOND, 40_160_000)
+            ReplayConfig::for_bitrate(60 * SECOND, 5_160_000)
         );
     }
 
@@ -932,14 +932,14 @@ mod tests {
     const FULL_DEFAULTS: &str = r#"
 [buffer]
 seconds = 60
-# memory_cap_mb = 375
+# memory_cap_mb = 49
 
 [video]
 encoder = "gpu"
 codec = "hevc"
 resolution = "native"
 framerate = 60
-bitrate_kbps = 40000
+bitrate_kbps = 5000
 
 [audio]
 system = true
