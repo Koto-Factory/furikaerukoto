@@ -8,6 +8,10 @@
 //! - The window process owns [`WINDOW_BUS_NAME`] and serves
 //!   `fyi.yoroi.Furikaerukoto.Window1.Raise()`.
 
+use std::future::poll_fn;
+use std::pin::Pin;
+
+use zbus::export::futures_core::Stream;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::proxy::MethodFlags;
 use zbus::{Connection, interface};
@@ -24,6 +28,8 @@ pub const APP_INTERFACE: &str = "fyi.yoroi.Furikaerukoto.App1";
 pub const WINDOW_BUS_NAME: &str = "fyi.yoroi.Furikaerukoto.Window";
 /// Object path of `Window1`.
 pub const WINDOW_PATH: &str = "/fyi/yoroi/Furikaerukoto/Window";
+/// Owned by whatever collects tray icons (`StatusNotifierItem`).
+pub const TRAY_WATCHER: &str = "org.kde.StatusNotifierWatcher";
 /// The window's private interface.
 pub const WINDOW_INTERFACE: &str = "fyi.yoroi.Furikaerukoto.Window1";
 
@@ -41,7 +47,7 @@ pub enum AppRequest {
 pub enum Claim {
     /// It owns [`APP_BUS_NAME`] now.
     Owned,
-    /// Another app runs; it was asked to show its window.
+    /// Another app runs; it was asked to show its window, if wanted.
     AlreadyRunning,
 }
 
@@ -77,13 +83,15 @@ impl WindowService {
 }
 
 /// Serves `App1` on `conn` and takes [`APP_BUS_NAME`]. If another process
-/// owns it, asks that one to `Activate` and returns
-/// [`Claim::AlreadyRunning`]. `on_request` runs on zbus's thread.
+/// owns it, returns [`Claim::AlreadyRunning`], after asking that one to
+/// `Activate` if this launch wants a window (`show_window`; a background
+/// start does not, ADR 0018). `on_request` runs on zbus's thread.
 ///
 /// # Errors
 /// Bus errors.
 pub async fn claim_app(
     conn: &Connection,
+    show_window: bool,
     on_request: impl Fn(AppRequest) + Send + Sync + 'static,
 ) -> zbus::Result<Claim> {
     let service = AppService {
@@ -107,6 +115,9 @@ pub async fn claim_app(
     conn.object_server()
         .remove::<AppService, _>(APP_PATH)
         .await?;
+    if !show_window {
+        return Ok(Claim::AlreadyRunning);
+    }
     call(
         conn,
         APP_BUS_NAME,
@@ -117,6 +128,28 @@ pub async fn claim_app(
     )
     .await?;
     Ok(Claim::AlreadyRunning)
+}
+
+/// Waits until the desktop has a tray: [`TRAY_WATCHER`] has an owner. At
+/// login the app can be up first (ADR 0018). Event-driven, no polling.
+///
+/// # Errors
+/// Bus errors, or the connection closed.
+pub async fn wait_for_tray(conn: &Connection) -> zbus::Result<()> {
+    let dbus = zbus::fdo::DBusProxy::new(conn).await?;
+    // Subscribed before asking, so an owner in between is not missed.
+    let mut changes = dbus
+        .receive_name_owner_changed_with_args(&[(0, TRAY_WATCHER)])
+        .await?;
+    if dbus.name_has_owner(TRAY_WATCHER.try_into()?).await? {
+        return Ok(());
+    }
+    while let Some(change) = poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await {
+        if change.args()?.new_owner().is_some() {
+            return Ok(());
+        }
+    }
+    Err(zbus::Error::Failure("the bus connection closed".into()))
 }
 
 /// Calls `method` without arguments and without a reply value.
@@ -277,13 +310,13 @@ mod tests {
         let first = bus.connect();
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
-        let claim = block(claim_app(&first, move |r| {
+        let claim = block(claim_app(&first, true, move |r| {
             let _ = tx.lock().unwrap().send(r);
         }));
         assert_eq!(claim.unwrap(), Claim::Owned);
 
         let second = bus.connect();
-        let claim = block(claim_app(&second, |_| {
+        let claim = block(claim_app(&second, true, |_| {
             panic!("the second app got a request")
         }));
         assert_eq!(claim.unwrap(), Claim::AlreadyRunning);
@@ -295,6 +328,63 @@ mod tests {
         assert_eq!(owner.as_str(), first.unique_name().unwrap().as_str());
     }
 
+    /// Autostart while the app runs must not open its window (ADR 0018).
+    #[test]
+    fn a_second_background_start_leaves_the_running_app_alone() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let first = bus.connect();
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        block(claim_app(&first, true, move |r| {
+            let _ = tx.lock().unwrap().send(r);
+        }))
+        .unwrap();
+        let second = bus.connect();
+        let claim = block(claim_app(&second, false, |_| {}));
+        assert_eq!(claim.unwrap(), Claim::AlreadyRunning);
+        // A request sent afterwards is the first one to arrive.
+        block(quit_app(&second)).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT), Ok(AppRequest::Quit));
+    }
+
+    /// Runs [`wait_for_tray`] on its own thread; receives its end.
+    fn waiting(bus: &PrivateBus) -> mpsc::Receiver<bool> {
+        let conn = bus.connect();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(block(wait_for_tray(&conn)).is_ok());
+        });
+        rx
+    }
+
+    #[test]
+    fn a_late_tray_is_noticed() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let rx = waiting(&bus);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(300)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "there is no tray yet"
+        );
+        let tray = bus.connect();
+        block(tray.request_name(TRAY_WATCHER)).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT), Ok(true));
+    }
+
+    #[test]
+    fn a_tray_that_is_already_there_is_noticed() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let tray = bus.connect();
+        block(tray.request_name(TRAY_WATCHER)).unwrap();
+        assert_eq!(waiting(&bus).recv_timeout(WAIT), Ok(true));
+    }
+
     #[test]
     fn quit_reaches_the_app() {
         let Some(bus) = PrivateBus::start() else {
@@ -303,7 +393,7 @@ mod tests {
         let app = bus.connect();
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
-        block(claim_app(&app, move |r| {
+        block(claim_app(&app, true, move |r| {
             let _ = tx.lock().unwrap().send(r);
         }))
         .unwrap();

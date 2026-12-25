@@ -64,13 +64,21 @@ fn main() {
     let role = mode.role();
     match role {
         // Before Qt reads the platform theme.
-        Role::App { .. } => {
-            // A second launch shows the running app's window and ends here,
-            // before it builds a tray of its own.
-            match app_bridge::claim_app_name() {
+        Role::App { show_window } => {
+            // A second launch shows the running app's window (a background
+            // one does not, ADR 0018) and ends here, before it builds a tray
+            // of its own.
+            match app_bridge::claim_app_name(show_window) {
                 Ok(true) => {}
                 Ok(false) => {
-                    eprintln!("furikaerukoto-ui: already running; showed its window");
+                    eprintln!(
+                        "furikaerukoto-ui: already running{}",
+                        if show_window {
+                            "; showed its window"
+                        } else {
+                            ""
+                        }
+                    );
                     return;
                 }
                 Err(e) => {

@@ -44,7 +44,7 @@ pub mod qobject {
 
         /// Takes the single-instance name and starts recording. `show_window`
         /// opens the window too; `tray` says whether the desktop shows the
-        /// tray icon.
+        /// tray icon already. Without one the app waits for it (ADR 0018).
         #[qinvokable]
         fn start(self: Pin<&mut AppHost>, show_window: bool, tray: bool);
 
@@ -157,15 +157,15 @@ fn deliver(request: AppRequest) {
 }
 
 /// Single instance (ADR 0014), before Qt starts: takes the app's bus name,
-/// or asks the running app to show its window. `false`: another app runs
-/// and this process should exit.
+/// or asks the running app to show its window if this launch wants one
+/// (`show_window`). `false`: another app runs and this process should exit.
 ///
 /// # Errors
 /// A message if the session bus cannot be used.
-pub fn claim_app_name() -> Result<bool, String> {
+pub fn claim_app_name(show_window: bool) -> Result<bool, String> {
     let claimed = zbus::block_on(async {
         let conn = zbus::Connection::session().await?;
-        let claim = app_bus::claim_app(&conn, deliver).await?;
+        let claim = app_bus::claim_app(&conn, show_window, deliver).await?;
         Ok::<_, zbus::Error>((conn, claim))
     });
     match claimed {
@@ -259,8 +259,27 @@ impl qobject::AppHost {
             self.as_mut().request(request);
         }
 
+        if !tray {
+            self.as_mut().wait_for_tray(conn);
+        }
+
         // Launches the daemon if it is not running (ADRs 0014, 0016).
         self.start_daemon();
+    }
+
+    /// Tells the slot once the desktop has a tray (ADR 0018).
+    fn wait_for_tray(self: Pin<&mut Self>, conn: zbus::Connection) {
+        eprintln!("furikaerukoto-ui: no tray yet; waiting for one");
+        let thread = self.qt_thread();
+        std::thread::spawn(
+            move || match zbus::block_on(app_bus::wait_for_tray(&conn)) {
+                Ok(()) => {
+                    eprintln!("furikaerukoto-ui: the tray is there");
+                    let _ = thread.queue(|mut host| host.as_mut().rust_mut().slot.tray_appeared());
+                }
+                Err(e) => eprintln!("furikaerukoto-ui: cannot wait for the tray: {e}"),
+            },
+        );
     }
 
     /// Calls `Start()`; if systemd cannot start the daemon, runs it here

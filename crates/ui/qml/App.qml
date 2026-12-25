@@ -9,7 +9,7 @@ import fyi.yoroi.Furikaerukoto
 Item {
     id: root
 
-    // `--background` (autostart) leaves the window closed.
+    // `--background` (autostart) leaves the window closed, tray or not.
     property bool showWindow: true
 
     // Compiled once at start; an overlay is created from it per popup.
@@ -82,8 +82,9 @@ Item {
     }
 
     Component.onCompleted: {
-        // Without a tray the window is the only way in (ADR 0015).
-        host.start(root.showWindow || !tray.available, tray.available);
+        // `available` is read once; a tray that comes up later is the host's
+        // to notice. It never opens the window by itself (ADR 0018).
+        host.start(root.showWindow, tray.available);
         startPopup();
     }
 
