@@ -38,8 +38,9 @@ Item {
         id: tray
         visible: true
         // From the resources: the generic theme has no icon theme to name
-        // it in (spike #81).
-        icon.source: "../icons/tray.png"
+        // it in (spike #81). Qt.labs.platform does not resolve a relative
+        // icon URL: it silently shows an empty icon.
+        icon.source: Qt.resolvedUrl("../icons/tray.png")
         tooltip: "furikaerukoto · " + root.statusLine
             + (host.startWarning !== "" ? "\n" + host.startWarning : "")
         onActivated: reason => {
