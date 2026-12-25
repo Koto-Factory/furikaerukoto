@@ -6,11 +6,9 @@ The daemon keeps the last N seconds of your screen and audio in memory. Press on
 hotkey and they are saved as a clip. Wayland only (xdg-desktop-portal), made for
 hardware encoding through VA-API, no cloud.
 
-**Status:** v0.1 (instant replay), **not yet run on a real desktop session.** The code
-records, saves on a hotkey, the CLI or the window, and can start with the desktop. It is tested in
-CI with test sources only. It is built for KDE Plasma 6 with an AMD GPU, where the spike
-prototype ran; other compositors and GPUs are untested. Known problems are listed in
-[the v0.1 handover](docs/handover-v0.1.md#known-problems).
+**Status:** v0.2. Recording and saving have been tried on KDE Plasma 6 and Cutefish with an
+AMD GPU, where development happens. Other compositors and GPUs, and recording on Debian,
+are untested; CI uses test sources only.
 
 ## Requirements
 
@@ -29,6 +27,9 @@ prototype ran; other compositors and GPUs are untested. Known problems are liste
 Package names for Arch are in [docs/dependencies.md](docs/dependencies.md).
 
 ## Install
+
+Packages for Arch and Debian 13 (trixie) are attached to each
+[release](https://github.com/Koto-Factory/furikaerukoto/releases). To build one yourself:
 
 ### Arch
 
