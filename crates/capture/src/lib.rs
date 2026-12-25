@@ -5,6 +5,7 @@ pub use gstreamer as gst;
 pub use gstreamer_app as gst_app;
 
 mod audio_branch;
+pub mod audio_devices;
 pub mod packet;
 pub mod pipeline;
 pub mod portal;

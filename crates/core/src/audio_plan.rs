@@ -65,10 +65,20 @@ pub fn plan(config: AudioConfig, devices: Option<&[AudioDevice]>) -> AudioPlan {
             notes.push("no microphone found; recording without it".to_owned());
         } else if let Some(d) = bluetooth.filter(|_| !config.bluetooth_microphone) {
             audio.microphone = false;
+            let why = if default_known {
+                format!(
+                    "{} is a Bluetooth device, and using its microphone lowers its sound quality",
+                    d.name
+                )
+            } else {
+                format!(
+                    "the default one is unknown and may be {}, a Bluetooth device, \
+                     whose sound quality would drop",
+                    d.name
+                )
+            };
             notes.push(format!(
-                "not recording the microphone: {} is a Bluetooth device, and using its \
-                 microphone lowers its sound quality (audio.bluetooth_microphone = true records it)",
-                d.name
+                "not recording the microphone: {why} (audio.bluetooth_microphone = true records it)"
             ));
         }
     }
@@ -200,7 +210,14 @@ mod tests {
         };
         let (_, microphone, notes) = planned(&[speakers(), unknown(mic()), unknown(headset())]);
         assert!(!microphone);
-        assert!(notes[0].contains("Headset"), "{notes:?}");
+        assert_eq!(
+            notes,
+            [
+                "not recording the microphone: the default one is unknown and may be Headset, \
+                 a Bluetooth device, whose sound quality would drop \
+                 (audio.bluetooth_microphone = true records it)"
+            ]
+        );
         let (_, microphone, _) = planned(&[speakers(), unknown(mic())]);
         assert!(microphone);
     }
