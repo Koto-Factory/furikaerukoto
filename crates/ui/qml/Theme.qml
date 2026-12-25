@@ -145,6 +145,8 @@ QtObject {
     readonly property int switchHeight: 34
     readonly property int controlHeight: 40
     readonly property int numberWidth: 104
+    readonly property int progressWidth: 200
+    readonly property int progressHeight: 14
     readonly property real disabledOpacity: 0.4
 
     // Save popup.

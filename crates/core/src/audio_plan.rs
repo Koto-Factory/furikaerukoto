@@ -31,6 +31,8 @@ pub struct AudioPlan {
     /// The configuration with every source switched off that can't or
     /// shouldn't be recorded now.
     pub audio: AudioConfig,
+    /// The microphone was left out because it is a Bluetooth one.
+    pub bluetooth_left_out: bool,
     /// One line for each decision the user may wonder about.
     pub notes: Vec<String>,
 }
@@ -45,11 +47,16 @@ pub struct AudioPlan {
 pub fn plan(config: AudioConfig, devices: Option<&[AudioDevice]>) -> AudioPlan {
     let mut audio = config;
     let mut notes = Vec::new();
+    let mut bluetooth_left_out = false;
     let Some(devices) = devices.filter(|d| !d.is_empty()) else {
         if config.system || config.microphone {
             notes.push("no audio devices could be listed; trying the default ones".to_owned());
         }
-        return AudioPlan { audio, notes };
+        return AudioPlan {
+            audio,
+            bluetooth_left_out,
+            notes,
+        };
     };
     if config.system && !devices.iter().any(|d| d.direction == Direction::Output) {
         audio.system = false;
@@ -65,6 +72,7 @@ pub fn plan(config: AudioConfig, devices: Option<&[AudioDevice]>) -> AudioPlan {
             notes.push("no microphone found; recording without it".to_owned());
         } else if let Some(d) = bluetooth.filter(|_| !config.bluetooth_microphone) {
             audio.microphone = false;
+            bluetooth_left_out = true;
             let why = if default_known {
                 format!(
                     "{} is a Bluetooth device, and using its microphone lowers its sound quality",
@@ -82,7 +90,11 @@ pub fn plan(config: AudioConfig, devices: Option<&[AudioDevice]>) -> AudioPlan {
             ));
         }
     }
-    AudioPlan { audio, notes }
+    AudioPlan {
+        audio,
+        bluetooth_left_out,
+        notes,
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +176,23 @@ mod tests {
                 ["no audio devices could be listed; trying the default ones"]
             );
         }
+    }
+
+    #[test]
+    fn a_bluetooth_microphone_left_out_is_told_from_a_missing_one() {
+        let left_out = |devices: &[AudioDevice]| {
+            let plan = plan(AudioConfig::default(), Some(devices));
+            assert!(!plan.audio.microphone);
+            plan.bluetooth_left_out
+        };
+        let default_headset = AudioDevice {
+            is_default: true,
+            ..headset()
+        };
+        assert!(left_out(&[speakers(), default_headset]));
+        assert!(!left_out(&[speakers()]));
+        let with_mic = plan(AudioConfig::default(), Some(&[speakers(), mic()]));
+        assert!(!with_mic.bluetooth_left_out);
     }
 
     #[test]

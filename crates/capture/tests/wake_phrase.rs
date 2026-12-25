@@ -1,0 +1,201 @@
+//! Listening to the microphone of a live capture from test sources (#110).
+//! The detectors are stand-ins: the real model is not in the repository.
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use common::TempDir;
+use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
+use furikaerukoto_capture::session::Capture;
+use furikaerukoto_capture::wake_phrase::{Detector, Listener, LoadError, load};
+use furikaerukoto_core::packet::SECOND;
+use furikaerukoto_core::replay::ReplayConfig;
+use furikaerukoto_core::wake_phrase::Listening;
+
+const SYSTEM_HZ: u32 = 440;
+const MICROPHONE_HZ: u32 = 1000;
+
+fn capture(mix: bool, microphone: bool) -> Capture {
+    let mut audio = vec![AudioSource::Test {
+        freq: SYSTEM_HZ,
+        role: AudioRole::System,
+    }];
+    if microphone {
+        audio.push(AudioSource::Test {
+            freq: MICROPHONE_HZ,
+            role: AudioRole::Microphone,
+        });
+    }
+    let spec = PipelineSpec {
+        video: VideoSource::Test {
+            width: 320,
+            height: 180,
+            frames: None,
+        },
+        encoder: Encoder::X265,
+        fps: 60,
+        gop_frames: 60,
+        bitrate_kbps: 1000,
+        scale: None,
+        audio,
+        mix,
+    };
+    let config = ReplayConfig {
+        window: 30 * SECOND,
+        memory_cap: usize::MAX,
+    };
+    Capture::start(spec, config).unwrap()
+}
+
+/// A detector made of a function from samples to a score.
+struct Fake<F>(F);
+
+impl<F: FnMut(&[i16]) -> Result<f32, String>> Detector for Fake<F> {
+    fn feed(&mut self, samples: &[i16]) -> Result<f32, String> {
+        self.0(samples)
+    }
+    fn reset(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn fake(
+    f: impl FnMut(&[i16]) -> Result<f32, String> + Send + 'static,
+) -> impl FnOnce() -> Result<Box<dyn Detector>, LoadError> + Send + 'static {
+    move || Ok(Box::new(Fake(f)))
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_state(listener: &Listener, state: Listening) {
+    wait_for(&state.to_string(), || listener.state() == state);
+}
+
+/// Frequency of a sine from its rising zero crossings.
+#[allow(clippy::cast_precision_loss)]
+fn frequency(samples: &[i16]) -> f64 {
+    let rising = samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0);
+    rising.count() as f64 * 48_000.0 / samples.len() as f64
+}
+
+fn hears_only_the_microphone(mix: bool) {
+    let capture = capture(mix, true);
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    let detector = fake(move |samples| {
+        sink.lock().unwrap().extend_from_slice(samples);
+        Ok(0.0)
+    });
+    let listener = capture.listen(detector, || {}).unwrap();
+    wait_for("a second of audio", || heard.lock().unwrap().len() > 48_000);
+    assert_eq!(listener.state(), Listening::Listening);
+    let hz = frequency(&heard.lock().unwrap());
+    assert!((hz - f64::from(MICROPHONE_HZ)).abs() < 10.0, "{hz} Hz");
+}
+
+#[test]
+fn a_mixed_capture_is_heard_before_the_mixer() {
+    hears_only_the_microphone(true);
+}
+
+#[test]
+fn with_separate_tracks_only_the_microphone_is_heard() {
+    hears_only_the_microphone(false);
+}
+
+#[test]
+fn without_a_microphone_nothing_listens() {
+    let listener = capture(true, false).listen(fake(|_| Ok(1.0)), || {});
+    assert!(listener.is_none());
+}
+
+#[test]
+fn a_phrase_is_reported_once_per_utterance() {
+    let capture = capture(true, true);
+    let phrases = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&phrases);
+    // Sure about every single piece: one long utterance.
+    let _listener = capture.listen(fake(|_| Ok(1.0)), move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    wait_for("the phrase", || phrases.load(Ordering::SeqCst) == 1);
+    sleep(Duration::from_millis(1000));
+    assert_eq!(phrases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_detector_that_hangs_costs_the_recording_nothing() {
+    let capture = capture(true, true);
+    let hang = fake(|_| {
+        sleep(Duration::from_secs(3600));
+        Ok(0.0)
+    });
+    let _listener = capture.listen(hang, || {}).unwrap();
+    let count = || {
+        let b = capture.buffer();
+        let b = b.lock().unwrap();
+        (b.video().len(), b.audio(0).unwrap().len())
+    };
+    sleep(Duration::from_secs(1));
+    let (from, t0) = (count(), Instant::now());
+    // Longer than the queue lasts.
+    sleep(Duration::from_secs(4));
+    let (to, secs) = (count(), t0.elapsed().as_secs_f64());
+    assert_eq!(capture.error(), None);
+    assert!(capture.lost_audio().is_empty());
+    assert_eq!(capture.dropped(), 0);
+    #[allow(clippy::cast_precision_loss)]
+    let (video, audio) = ((to.0 - from.0) as f64 / secs, (to.1 - from.1) as f64 / secs);
+    assert!((57.0..=63.0).contains(&video), "{video} frames/s");
+    // 48000 / 1024 = 46.9 AAC frames a second.
+    assert!((44.0..=50.0).contains(&audio), "{audio} audio packets/s");
+}
+
+#[test]
+fn a_detector_that_fails_ends_only_the_listening() {
+    let capture = capture(true, true);
+    let failing = capture.listen(fake(|_| Err("no idea".into())), || {});
+    wait_for_state(&failing.unwrap(), Listening::Failed);
+    let crashing = capture.listen(fake(|_| panic!("a bug")), || {});
+    wait_for_state(&crashing.unwrap(), Listening::Failed);
+    let missing = capture.listen(|| Err(LoadError::NoModel("gone".into())), || {});
+    wait_for_state(&missing.unwrap(), Listening::NoModel);
+    sleep(Duration::from_millis(300));
+    assert_eq!(capture.error(), None);
+    assert!(capture.lost_audio().is_empty());
+}
+
+#[test]
+fn listening_ends_with_the_capture() {
+    let capture = capture(true, true);
+    let listener = capture.listen(fake(|_| Ok(0.0)), || {}).unwrap();
+    wait_for_state(&listener, Listening::Listening);
+    assert!(!listener.wait_ended(Duration::ZERO));
+    drop(capture);
+    assert!(listener.wait_ended(Duration::from_secs(5)));
+    assert_eq!(listener.state(), Listening::Off);
+}
+
+#[test]
+fn only_the_real_model_is_loaded() {
+    let dir = TempDir::new("wake-phrase");
+    let path = dir.path().join("hey_jarvis.onnx");
+    let reason = |path| match load(path) {
+        Err(LoadError::NoModel(reason)) => reason,
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("loaded"),
+    };
+    assert!(reason(&path).contains("not downloaded"));
+    std::fs::write(&path, b"something else").unwrap();
+    assert!(reason(&path).contains("14 bytes"));
+}

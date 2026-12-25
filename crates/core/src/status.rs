@@ -78,13 +78,19 @@ pub struct Changes {
     pub buffered_seconds: bool,
     /// `BufferedBytes` changed.
     pub buffered_bytes: bool,
+    /// `WakePhrase` changed.
+    pub wake_phrase: bool,
 }
 
 impl Changes {
     /// Whether anything changed.
     #[must_use]
     pub fn any(self) -> bool {
-        self.state || self.last_error || self.buffered_seconds || self.buffered_bytes
+        self.state
+            || self.last_error
+            || self.buffered_seconds
+            || self.buffered_bytes
+            || self.wake_phrase
     }
 }
 

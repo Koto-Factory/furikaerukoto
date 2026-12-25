@@ -26,6 +26,7 @@ pub mod replay;
 pub mod status;
 pub mod stream;
 pub mod user_dirs;
+pub mod wake_phrase;
 
 #[cfg(test)]
 mod testutil;

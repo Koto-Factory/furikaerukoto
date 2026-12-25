@@ -12,6 +12,8 @@ pub struct Status {
     pub buffered_bytes: u64,
     /// `LastError`
     pub last_error: String,
+    /// `WakePhrase`: `off`, `listening` or why it is not listened for.
+    pub wake_phrase: String,
 }
 
 /// The properties a `PropertiesChanged` signal carried; `None` for those it
@@ -26,6 +28,8 @@ pub struct PropertyUpdate {
     pub buffered_bytes: Option<u64>,
     /// `LastError`
     pub last_error: Option<String>,
+    /// `WakePhrase`
+    pub wake_phrase: Option<String>,
 }
 
 impl Status {
@@ -42,6 +46,9 @@ impl Status {
         }
         if let Some(error) = update.last_error {
             self.last_error = error;
+        }
+        if let Some(wake_phrase) = update.wake_phrase {
+            self.wake_phrase = wake_phrase;
         }
     }
 }
@@ -143,6 +150,8 @@ pub struct View {
     pub buffered_size: String,
     /// `LastError`, or why the daemon could not be read; empty otherwise.
     pub error_text: String,
+    /// `WakePhrase`; empty when the daemon is not running.
+    pub wake_phrase: String,
     /// A save from this window is in flight.
     pub saving: bool,
     /// The last saved clip's path; empty if none or the last save failed.
@@ -189,6 +198,7 @@ pub fn view(state: &UiState) -> View {
             view.buffered_time = format_seconds(status.buffered_seconds);
             view.buffered_size = format_bytes(status.buffered_bytes);
             view.error_text.clone_from(&status.last_error);
+            view.wake_phrase.clone_from(&status.wake_phrase);
         }
     }
     (view.tray_text, view.active) = tray_line(&state.daemon);
@@ -267,6 +277,7 @@ mod tests {
             buffered_seconds: 30.04,
             buffered_bytes: 432_340_000,
             last_error: String::new(),
+            wake_phrase: "off".into(),
         }
     }
 
@@ -284,6 +295,7 @@ mod tests {
             buffered_seconds: seconds,
             buffered_bytes: 1,
             last_error: error.into(),
+            wake_phrase: "off".into(),
         })])
     }
 
@@ -358,6 +370,19 @@ mod tests {
     }
 
     #[test]
+    fn the_wake_phrase_is_known_only_while_the_daemon_is() {
+        let mut state = after([Event::Snapshot(recording())]);
+        assert_eq!(view(&state).wake_phrase, "off");
+        state.apply(Event::Changed(PropertyUpdate {
+            wake_phrase: Some("no_model".into()),
+            ..PropertyUpdate::default()
+        }));
+        assert_eq!(view(&state).wake_phrase, "no_model");
+        state.apply(Event::DaemonGone);
+        assert_eq!(view(&state).wake_phrase, "");
+    }
+
+    #[test]
     fn an_update_changes_only_what_it_carries() {
         let mut status = recording();
         status.apply(PropertyUpdate {
@@ -423,6 +448,7 @@ mod tests {
         let status = Status {
             state: "error".into(),
             last_error: "portal refused".into(),
+            wake_phrase: "off".into(),
             ..Status::default()
         };
         let view = view(&after([Event::Snapshot(status)]));

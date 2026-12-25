@@ -31,6 +31,7 @@ mod library;
 mod library_bridge;
 mod live;
 mod model;
+mod model_file;
 mod now;
 mod now_bridge;
 mod popup;
@@ -45,6 +46,7 @@ mod test_bus;
 mod thumbs;
 mod time;
 mod trash;
+mod wake_bridge;
 mod watch;
 mod window_slot;
 

@@ -165,6 +165,7 @@ mod tests {
             buffered_seconds: 1.0,
             buffered_bytes: 10,
             last_error: String::new(),
+            wake_phrase: "off".into(),
         }
     }
 

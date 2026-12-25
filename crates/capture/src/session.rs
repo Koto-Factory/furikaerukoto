@@ -21,6 +21,7 @@ use crate::pipeline::{
     audio_out, audio_sink, describe, missing_encoder,
 };
 use crate::remux::{Clip, Track};
+use crate::wake_phrase::{self, Detector, Listener, LoadError};
 
 /// A stream of the capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +131,27 @@ impl Capture {
             buffer.video().first_pts().map(|pts| pts.max(window))
         };
         start.map_or_else(Levels::default, |start| self.shared.meters.read(start, now))
+    }
+
+    /// Listens to the microphone, and to nothing else, with the detector
+    /// `make` gives and calls `on_phrase` for every utterance (ADR 0024).
+    /// Returns at once; the detector is made and runs on its own thread.
+    /// `None` if this capture has no microphone. Ends with the pipeline, so
+    /// also at [`Capture::restart`].
+    #[must_use]
+    pub fn listen(
+        &self,
+        make: impl FnOnce() -> Result<Box<dyn Detector>, LoadError> + Send + 'static,
+        on_phrase: impl Fn() + Send + 'static,
+    ) -> Option<Listener> {
+        let mut roles = self.spec.audio.iter().map(|a| a.role());
+        let i = roles.position(|role| role == AudioRole::Microphone)?;
+        let element = self.pipeline.by_name(&metered(&self.spec, i))?;
+        Some(Listener::start(
+            wake_phrase::tap(&element)?,
+            make,
+            on_phrase,
+        ))
     }
 
     /// The ring buffer.
@@ -367,12 +389,7 @@ fn build(
     for (i, source) in spec.audio.iter().enumerate() {
         audio.push(branch(&audio_bin(i), source.role())?);
         // Per source, so a mix keeps a waveform for each (ADR 0020, 0022).
-        let metered = if spec.mixes() {
-            audio_out(i)
-        } else {
-            audio_encoder(i)
-        };
-        if let Some(element) = pipeline.by_name(&metered) {
+        if let Some(element) = pipeline.by_name(&metered(spec, i)) {
             let window = lock(&shared.buffer).config().window;
             shared.meters.attach(&element, source.role(), window);
         }
@@ -481,6 +498,16 @@ fn time_keyframes(pipeline: &gst::Pipeline, spec: &PipelineSpec) -> Result<(), C
         gst::PadProbeReturn::Ok
     });
     Ok(())
+}
+
+/// The element where the raw audio of source `i` arrives on its own, ahead of
+/// the mixer or its encoder.
+fn metered(spec: &PipelineSpec, i: usize) -> String {
+    if spec.mixes() {
+        audio_out(i)
+    } else {
+        audio_encoder(i)
+    }
 }
 
 /// Ends `source` when the element `name`, its last one, passes on an end of

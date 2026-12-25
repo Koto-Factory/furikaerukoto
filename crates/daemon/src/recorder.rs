@@ -16,11 +16,12 @@ use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use furikaerukoto_capture::audio_devices;
-use furikaerukoto_capture::pipeline::{AudioSource, Encoder, PipelineSpec, VideoSource};
+use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
 use furikaerukoto_capture::portal::{self, ScreenCast};
 use furikaerukoto_capture::remux::{self, Clip};
 use furikaerukoto_capture::session::{Capture, Stream};
-use furikaerukoto_core::audio_plan;
+use furikaerukoto_capture::wake_phrase::{Detector, Listener, LoadError};
+use furikaerukoto_core::audio_plan::{self, AudioPlan};
 use furikaerukoto_core::config::{
     AudioConfig, AudioTracks, Codec, Config, EncoderKind, Resolution,
 };
@@ -28,12 +29,16 @@ use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::{State, Status};
+use furikaerukoto_core::wake_phrase::Listening;
 
 use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
 use crate::token;
 
 /// Appended to every failure: how to try again (ADR 0014).
 pub const RESTART_HINT: &str = "start recording again to retry";
+
+/// How long a teardown waits for the wake phrase detector to end.
+const LISTENER_END: Duration = Duration::from_secs(1);
 
 /// GOP length in seconds (ADR 0002 default; not configurable yet).
 const GOP_SECONDS: u32 = 1;
@@ -119,6 +124,16 @@ type SetupFn = dyn Fn() -> Result<Setup, String> + Send + Sync;
 /// with test sources).
 type StartedFn = dyn Fn(Option<portal::Registered>) + Send + Sync;
 
+/// Makes a detector for one start.
+type MakeDetector = dyn Fn() -> Result<Box<dyn Detector>, LoadError> + Send + Sync;
+
+/// See [`CaptureRecorder::listen_with`].
+#[derive(Clone)]
+struct WakeHooks {
+    make: Arc<MakeDetector>,
+    on_phrase: Arc<dyn Fn() + Send + Sync>,
+}
+
 /// The recorder the daemon serves. Cheap to clone; clones share state.
 #[derive(Clone)]
 pub struct CaptureRecorder {
@@ -131,6 +146,7 @@ struct Shared {
     saves: Arc<Mutex<()>>,
     setup: Box<SetupFn>,
     started: Mutex<Option<Arc<StartedFn>>>,
+    wake: Mutex<Option<WakeHooks>>,
 }
 
 #[derive(Default)]
@@ -140,6 +156,35 @@ struct Inner {
     clip_dir: PathBuf,
     /// Kept open while capturing: closing it ends the stream.
     cast: Option<ScreenCast>,
+    wake: Wake,
+}
+
+/// The wake phrase in the running capture (ADR 0024).
+#[derive(Default)]
+enum Wake {
+    /// Not switched on.
+    #[default]
+    Off,
+    /// There is no microphone to listen to, and why.
+    Deaf(Listening),
+    On(Listener),
+}
+
+impl Wake {
+    fn state(&self, capture: &Capture) -> Listening {
+        match self {
+            Self::Off => Listening::Off,
+            Self::Deaf(why) => *why,
+            // The microphone can fail while recording goes on (ADR 0021).
+            Self::On(_) if lost_microphone(capture) => Listening::NoMicrophone,
+            Self::On(listener) => listener.state(),
+        }
+    }
+}
+
+fn lost_microphone(capture: &Capture) -> bool {
+    let lost = capture.lost_audio();
+    lost.iter().any(|(role, _)| *role == AudioRole::Microphone)
 }
 
 impl CaptureRecorder {
@@ -151,6 +196,7 @@ impl CaptureRecorder {
                 saves: Arc::new(Mutex::new(())),
                 setup: Box::new(setup),
                 started: Mutex::new(None),
+                wake: Mutex::new(None),
             }),
         }
     }
@@ -159,6 +205,21 @@ impl CaptureRecorder {
     /// itself there, #11). Replaces an earlier hook.
     pub fn on_started(&self, f: impl Fn(Option<portal::Registered>) + Send + Sync + 'static) {
         *lock(&self.shared.started) = Some(Arc::new(f));
+    }
+
+    /// How to listen for the wake phrase (#110, ADR 0024): every start with
+    /// `[wake_phrase] enabled` calls `make` for a detector, on the
+    /// detection thread, and `on_phrase` runs there for every utterance.
+    /// Replaces an earlier one; without it nothing listens.
+    pub fn listen_with(
+        &self,
+        make: impl Fn() -> Result<Box<dyn Detector>, LoadError> + Send + Sync + 'static,
+        on_phrase: impl Fn() + Send + Sync + 'static,
+    ) {
+        *lock(&self.shared.wake) = Some(WakeHooks {
+            make: Arc::new(make),
+            on_phrase: Arc::new(on_phrase),
+        });
     }
 
     /// Like [`Recorder::start`], but runs the start on this thread and
@@ -216,13 +277,20 @@ impl CaptureRecorder {
             Err(reason) => return self.start_failed(ticket, &reason),
         };
         remove_leftovers(&setup.clip_dir);
-        let (capture, cast) = match open(&setup) {
+        let Opened {
+            capture,
+            cast,
+            bluetooth_left_out,
+        } = match open(&setup) {
             Ok(opened) => opened,
             Err(reason) => return self.start_failed(ticket, &reason),
         };
         let stale = {
             let mut inner = lock(&self.shared.inner);
             if inner.lifecycle.started(ticket) {
+                if setup.config.wake_phrase.enabled {
+                    inner.wake = self.listen(&capture, bluetooth_left_out);
+                }
                 inner.capture = Some(Arc::new(capture));
                 inner.cast = cast;
                 inner.clip_dir = setup.clip_dir;
@@ -232,6 +300,7 @@ impl CaptureRecorder {
                 Some(Teardown {
                     capture: Some(Arc::new(capture)),
                     cast,
+                    wake: Wake::Off,
                 })
             }
         };
@@ -244,6 +313,23 @@ impl CaptureRecorder {
         if let Some(hook) = hook {
             hook(self.registered());
         }
+    }
+
+    /// Starts listening for the wake phrase; returns at once.
+    fn listen(&self, capture: &Capture, bluetooth_left_out: bool) -> Wake {
+        let Some(WakeHooks { make, on_phrase }) = lock(&self.shared.wake).clone() else {
+            return Wake::Off;
+        };
+        if let Some(listener) = capture.listen(move || make(), move || on_phrase()) {
+            return Wake::On(listener);
+        }
+        let why = if bluetooth_left_out {
+            Listening::Bluetooth
+        } else {
+            Listening::NoMicrophone
+        };
+        eprintln!("furikaerukoto-daemon: not listening for the wake phrase: {why}");
+        Wake::Deaf(why)
     }
 
     fn start_failed(&self, ticket: Ticket, reason: &str) {
@@ -264,12 +350,21 @@ impl CaptureRecorder {
         Some(Teardown {
             capture: inner.capture.take(),
             cast: inner.cast.take(),
+            wake: std::mem::take(&mut inner.wake),
         })
     }
 }
 
+/// A capture that has just been started.
+struct Opened {
+    capture: Capture,
+    cast: Option<ScreenCast>,
+    /// See [`AudioPlan::bluetooth_left_out`].
+    bluetooth_left_out: bool,
+}
+
 /// Opens the sources and starts the pipeline.
-fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
+fn open(setup: &Setup) -> Result<Opened, String> {
     let (video, cast) = match setup.sources {
         Sources::Test {
             width,
@@ -297,12 +392,19 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
         }
     };
     let mut config = setup.config.clone();
+    let mut bluetooth_left_out = false;
     if setup.sources == Sources::Desktop {
-        config.audio = available_audio(config.audio);
+        let plan = available_audio(config.audio);
+        config.audio = plan.audio;
+        bluetooth_left_out = plan.bluetooth_left_out;
     }
     let spec = pipeline_spec(&config, video);
     match Capture::start(spec, config.replay_config()) {
-        Ok(capture) => Ok((capture, cast)),
+        Ok(capture) => Ok(Opened {
+            capture,
+            cast,
+            bluetooth_left_out,
+        }),
         Err(e) => {
             // Ends the portal session, so the sharing indicator goes off.
             if let Some(cast) = cast {
@@ -315,16 +417,17 @@ fn open(setup: &Setup) -> Result<(Capture, Option<ScreenCast>), String> {
 
 /// The sources of `audio` to record with the devices there are now
 /// (ADR 0021); says why for each one left out.
-fn available_audio(audio: AudioConfig) -> AudioConfig {
-    if !audio.system && !audio.microphone {
-        return audio;
-    }
-    let devices = audio_devices::list(audio_devices::TIMEOUT);
+fn available_audio(audio: AudioConfig) -> AudioPlan {
+    let devices = if audio.system || audio.microphone {
+        audio_devices::list(audio_devices::TIMEOUT)
+    } else {
+        None
+    };
     let plan = audio_plan::plan(audio, devices.as_deref());
     for note in &plan.notes {
         eprintln!("furikaerukoto-daemon: {note}");
     }
-    plan.audio
+    plan
 }
 
 /// The stored token; a token that can't be read is logged and treated as
@@ -388,6 +491,10 @@ impl Recorder for CaptureRecorder {
                 status: inner.lifecycle.status().clone(),
                 buffered: Duration::from_nanos(buffered),
                 buffered_bytes: buffered_bytes as u64,
+                wake_phrase: inner
+                    .capture
+                    .as_ref()
+                    .map_or(Listening::Off, |c| inner.wake.state(c)),
             };
             (status, teardown)
         };
@@ -507,6 +614,7 @@ fn check_capture(inner: &mut Inner) -> Option<Teardown> {
     Some(Teardown {
         capture: inner.capture.take(),
         cast: inner.cast.take(),
+        wake: std::mem::take(&mut inner.wake),
     })
 }
 
@@ -514,6 +622,7 @@ fn check_capture(inner: &mut Inner) -> Option<Teardown> {
 struct Teardown {
     capture: Option<Arc<Capture>>,
     cast: Option<ScreenCast>,
+    wake: Wake,
 }
 
 impl Teardown {
@@ -531,6 +640,10 @@ impl Teardown {
         drop(self.capture);
         if let Some(cast) = self.cast {
             cast.close();
+        }
+        // It ends with the capture and then frees the model.
+        if let Wake::On(listener) = self.wake {
+            listener.wait_ended(LISTENER_END);
         }
         crate::trim::release_free_memory();
     }

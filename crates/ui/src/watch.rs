@@ -221,6 +221,10 @@ mod tests {
         fn last_error(&self) -> String {
             self.status.last_error.clone()
         }
+        #[zbus(property)]
+        fn wake_phrase(&self) -> String {
+            self.status.wake_phrase.clone()
+        }
         #[zbus(signal)]
         async fn clip_saved(emitter: &SignalEmitter<'_>, path: &str) -> zbus::Result<()>;
     }
@@ -231,6 +235,7 @@ mod tests {
             buffered_seconds: 12.5,
             buffered_bytes: 2048,
             last_error: String::new(),
+            wake_phrase: "off".into(),
         }
     }
 

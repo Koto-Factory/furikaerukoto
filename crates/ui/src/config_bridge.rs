@@ -49,6 +49,7 @@ pub mod qobject {
         #[qproperty(bool, default_clip_dir, READ, NOTIFY)]
         #[qproperty(bool, notifications, READ, NOTIFY)]
         #[qproperty(bool, popup, READ, NOTIFY)]
+        #[qproperty(bool, wake_phrase, READ, NOTIFY)]
         #[qproperty(QString, file_error, READ, NOTIFY)]
         #[qproperty(QString, failed_key, READ, NOTIFY)]
         #[qproperty(QString, failure, READ, NOTIFY)]
@@ -116,6 +117,7 @@ pub struct SettingsRust {
     default_clip_dir: bool,
     notifications: bool,
     popup: bool,
+    wake_phrase: bool,
     /// Why the file cannot be used; empty otherwise.
     file_error: QString,
     /// The key the last change failed for, and why; empty otherwise.
@@ -226,6 +228,8 @@ impl qobject::Settings {
         let on = c.notifications.enabled;
         set!(self, notifications, notifications_changed, on);
         set!(self, popup, popup_changed, c.popup.enabled);
+        let on = c.wake_phrase.enabled;
+        set!(self, wake_phrase, wake_phrase_changed, on);
     }
 
     fn set_number(self: Pin<&mut Self>, key: &QString, value: i32) {

@@ -16,9 +16,15 @@ Row {
 
     signal chosen(var value)
 
+    // Puts the keyboard on the first pill.
+    function focusFirst() {
+        pills.itemAt(0)?.forceActiveFocus();
+    }
+
     spacing: Theme.tinySpacing
 
     Repeater {
+        id: pills
         model: choice.options
 
         Controls.AbstractButton {
