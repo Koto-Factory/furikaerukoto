@@ -119,8 +119,8 @@ sudo pacman -R furikaerukoto-git
   stops (that one stays until dismissed).
 - **Bluetooth headsets:** using a Bluetooth headset's microphone switches the headset to
   its low-quality profile, so the microphone is not recorded if one is the default input
-  when recording starts. Set `bluetooth_microphone = true` under `[audio]` to record it
-  anyway. If the headset becomes the default input while recording, it is recorded and
+  when recording starts. Turn on "Bluetooth microphone" in the settings
+  (`bluetooth_microphone = true` under `[audio]`) to record it anyway. If the headset becomes the default input while recording, it is recorded and
   does switch; set `microphone = false` to rule that out.
 - **No microphone or audio output?** Recording works without them; clips leave that track
   out. After plugging one in, pause and resume recording to include it.
