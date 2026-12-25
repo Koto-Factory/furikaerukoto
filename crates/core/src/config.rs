@@ -5,6 +5,7 @@
 //! hands the text over.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use toml::Spanned;
@@ -16,6 +17,15 @@ use crate::replay::ReplayConfig;
 /// Bit rate of one AAC audio track in bit/s (ADR 0003). Not configurable.
 pub const AUDIO_BITRATE: u64 = 160_000;
 
+/// Allowed `buffer.seconds`.
+pub const SECONDS: RangeInclusive<u32> = 5..=1800;
+/// Allowed `buffer.memory_cap_mb`.
+pub const MEMORY_CAP_MB: RangeInclusive<u32> = 16..=65_536;
+/// Allowed `video.framerate`.
+pub const FRAMERATE: RangeInclusive<u32> = 1..=240;
+/// Allowed `video.bitrate_kbps`.
+pub const BITRATE_KBPS: RangeInclusive<u32> = 1000..=200_000;
+
 /// Video codec of the encoder and the clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
@@ -23,6 +33,16 @@ pub enum Codec {
     Hevc,
     /// H.264 / AVC.
     H264,
+}
+
+impl fmt::Display for Codec {
+    /// As in the file.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Hevc => "hevc",
+            Self::H264 => "h264",
+        })
+    }
 }
 
 /// Output resolution of the video stream.
@@ -37,6 +57,16 @@ pub enum Resolution {
         /// Height in pixels; even.
         height: u32,
     },
+}
+
+impl fmt::Display for Resolution {
+    /// As in the file.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Native => f.write_str("native"),
+            Self::Scaled { width, height } => write!(f, "{width}x{height}"),
+        }
+    }
 }
 
 /// The whole configuration file. Every field has a default.
@@ -234,18 +264,22 @@ impl<'a> Value<'a> {
     }
 }
 
-/// An integer in `min..=max`.
-fn integer(v: Value<'_>, min: u32, max: u32) -> Result<u32, String> {
+/// An integer in `allowed`.
+fn integer(v: Value<'_>, allowed: &RangeInclusive<u32>) -> Result<u32, String> {
     let Value::Integer(n) = v else {
         return Err(v.expected("an integer"));
     };
-    let range = format!("must be between {min} and {max}, got");
+    let range = format!(
+        "must be between {} and {}, got",
+        allowed.start(),
+        allowed.end()
+    );
     let Some(n) = n else {
         return Err(format!("{range} a number outside 64 bits"));
     };
     u32::try_from(n)
         .ok()
-        .filter(|n| (min..=max).contains(n))
+        .filter(|n| allowed.contains(n))
         .ok_or_else(|| format!("{range} {n}"))
 }
 
@@ -361,12 +395,12 @@ impl Config {
     fn set(&mut self, table: &str, key: &str, v: Value<'_>) -> Result<(), String> {
         let (b, video) = (&mut self.buffer, &mut self.video);
         match (table, key) {
-            ("buffer", "seconds") => b.seconds = integer(v, 5, 1800)?,
-            ("buffer", "memory_cap_mb") => b.memory_cap_mb = Some(integer(v, 16, 65_536)?),
+            ("buffer", "seconds") => b.seconds = integer(v, &SECONDS)?,
+            ("buffer", "memory_cap_mb") => b.memory_cap_mb = Some(integer(v, &MEMORY_CAP_MB)?),
             ("video", "codec") => video.codec = codec(v)?,
             ("video", "resolution") => video.resolution = resolution(v)?,
-            ("video", "framerate") => video.framerate = integer(v, 1, 240)?,
-            ("video", "bitrate_kbps") => video.bitrate_kbps = integer(v, 1000, 200_000)?,
+            ("video", "framerate") => video.framerate = integer(v, &FRAMERATE)?,
+            ("video", "bitrate_kbps") => video.bitrate_kbps = integer(v, &BITRATE_KBPS)?,
             ("audio", "system") => self.audio.system = boolean(v)?,
             ("audio", "microphone") => self.audio.microphone = boolean(v)?,
             ("clips", "directory") => self.clips.directory = Some(directory(v)?),
@@ -484,29 +518,29 @@ mod tests {
 
     #[test]
     fn integer_in_range() {
-        assert_eq!(integer(Value::Integer(Some(1)), 1, 240), Ok(1));
-        assert_eq!(integer(Value::Integer(Some(240)), 1, 240), Ok(240));
+        assert_eq!(integer(Value::Integer(Some(1)), &FRAMERATE), Ok(1));
+        assert_eq!(integer(Value::Integer(Some(240)), &FRAMERATE), Ok(240));
     }
 
     #[test]
     fn integer_out_of_range() {
         let want = Err("must be between 1 and 240, got 500".to_string());
-        assert_eq!(integer(Value::Integer(Some(500)), 1, 240), want);
+        assert_eq!(integer(Value::Integer(Some(500)), &FRAMERATE), want);
         let want = Err("must be between 1 and 240, got -3".to_string());
-        assert_eq!(integer(Value::Integer(Some(-3)), 1, 240), want);
+        assert_eq!(integer(Value::Integer(Some(-3)), &FRAMERATE), want);
         let want = Err("must be between 1 and 240, got a number outside 64 bits".to_string());
-        assert_eq!(integer(Value::Integer(None), 1, 240), want);
+        assert_eq!(integer(Value::Integer(None), &FRAMERATE), want);
     }
 
     #[test]
     fn integer_wrong_type() {
         let s = Value::String("60");
         assert_eq!(
-            integer(s, 1, 240),
+            integer(s, &FRAMERATE),
             Err("expected an integer, got a string".into())
         );
         assert_eq!(
-            integer(Value::Float, 1, 240),
+            integer(Value::Float, &FRAMERATE),
             Err("expected an integer, got a float".into())
         );
     }
@@ -555,6 +589,16 @@ mod tests {
                 height: 8192
             })
         );
+    }
+
+    #[test]
+    fn names_are_the_ones_the_file_uses() {
+        for name in ["hevc", "h264"] {
+            assert_eq!(codec(Value::String(name)).unwrap().to_string(), name);
+        }
+        for name in ["native", "1920x1080"] {
+            assert_eq!(resolution(Value::String(name)).unwrap().to_string(), name);
+        }
     }
 
     #[test]

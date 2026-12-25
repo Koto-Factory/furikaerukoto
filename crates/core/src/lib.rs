@@ -12,6 +12,7 @@
 pub mod autostart;
 pub mod clip;
 pub mod config;
+pub mod config_edit;
 pub mod lifecycle;
 pub mod locations;
 pub mod mp4;
