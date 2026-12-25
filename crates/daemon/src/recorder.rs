@@ -733,7 +733,7 @@ mod tests {
     const SCREEN: VideoSource = VideoSource::PipeWire { fd: 3, node: 42 };
 
     #[test]
-    fn defaults_give_the_spike_setup() {
+    fn defaults_give_the_default_pipeline() {
         let spec = pipeline_spec(&Config::default(), SCREEN);
         assert_eq!(
             spec,
@@ -742,7 +742,7 @@ mod tests {
                 encoder: Encoder::VaH265,
                 fps: 60,
                 gop_frames: 60,
-                bitrate_kbps: 40_000,
+                bitrate_kbps: 5000,
                 scale: None,
                 audio: vec![AudioSource::SystemMonitor, AudioSource::Microphone],
                 mix: true,

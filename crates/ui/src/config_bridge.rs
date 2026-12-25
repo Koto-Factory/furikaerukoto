@@ -342,7 +342,7 @@ mod tests {
     fn the_automatic_cap_ignores_an_explicit_one_and_stays_in_range() {
         let mut config = Config::default();
         config.buffer.memory_cap_mb = Some(20);
-        assert_eq!(automatic_cap(&config), 377);
+        assert_eq!(automatic_cap(&config), 49);
         config.buffer.seconds = 5;
         config.video.bitrate_kbps = 1000;
         assert_eq!(automatic_cap(&config), 16);
