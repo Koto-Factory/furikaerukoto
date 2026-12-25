@@ -1,255 +1,154 @@
+<div align="center">
+
+<img src="data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg" width="112" alt="">
+
 # furikaerukoto
 
-振り返ること ("looking back"): an instant-replay clipper for Linux.
+**Instant replay for Linux.** Something great just happened? Press a hotkey and keep it.
 
-The daemon keeps the last N seconds of your screen and audio in memory. Press one
-hotkey and they are saved as a clip. Wayland only (xdg-desktop-portal), made for
-hardware encoding through VA-API, no cloud.
+[![Release](https://img.shields.io/github/v/release/Koto-Factory/furikaerukoto)](https://github.com/Koto-Factory/furikaerukoto/releases)
+[![CI](https://github.com/Koto-Factory/furikaerukoto/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Koto-Factory/furikaerukoto/actions/workflows/ci.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
-**Status:** v0.2. Recording and saving have been tried on KDE Plasma 6 and Cutefish with an
-AMD GPU, where development happens. Other compositors and GPUs, and recording on Debian,
-are untested; CI uses test sources only.
+<img src="docs/design/screenshots/now-demo.png" width="820" alt="The furikaerukoto window: two minutes held in memory, waveforms of game and microphone, and buttons to save the last 30 seconds or everything">
+
+</div>
+
+furikaerukoto (振り返ること, "looking back") keeps the last minute of your screen and sound
+in memory. Press `Ctrl+Shift+F9` and it becomes a clip in your videos folder. Until then,
+no recording is written to disk, and nothing you record is ever uploaded.
+
+It is built for Wayland, written in Rust, and made for encoding on your GPU, so it can stay
+on while you play.
+
+## Features
+
+- **Save after the fact:** the last 60 seconds by default, anything from 5 seconds to
+  30 minutes if you like.
+- **Light on your system:** frames go from the compositor to the GPU's encoder without
+  passing through the CPU, where the driver allows it.
+- **Clips that just play:** MP4 with HEVC or H.264 video and AAC sound.
+- **Game and microphone:** mixed into one track, or a track each for editing.
+- **Clip library:** thumbnails, play, rename, copy into a chat, move to trash.
+- **Out of the way:** lives in the tray, can start with your desktop, and confirms saves
+  with a small popup over your game.
+- **Save by voice (optional):** say "hey jarvis". Detection runs on your computer.
+- **Scriptable:** a command-line client and a [D-Bus API](docs/dbus.md).
+
+## Performance
+
+A 60-second buffer at 1080p60, with system sound and microphone:
+
+| | |
+|---|---|
+| CPU while recording | 7.7 % of one core in game, 11.2 % on an idle desktop |
+| Saving a 60 s clip (300 MB) | 82 ms on an idle desktop, 117–137 ms in game |
+| Audio/video drift over 60 s | under 1.2 ms |
+| Replay buffer in memory | about 40 MB at the default 5 Mbit/s, about 300 MB at 40 Mbit/s |
+
+<sub>Measured on a Radeon RX 7600 XT with KDE Plasma 6.8 at 40 Mbit/s HEVC, using the
+prototype the capture pipeline is built on. The 40 MB figure is calculated from the bit
+rate. The program itself needs memory on top of the buffer: about 140–150 MB in these runs.
+Method and all numbers: [capture report](docs/spikes/0001-zero-copy-capture.md).</sub>
 
 ## Requirements
 
-- Wayland with xdg-desktop-portal (ScreenCast and, for the hotkey, GlobalShortcuts).
-  KDE Plasma 6 is the main target.
-- PipeWire with WirePlumber.
-- A VA-API GPU that encodes HEVC or H.264. Without one, the CPU can do it at a cost: see
-  [No video encoder in your GPU?](#no-video-encoder-in-your-gpu)
-- GStreamer (developed and tested with 1.28) with `gst-plugins-base`, `-good`, `-bad`, `gst-libav`,
-  `gst-plugin-va` and `gst-plugin-pipewire`. Only for encoding on the CPU:
-  `gst-plugins-ugly`.
-- For the window (optional): Qt 6 (base and declarative); `layer-shell-qt` for the save
-  popup (KDE, Hyprland, Sway; on GNOME there is no popup, only the notification).
-- Rust 1.100 or newer to build (pinned in `rust-toolchain.toml`).
+- A Wayland desktop with xdg-desktop-portal (ScreenCast, and GlobalShortcuts for the hotkey)
+- PipeWire with WirePlumber
+- A GPU that encodes HEVC or H.264 through VA-API
 
-Package names for Arch are in [docs/dependencies.md](docs/dependencies.md).
+| | |
+|---|---|
+| **Tested** | KDE Plasma 6 and Cutefish, with an AMD GPU |
+| **Not tested yet** | Other desktops, Intel GPUs, recording on Debian |
+| **CPU encoding only** | NVIDIA cards, and GPUs that can't encode, such as the Radeon RX 6500 XT |
+
+The GPU is the intended way. Encoding on the CPU is opt-in and costs game performance; stay
+at 1920x1080 or below. See
+[No video encoder in your GPU?](docs/guide.md#no-video-encoder-in-your-gpu)
 
 ## Install
 
-Packages for Arch and Debian 13 (trixie) are attached to each
-[release](https://github.com/Koto-Factory/furikaerukoto/releases). To build one yourself:
+Packages for Arch and Debian 13 are on the
+[releases page](https://github.com/Koto-Factory/furikaerukoto/releases). Or build one:
 
-### Arch
-
-Arch Linux and derivatives (CachyOS, EndeavourOS, …). From a clone of this repository:
+**Arch Linux, CachyOS, EndeavourOS, …**
 
 ```bash
-cd packaging/arch
+git clone https://github.com/Koto-Factory/furikaerukoto.git
+cd furikaerukoto/packaging/arch
 makepkg -si
 ```
 
-This builds the committed state of your checkout (uncommitted changes are left out) and
-installs the package `furikaerukoto-git`: the binaries in `/usr/bin`, the `.desktop`
-file, the app icon, the systemd user unit and the D-Bus service ([ADR 0010](docs/adr/0010-arch-package-install-layout.md)).
-`makepkg -s` installs the build dependencies; with `rustup` instead of the `rust`
-package, use `makepkg -si --nodeps` after installing the runtime dependencies
-yourself. To update, pull and run `makepkg -si` again.
-
-### Debian
-
-There is no repository yet, only a script that builds a `.deb` from the committed state
-of your checkout. On any system with Docker:
+**Debian 13** (builds in Docker, the package lands in `target/debian/trixie/`)
 
 ```bash
-packaging/debian/build-deb.sh --docker debian:sid
+git clone https://github.com/Koto-Factory/furikaerukoto.git
+cd furikaerukoto
+packaging/debian/build-deb.sh --docker debian:trixie
 ```
 
-On Debian itself, run it without `--docker`; it names the build dependencies that are
-missing. The package lands in `target/debian/<codename>/`; install it with
-`sudo apt install ./<file>.deb`. Build for the release you run: a package needs at least
-the library versions it was built with, and one built on sid needs exactly that Qt
-version, so rebuild it after a Qt update.
+Updating, other Debian releases and uninstalling are covered in the
+[user guide](docs/guide.md#installing-in-detail).
 
-On Debian 13 (trixie), use `--docker debian:trixie`.
+## Getting started
 
-### First start
+1. Start **furikaerukoto** from the application menu and pick the screen to record. It
+   remembers your choice.
+2. Play. It records for as long as it sits in the tray.
+3. Press `Ctrl+Shift+F9`. The clip is in `~/Videos/Clips`.
 
-**Coming from `scripts/install-user.sh`?** Remove the old install first, because files in
-`~/.local` override the package's:
+Your desktop may ask you to confirm the hotkey; on KDE you can change it in System Settings →
+Shortcuts. Without a GlobalShortcuts portal, bind `furikaerukoto save` to a key instead.
 
 ```bash
-scripts/install-user.sh --uninstall
+furikaerukoto save     # save a clip and print its path
+furikaerukoto status   # state, buffer length, memory use
 ```
 
-Start **furikaerukoto** from the application menu. It lives in the tray and records while
-it runs. To start it at every login, turn on **Start with the desktop** on the window's
-settings page: it then starts in the tray, without opening the window. The setting is the
-file `~/.config/autostart/fyi.yoroi.Furikaerukoto.desktop`, so your desktop's own
-autostart settings show it too.
-
-**Enabled the daemon at login with an older version?** The app starts it now. Turn the
-unit off, and use the setting instead:
-
-```bash
-systemctl --user disable app-fyi.yoroi.Furikaerukoto.service
-```
-
-The first start shows the screen picker. Your choice is remembered (the portal's
-restore token), so later starts don't ask again. To pick a different screen, delete
-`~/.local/state/furikaerukoto/screencast-token`, quit furikaerukoto and start it again.
-
-**If something fails** (picker cancelled, invalid config, capture stopped), the daemon
-goes to `error` and stays there: it never retries on its own (ADR 0006).
-`furikaerukoto status` shows why. Fix the cause, then:
-
-```bash
-systemctl --user restart app-fyi.yoroi.Furikaerukoto.service
-```
-
-To uninstall, quit furikaerukoto from its tray menu, then remove the package (config,
-state and clips are kept; the portal permission, the KDE shortcut entry and the
-autostart entry stay too, which does nothing without the program):
-
-```bash
-sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
-```
-
-## Usage
-
-- **Hotkey:** `Ctrl+Shift+F9` saves a clip. It is the suggested shortcut, bound once
-  capture is recording; the desktop may ask you to confirm it or pick another. If you
-  cancel that, it stays unbound until the daemon restarts. On KDE, change it in System Settings →
-  Shortcuts → furikaerukoto. If your compositor has no GlobalShortcuts portal, bind
-  `furikaerukoto save` to a key there.
-- **By voice (off by default):** say "hey jarvis" to save the whole replay, like the hotkey
-  does. In the settings, under "wake phrase", first download the detection model (7.4 MB
-  from [LiveKit's releases](https://github.com/livekit/livekit-wakeword/releases) on
-  GitHub), then turn on "Save by voice" and restart recording. More under
-  [Saving by voice](#saving-by-voice).
-- **CLI:**
-
-  ```bash
-  furikaerukoto save     # saves a clip and prints its path
-  furikaerukoto status   # state, buffer length, memory use
-  ```
-
-  If the daemon isn't running, `save` starts it (this may show the screen picker).
-  That first save fails with "recording is not running": save again once it records.
-  `status` never starts the daemon.
-- **Window:** "furikaerukoto" in the application menu opens the window (ADR 0008).
-  The "now" tab shows the live buffer: how much is held in memory, waveforms of the
-  game sound and the microphone, and buttons to save the last 30 seconds or the whole
-  buffer (the hotkey saves the whole buffer). While recording is paused or has failed, it
-  says so and offers to start again.
-  The clip library shows your clips with thumbnails and details and follows the
-  folder as it changes. Play, copy file (to paste into a chat or upload), show in
-  folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
-  Renaming renames the file. `--demo` shows samples instead. The save popup
-  exists as a view only (`--demo-popup`, #70). "settings" edits the
-  [configuration](#configuration) and has "Start with the desktop". Only if Qt 6 was there at install
-  time; otherwise the menu entry is hidden.
-- **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
-  `Clip_YYYY-MM-DD_HH-MM-SS.mp4` (local time; `_02`, `_03` for more in the same
-  second). MP4 with HEVC or H.264 video, plus one AAC track with
-  everything in it: game, voice chat and your microphone. So **whoever you send a clip to
-  hears your microphone**; set `microphone = false` under `[audio]` to leave it out.
-- **Editing the audio?** A mixed clip can't be split into game and microphone later. Set
-  `tracks = "separate"` under `[audio]` before recording to get a track each, titled
-  "System" and "Microphone"; many players then only play the first. A track that is off or
-  silent for the whole clip is left out.
-- **Notifications** tell you when a clip is saved, when saving fails, and when capture
-  stops (that one stays until dismissed).
-- **Bluetooth headsets:** using a Bluetooth headset's microphone switches the headset to
-  its low-quality profile, so the microphone is not recorded if one is the default input
-  when recording starts. Turn on "Bluetooth microphone" in the settings
-  (`bluetooth_microphone = true` under `[audio]`) to record it anyway. If the headset becomes the default input while recording, it is recorded and
-  does switch; set `microphone = false` to rule that out.
-- **No microphone or audio output?** Recording works without them; clips leave that track
-  out. After plugging one in, pause and resume recording to include it.
-- **Logs:** `journalctl --user -u app-fyi.yoroi.Furikaerukoto.service`.
+> [!NOTE]
+> Clips include your microphone, so whoever you send one to hears it. Turn it off on the
+> settings page, or set `microphone = false` under `[audio]`.
 
 ## Configuration
 
-In the window, on the settings page, or by hand in
-`~/.config/furikaerukoto/config.toml` (or under `$XDG_CONFIG_HOME`). The page changes one
-key at a time and keeps your comments (ADR 0019). Every key is optional; these are the
-defaults:
+Use the settings page, or edit `~/.config/furikaerukoto/config.toml`. Every key is optional:
 
 ```toml
 [buffer]
-seconds = 60
-# memory_cap_mb = 49     # default: (video + audio bit rate) × seconds × 1.25, in 10⁶ bytes
+seconds = 120
 
 [video]
-encoder = "gpu"          # "software": H.264 on the CPU, for GPUs without an encoder
-codec = "hevc"           # or "h264"; ignored with encoder = "software"
-resolution = "native"    # or e.g. "1920x1080": even sides 64–8192, scaled to fit,
-                         # letterboxed if the aspect ratio differs
-framerate = 60
-bitrate_kbps = 5000
+codec = "h264"            # default: "hevc"
+resolution = "1920x1080"  # default: "native"
+bitrate_kbps = 20000      # default: 5000
 
 [audio]
-system = true
-microphone = true
-bluetooth_microphone = false  # true: also record a Bluetooth headset's microphone
-tracks = "mixed"         # one audio track with everything; "separate": one per source
-
-[clips]
-# directory = "/home/you/Videos/Clips"
-
-[notifications]
-enabled = true
-
-[popup]
-enabled = true           # the save popup overlay; applies at once
-
-[wake_phrase]
-enabled = false          # save by saying "hey jarvis"; needs the model from the settings page
+tracks = "separate"       # default: "mixed"
 ```
 
-A change applies when recording next starts: pause and resume it in the tray, or use
-"restart recording" on the settings page. Both clear the buffer. The popup follows
-`[popup]` changes on its own. Unknown keys are errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
-1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
-puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
+Changes apply when recording next starts. All keys and their ranges are in the
+[user guide](docs/guide.md#configuration).
 
-### Saving by voice
+## Documentation
 
-- **Privacy:** detection runs on your computer. What the microphone hears is never sent
-  anywhere and not kept beyond the replay buffer. Downloading the model is the only time
-  furikaerukoto uses the network, and only when you click "download".
-- **It hears what is recorded:** only your microphone, only while recording, and only if
-  the microphone is part of the recording. With the microphone off, or a Bluetooth one left
-  out, it doesn't listen; the settings page says so.
-- **It makes mistakes.** Speak at a normal volume: in a small test with one voice it heard
-  all of the normal takes and missed most of the quiet ones. It can also hear the phrase
-  when nobody said it, for example from speakers; that saves a clip you didn't ask for.
-- **Cost:** about 4 % of one CPU core and 45 MB of memory while it listens; nothing when off.
-- **The model** is kept in `~/.local/share/furikaerukoto/models/` (or under
-  `$XDG_DATA_HOME`). "remove" on the settings page deletes it and turns the feature off.
-  Uninstalling the package leaves it there.
+- [User guide](docs/guide.md): settings, saving by voice, Bluetooth headsets, troubleshooting
+- [D-Bus API](docs/dbus.md)
+- [Architecture decisions](docs/adr/)
+- [Dependencies](docs/dependencies.md)
 
-### No video encoder in your GPU?
-
-Some GPUs only decode video, for example the Radeon RX 6500 XT; on NVIDIA cards the
-VA-API driver does. Recording then stops with an error that says so. You can encode on
-the CPU instead ([ADR 0023](docs/adr/0023-optional-software-encoding.md)):
-
-1. Install `gst-plugins-ugly` (Arch) or `gstreamer1.0-plugins-ugly` (Debian).
-2. Choose "CPU" as the encoder on the settings page, or set `encoder = "software"` under
-   `[video]`. It never switches by itself.
-
-It costs game performance all the time while recording: about one and a half cores at
-1080p60 on an i5-13600K. Set `resolution` to `"1920x1080"` or less; at 1440p60 that CPU
-could not keep up once other programs kept it busy. When it falls behind, clips have fewer
-frames, but picture and sound stay together. Clips are always H.264.
-
-## Layout
+## Development
 
 | Path | Purpose |
 |---|---|
-| `crates/core` | Pure logic: ring buffer, clip selection, sync model, config. No I/O. |
-| `crates/capture` | GStreamer capture, encode and remux pipelines; portals |
-| `crates/daemon` | systemd user service, D-Bus API, notifications |
-| `crates/cli` | `furikaerukoto` command-line client |
-| `crates/ui` | Qt Quick window: clip library, settings, save popup (ADR 0008) |
-| `data/` | `.desktop`, systemd unit and D-Bus service templates |
-| `packaging/` | Arch PKGBUILD, Debian build script |
-| `docs/` | [Brief](docs/initial-brief.md), [ADRs](docs/adr/), [D-Bus API and behaviour](docs/dbus.md), [backlog](docs/backlog.md), [dependencies](docs/dependencies.md), [v0.1 handover](docs/handover-v0.1.md) |
+| `crates/core` | Ring buffer, clip selection, sync model, config. No I/O. |
+| `crates/capture` | GStreamer pipelines and portals |
+| `crates/daemon` | Background service, D-Bus API, notifications |
+| `crates/cli` | The `furikaerukoto` command |
+| `crates/ui` | Qt Quick app: tray, window, save popup |
 
-## Development
+Building needs the Rust version in `rust-toolchain.toml`, GStreamer and Qt 6
+([package names](docs/dependencies.md#system-packages)).
 
 ```bash
 cargo fmt --check
@@ -257,11 +156,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Tests use `videotestsrc`, `audiotestsrc` and software encoders (`x265enc` and
-`openh264enc` from gst-plugins-bad, `x264enc` from gst-plugins-ugly), and run their own `dbus-daemon`: no portal, GPU or
-session bus is needed. The workspace includes the UI, so building it needs Qt 6. See
-[docs/dbus.md](docs/dbus.md#trying-it) for running a development build.
+The tests need no GPU, portal or session bus, but do need the software encoders in
+`gst-plugins-bad` and `gst-plugins-ugly`, and `dbus-daemon`. To run a development build, see
+[docs/dbus.md](docs/dbus.md#trying-it).
+
+Found a bug? [Open an issue](https://github.com/Koto-Factory/furikaerukoto/issues) with your
+desktop, GPU and the output of `furikaerukoto status`.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+[GPL-3.0-or-later](LICENSE). The bundled fonts are under the
+[SIL Open Font License](crates/ui/fonts/OFL.txt).
