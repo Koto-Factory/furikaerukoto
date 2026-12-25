@@ -69,12 +69,9 @@ treat the 84 ms remux figure as the reference.
   monitor unplug stops PipeWire frames for more than 10 s, the stall watchdog puts the
   daemon in `error`. ADR 0006 says there is no automatic retry, so you have to restart
   the unit. If this happens in practice, ADR 0006 needs revisiting.
-- **Audio edge cases (#62):**
-  - With no microphone at all, capture may fail to start.
-  - A Bluetooth headset as default input is switched to its low-quality headset profile.
-  - A long gap is filled in one burst.
-- **An audio source error stops all capture** (ADR 0006, by design; restart the unit).
-  Making it non-fatal was tried in #59 and reverted; it needs an ADR (noted on #62).
+- **Audio edge cases (#62):** fixed by ADR 0019: audio no longer stops video, and a
+  Bluetooth microphone is opt-in. What is left is under "Known limits" in
+  [dbus.md](dbus.md#audio-tracks).
 - **UI (#60):**
   - A hung (not dead) daemon freezes the window's state.
   - An unparsable reply makes the window re-read about once a second.
