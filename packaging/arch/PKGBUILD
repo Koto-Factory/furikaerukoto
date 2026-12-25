@@ -30,7 +30,10 @@ depends=(
   'wayland'
 )
 makedepends=('cargo' 'git')
-optdepends=('layer-shell-qt: save popup over games (KDE, Hyprland, Sway)')
+optdepends=(
+  'gst-plugins-ugly: encoding on the CPU, for GPUs without a video encoder'
+  'layer-shell-qt: save popup over games (KDE, Hyprland, Sway)'
+)
 provides=("$_name")
 conflicts=("$_name")
 install="$_name.install"
