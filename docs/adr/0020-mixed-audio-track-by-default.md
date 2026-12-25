@@ -3,7 +3,8 @@
 - **Status:** Accepted
 - **Date:** 2026-12-25
 - **Issue:** #98
-- **Amends:** 0003 (tracks), 0007 (track order and titles)
+- **Amends:** 0003 (tracks), 0007 (track order and titles), 0022 (where audio is
+  metered)
 
 ## Context
 
@@ -44,6 +45,8 @@ Facts that bear on it:
 - A source that delivers nothing counts as silence. It must neither mute nor
   hold up the other.
 - With only one source on, there is no mixer: the pipeline is today's.
+- The "now" tab keeps a waveform per source: with a mixer, ADR 0022's levels are
+  taken from each source in front of the mixer, not in front of the encoder.
 
 ### Titles
 - A track from the mixer is titled **"Mixed"**. A track with a single source

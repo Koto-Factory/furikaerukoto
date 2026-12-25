@@ -8,9 +8,10 @@
 //! The window runs in its own process, `--window`, started by the app
 //! (ADR 0015).
 //!
-//! `--demo` fills the library with sample clips, `--demo-popup` shows a
-//! preview of the save popup, `--screenshot PATH` saves what the window
-//! shows as a PNG and quits. These run the window alone, without the app.
+//! `--demo` fills the "now" tab and the library with samples, `--demo-popup`
+//! shows a preview of the save popup, `--screenshot PATH` saves what the
+//! window shows as a PNG and quits, `--tab now|clips|settings` picks the tab
+//! shown first. These run the window alone, without the app.
 
 #![warn(clippy::pedantic)]
 
@@ -28,7 +29,10 @@ mod follow;
 mod launch;
 mod library;
 mod library_bridge;
+mod live;
 mod model;
+mod now;
+mod now_bridge;
 mod popup;
 mod popup_bridge;
 mod popup_host;
@@ -61,7 +65,7 @@ fn main() {
         Ok(mode) => mode,
         Err(arg) => {
             eprintln!(
-                "furikaerukoto-ui: unknown argument {arg:?} (known: --background, --window, --demo, --demo-popup, --screenshot PATH)"
+                "furikaerukoto-ui: unknown argument {arg:?} (known: --background, --window, --demo, --demo-popup, --tab now|clips|settings, --screenshot PATH)"
             );
             std::process::exit(2);
         }
@@ -130,6 +134,9 @@ fn main() {
                 QString::from("screenshotPath"),
                 QVariant::from(&QString::from(path.as_str())),
             );
+        }
+        if role == Role::Window {
+            props.insert(QString::from("currentTab"), QVariant::from(&mode.tab));
         }
         if let Role::App { show_window } = role {
             props.insert(QString::from("showWindow"), QVariant::from(&show_window));

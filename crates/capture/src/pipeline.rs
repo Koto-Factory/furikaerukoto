@@ -146,6 +146,12 @@ pub fn audio_sink(i: usize) -> String {
     format!("audio{i}")
 }
 
+/// Name of audio track `i`'s encoder.
+#[must_use]
+pub fn audio_encoder(i: usize) -> String {
+    format!("aenc{i}")
+}
+
 /// Name of the bin of audio source `i` (ADR 0021): source to `appsink`, or
 /// up to the mixer (ADR 0020).
 #[must_use]
@@ -318,7 +324,8 @@ const AUDIO_NORMALISE: &str = "audioconvert ! audioresample ! audio/x-raw,rate=4
 /// AAC encoder of track `i` to its `appsink`.
 fn audio_encode(i: usize) -> String {
     format!(
-        "avenc_aac name=aenc{i} bitrate={AAC_BITRATE} ! aacparse ! appsink name={} sync=false",
+        "avenc_aac name={} bitrate={AAC_BITRATE} ! aacparse ! appsink name={} sync=false",
+        audio_encoder(i),
         audio_sink(i)
     )
 }

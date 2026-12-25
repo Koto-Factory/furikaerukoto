@@ -257,10 +257,20 @@ Item {
                 SwitchRow {
                     width: parent.width
                     text: "Microphone"
-                    note: "On its own track. A Bluetooth headset switches to its low-quality mode."
+                    note: "Your default input, on its own track."
                     active: settings.microphone
                     error: page.errorOf("audio.microphone")
                     onSwitched: on => settings.setSwitch("audio.microphone", on)
+                }
+                SwitchRow {
+                    width: parent.width
+                    // Changes nothing while the microphone is off (ADR 0021).
+                    enabled: settings.microphone
+                    text: "Bluetooth microphone"
+                    note: "Also records a Bluetooth headset's microphone, which lowers the headset's sound quality. If this is off, clips leave out your voice while you use one."
+                    active: settings.bluetoothMicrophone
+                    error: page.errorOf("audio.bluetooth_microphone")
+                    onSwitched: on => settings.setSwitch("audio.bluetooth_microphone", on)
                 }
             }
 

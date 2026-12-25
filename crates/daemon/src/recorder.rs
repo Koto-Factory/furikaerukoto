@@ -19,12 +19,12 @@ use furikaerukoto_capture::audio_devices;
 use furikaerukoto_capture::pipeline::{AudioSource, Encoder, PipelineSpec, VideoSource};
 use furikaerukoto_capture::portal::{self, ScreenCast};
 use furikaerukoto_capture::remux::{self, Clip};
-use furikaerukoto_capture::session::Capture;
+use furikaerukoto_capture::session::{Capture, Stream};
 use furikaerukoto_core::audio_plan;
 use furikaerukoto_core::config::{AudioConfig, AudioTracks, Codec, Config, Resolution};
 use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
-use furikaerukoto_core::recorder::{Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::{State, Status};
 
 use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
@@ -394,8 +394,12 @@ impl Recorder for CaptureRecorder {
     }
 
     fn save(&self) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
+        self.save_last(Duration::MAX)
+    }
+
+    fn save_last(&self, span: Duration) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
         let time = local_now();
-        let prepared = self.snapshot();
+        let prepared = self.snapshot(span);
         let saves = Arc::clone(&self.shared.saves);
         async move {
             let (clip, dir) = prepared?;
@@ -405,6 +409,37 @@ impl Recorder for CaptureRecorder {
             })
             .await
         }
+    }
+
+    fn live_buffer(&self) -> Option<LiveBuffer> {
+        // Held to the end instead of cloning the capture out: the last
+        // reference must be dropped by the teardown, which then trims (#82).
+        let inner = lock(&self.shared.inner);
+        if inner.lifecycle.status().state() != State::Recording {
+            return None;
+        }
+        let capture = inner.capture.as_ref()?;
+        let window = lock(&capture.buffer()).config().window;
+        let spec = capture.spec();
+        let size = capture.caps(Stream::Video).and_then(|caps| {
+            let s = caps.structure(0)?;
+            let side = |name| u32::try_from(s.get::<i32>(name).ok()?).ok();
+            Some((side("width")?, side("height")?))
+        });
+        Some(LiveBuffer {
+            window: Duration::from_nanos(window),
+            codec: if spec.encoder.is_h264() {
+                Codec::H264
+            } else {
+                Codec::Hevc
+            },
+            size,
+            framerate: spec.fps,
+            clip_dir: inner.clip_dir.clone(),
+            levels: capture
+                .running_time()
+                .map_or_default(|now| capture.levels(now)),
+        })
     }
 
     fn start(&self) {
@@ -424,9 +459,9 @@ impl Recorder for CaptureRecorder {
 }
 
 impl CaptureRecorder {
-    /// Takes the clip at this moment, so the save covers the time of the
-    /// request, not of the write.
-    fn snapshot(&self) -> Result<(Clip, PathBuf), SaveError> {
+    /// Takes the clip of the last `span` at this moment, so the save covers
+    /// the time of the request, not of the write.
+    fn snapshot(&self, span: Duration) -> Result<(Clip, PathBuf), SaveError> {
         let (prepared, teardown) = {
             let mut inner = lock(&self.shared.inner);
             let teardown = check_capture(&mut inner);
@@ -444,7 +479,7 @@ impl CaptureRecorder {
             .running_time()
             .ok_or_else(|| SaveError::Failed("the capture pipeline has no clock".into()))?;
         let clip = capture
-            .snapshot(now)
+            .snapshot_last(now, u64::try_from(span.as_nanos()).unwrap_or(u64::MAX))
             .map_err(|e| SaveError::Failed(e.to_string()))?;
         Ok((clip, dir))
     }

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use furikaerukoto_core::levels::Levels;
 use furikaerukoto_core::packet::Nanos;
 use furikaerukoto_core::replay::{ReplayBuffer, ReplayConfig};
 
@@ -12,10 +13,11 @@ use crate::audio_branch::AudioBranch;
 use crate::gst;
 use crate::gst::prelude::*;
 use crate::gst_app;
+use crate::levels::Meters;
 use crate::packet::{GstPayload, sample_to_packet};
 use crate::pipeline::{
-    AudioRole, MIX_BIN, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_out, audio_sink,
-    describe,
+    AudioRole, MIX_BIN, PipelineSpec, VIDEO_SINK, VideoSource, audio_bin, audio_encoder, audio_out,
+    audio_sink, describe,
 };
 use crate::remux::{Clip, Track};
 
@@ -95,6 +97,7 @@ impl Capture {
             error: Mutex::new(None),
             last_video: Mutex::new(None),
             started: Mutex::new(Instant::now()),
+            meters: Meters::default(),
         });
         let (pipeline, audio) = build(&spec, &shared)?;
         play(&pipeline, &audio, &shared)?;
@@ -105,6 +108,24 @@ impl Capture {
             shared,
             stall_timeout: STALL_TIMEOUT,
         })
+    }
+
+    /// What the pipeline was built from.
+    #[must_use]
+    pub fn spec(&self) -> &PipelineSpec {
+        &self.spec
+    }
+
+    /// Loudness of the audio in the buffer at `now` (running time), at most
+    /// the configured window. Empty while there is no video.
+    #[must_use]
+    pub fn levels(&self, now: Nanos) -> Levels {
+        let start = {
+            let buffer = lock(&self.shared.buffer);
+            let window = now.saturating_sub(buffer.config().window);
+            buffer.video().first_pts().map(|pts| pts.max(window))
+        };
+        start.map_or_else(Levels::default, |start| self.shared.meters.read(start, now))
     }
 
     /// The ring buffer.
@@ -178,9 +199,19 @@ impl Capture {
     /// # Errors
     /// [`SnapshotError`] if there is nothing to save yet.
     pub fn snapshot(&self, now: Nanos) -> Result<Clip, SnapshotError> {
+        self.snapshot_last(now, Nanos::MAX)
+    }
+
+    /// [`Capture::snapshot`] of the last `span` only (ADR 0022).
+    ///
+    /// # Errors
+    /// As [`Capture::snapshot`].
+    pub fn snapshot_last(&self, now: Nanos, span: Nanos) -> Result<Clip, SnapshotError> {
         let (selection, video, audio) = {
             let buffer = lock(&self.shared.buffer);
-            let selection = buffer.select(now).map_err(|_| SnapshotError::NoVideo)?;
+            let selection = buffer
+                .select_last(now, span)
+                .map_err(|_| SnapshotError::NoVideo)?;
             let video: Vec<_> = selection
                 .video
                 .clone()
@@ -287,6 +318,8 @@ struct Shared {
     last_video: Mutex<Option<Instant>>,
     /// When the pipeline was (re)started.
     started: Mutex<Instant>,
+    /// Loudness of the audio tracks (ADR 0022).
+    meters: Meters,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -322,6 +355,16 @@ fn build(
     let mut audio = Vec::new();
     for (i, source) in spec.audio.iter().enumerate() {
         audio.push(branch(&audio_bin(i), source.role())?);
+        // Per source, so a mix keeps a waveform for each (ADR 0020, 0022).
+        let metered = if spec.mixes() {
+            audio_out(i)
+        } else {
+            audio_encoder(i)
+        };
+        if let Some(element) = pipeline.by_name(&metered) {
+            let window = lock(&shared.buffer).config().window;
+            shared.meters.attach(&element, source.role(), window);
+        }
     }
     if spec.mixes() {
         let mixer = branch(MIX_BIN, AudioRole::Mixed)?;
@@ -644,6 +687,83 @@ mod tests {
             let element = capture.pipeline.by_name(name).unwrap();
             assert_eq!(element.base_time(), base, "{name}");
         }
+    }
+
+    #[test]
+    fn levels_follow_the_buffer_by_role() {
+        let capture = Capture::start(spec(2), config()).unwrap();
+        sleep(Duration::from_millis(2200));
+        let now = capture.running_time().unwrap();
+        let levels = capture.levels(now);
+        let first = capture.buffer().lock().unwrap().video().first_pts();
+        assert_eq!(levels.first, first.unwrap() / (SECOND / 10));
+        let roles: Vec<_> = levels.tracks.iter().map(|t| t.0).collect();
+        assert_eq!(roles, ["system", "microphone"]);
+        for (role, track) in &levels.tracks {
+            let buckets = now / (SECOND / 10) + 1 - levels.first;
+            assert_eq!(track.len() as u64, buckets, "{role}");
+            // audiotestsrc's sine is at 0.8 of full scale (-1.9 dB); the
+            // newest buckets may still be on their way.
+            let settled = &track[1..track.len() - 5];
+            assert!(settled.iter().all(|&l| l > 235), "{role}: {track:?}");
+        }
+    }
+
+    #[test]
+    fn levels_show_silence_where_it_was_silent() {
+        // audiotestsrc's ticks: a 10 ms beep every 500 ms, silence between.
+        let mut s = spec(1);
+        s.audio = vec![AudioSource::Test {
+            freq: 440,
+            role: AudioRole::Microphone,
+        }];
+        let capture = Capture::start(s, config()).unwrap();
+        let source = capture.pipeline.by_name("asrc0").unwrap();
+        source.set_property_from_str("wave", "ticks");
+        source.set_property("tick-interval", SECOND / 2);
+        source.set_property("sine-periods-per-tick", 4_u32);
+        sleep(Duration::from_millis(3200));
+        let levels = capture.levels(capture.running_time().unwrap());
+        assert_eq!(levels.tracks.len(), 1);
+        let (role, track) = &levels.tracks[0];
+        assert_eq!(*role, "microphone");
+        let settled = &track[5..track.len() - 5];
+        let loud = settled.iter().filter(|&&l| l > 200).count();
+        let silent = settled.iter().filter(|&&l| l == 0).count();
+        assert!((3..=10).contains(&loud), "{track:?}");
+        assert!(silent >= settled.len() / 2, "{track:?}");
+    }
+
+    #[test]
+    fn no_audio_has_no_levels_and_a_restart_forgets_them() {
+        let capture = Capture::start(spec(0), config()).unwrap();
+        sleep(Duration::from_millis(600));
+        assert!(capture.levels(SECOND).tracks.is_empty());
+
+        let mut capture = Capture::start(spec(1), config()).unwrap();
+        sleep(Duration::from_millis(1500));
+        assert!(!capture.levels(SECOND).tracks.is_empty());
+        capture.restart().unwrap();
+        let now = capture.running_time().unwrap();
+        let held = capture.levels(now).tracks.first().map_or(0, |t| t.1.len());
+        assert!(held < 5, "{held} buckets right after a restart");
+    }
+
+    #[test]
+    fn snapshot_last_keeps_whole_gops_of_the_span() {
+        let capture = Capture::start(spec(1), config()).unwrap();
+        sleep(Duration::from_millis(4500));
+        let now = capture.running_time().unwrap();
+        let clip = capture.snapshot_last(now, 2 * SECOND).unwrap();
+        let first = &clip.video.packets[0];
+        assert!(first.keyframe);
+        assert!(first.pts <= now - 2 * SECOND && first.pts > now - 3 * SECOND - SECOND / 10);
+        let all = capture.snapshot(now).unwrap();
+        assert!(all.video.packets.len() > clip.video.packets.len());
+        assert_eq!(
+            clip.system.unwrap().packets[0].pts / SECOND,
+            first.pts / SECOND
+        );
     }
 
     #[test]
@@ -1112,6 +1232,25 @@ mod tests {
         // The part before is kept; no silence is recorded after it.
         let end = mixed_clip(&capture).packets.last().unwrap().end();
         assert!(end < 2 * SECOND, "ends at {end}");
+    }
+
+    #[test]
+    fn mix_has_levels_for_each_source() {
+        let capture = Capture::start(
+            mixed_with("audiotestsrc is-live=true wave=silence"),
+            config(),
+        )
+        .unwrap();
+        sleep(Duration::from_millis(2000));
+        let levels = capture.levels(capture.running_time().unwrap());
+        let roles: Vec<_> = levels.tracks.iter().map(|t| t.0).collect();
+        assert_eq!(roles, ["system", "microphone"]);
+        let settled = |i: usize| {
+            let track = &levels.tracks[i].1;
+            track[5..track.len() - 5].to_vec()
+        };
+        assert!(settled(0).iter().all(|&l| l > 235), "{levels:?}");
+        assert!(settled(1).iter().all(|&l| l == 0), "{levels:?}");
     }
 
     #[test]
