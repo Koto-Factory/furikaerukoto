@@ -28,6 +28,8 @@ Package names for Arch are in [docs/dependencies.md](docs/dependencies.md).
 
 ## Install
 
+### Arch
+
 Arch Linux and derivatives (CachyOS, EndeavourOS, …). From a clone of this repository:
 
 ```bash
@@ -41,6 +43,25 @@ file, the app icon, the systemd user unit and the D-Bus service ([ADR 0010](docs
 `makepkg -s` installs the build dependencies; with `rustup` instead of the `rust`
 package, use `makepkg -si --nodeps` after installing the runtime dependencies
 yourself. To update, pull and run `makepkg -si` again.
+
+### Debian
+
+There is no repository yet, only a script that builds a `.deb` from the committed state
+of your checkout. On any system with Docker:
+
+```bash
+packaging/debian/build-deb.sh --docker debian:sid
+```
+
+On Debian itself, run it without `--docker`; it names the build dependencies that are
+missing. The package lands in `target/debian/<codename>/`; install it with
+`sudo apt install ./<file>.deb`. Build for the release you run: a package needs at least
+the library versions it was built with, and one built on sid needs exactly that Qt
+version, so rebuild it after a Qt update.
+
+On Debian 13 (trixie), use `--docker debian:trixie`.
+
+### First start
 
 **Coming from `scripts/install-user.sh`?** Remove the old install first, because files in
 `~/.local` override the package's:
@@ -79,7 +100,7 @@ state and clips are kept; the portal permission, the KDE shortcut entry and the
 autostart entry stay too, which does nothing without the program):
 
 ```bash
-sudo pacman -R furikaerukoto-git
+sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
 ```
 
 ## Usage
@@ -182,6 +203,7 @@ puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 | `crates/cli` | `furikaerukoto` command-line client |
 | `crates/ui` | Qt Quick window: clip library, settings, save popup (ADR 0008) |
 | `data/` | `.desktop`, systemd unit and D-Bus service templates |
+| `packaging/` | Arch PKGBUILD, Debian build script |
 | `docs/` | [Brief](docs/initial-brief.md), [ADRs](docs/adr/), [D-Bus API and behaviour](docs/dbus.md), [backlog](docs/backlog.md), [dependencies](docs/dependencies.md), [v0.1 handover](docs/handover-v0.1.md) |
 
 ## Development
