@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crate::config::Codec;
 use crate::levels::Levels;
+use crate::source::Source;
 use crate::status::{Changes, Status};
 use crate::wake_phrase::Listening;
 
@@ -26,6 +27,8 @@ pub struct RecorderStatus {
     /// The model it is listened for with (`WakePhraseModel`); empty unless
     /// listening.
     pub wake_phrase_model: String,
+    /// What is recorded (`Source`); `None` unless recording.
+    pub source: Option<Source>,
 }
 
 impl RecorderStatus {
@@ -39,6 +42,7 @@ impl RecorderStatus {
             buffered_bytes: self.buffered_bytes != newer.buffered_bytes,
             wake_phrase: self.wake_phrase != newer.wake_phrase,
             wake_phrase_model: self.wake_phrase_model != newer.wake_phrase_model,
+            source: self.source != newer.source,
         }
     }
 }
@@ -107,6 +111,16 @@ pub trait Recorder: Send + Sync + 'static {
     /// right away. A no-op while idle. The pipeline is torn down in the
     /// background.
     fn stop(&self);
+
+    /// Lets the user pick another screen (ADR 0029) and records it, with an
+    /// empty buffer. Blocks until the picker has closed and the new
+    /// recording has started or failed, so call it on a thread of its own.
+    /// A no-op while a picker is open or a start is under way.
+    ///
+    /// # Errors
+    /// Why the picker could not be shown. Cancelling it is not an error, and
+    /// a recording that fails to start is reported by the state.
+    fn change_source(&self) -> Result<(), String>;
 }
 
 #[cfg(test)]
@@ -177,6 +191,33 @@ mod tests {
                 ..Changes::default()
             }
         );
+    }
+
+    #[test]
+    fn another_source_is_a_change() {
+        let source = |x| {
+            Some(Source {
+                position: Some((x, 0)),
+                ..Source::default()
+            })
+        };
+        let a = RecorderStatus {
+            source: source(0),
+            ..RecorderStatus::default()
+        };
+        let b = RecorderStatus {
+            source: source(1920),
+            ..a.clone()
+        };
+        let changes = a.changes(&b);
+        assert_eq!(
+            changes,
+            Changes {
+                source: true,
+                ..Changes::default()
+            }
+        );
+        assert!(changes.any());
     }
 
     #[test]

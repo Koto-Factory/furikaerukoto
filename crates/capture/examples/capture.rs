@@ -92,7 +92,7 @@ fn main() {
     let cast = open_screencast(token.as_deref()).unwrap_or_else(|e| panic!("{e}"));
     println!(
         "portal: {:?} node {} in {} ms (restore token {})",
-        cast.size,
+        cast.source,
         cast.node,
         t0.elapsed().as_millis(),
         if token.is_some() { "offered" } else { "none" }

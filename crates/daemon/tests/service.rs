@@ -6,12 +6,13 @@ mod support;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use furikaerukoto_core::config::Codec;
 use furikaerukoto_core::levels::Levels;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::Event;
 use furikaerukoto_core::wake_phrase::Listening;
 use furikaerukoto_daemon::{
@@ -34,6 +35,9 @@ trait Furikaerukoto {
     fn live_buffer(&self) -> zbus::Result<HashMap<String, OwnedVariant>>;
     fn start(&self) -> zbus::Result<()>;
     fn stop(&self) -> zbus::Result<()>;
+    fn change_source(&self) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn source(&self) -> zbus::Result<HashMap<String, OwnedVariant>>;
     #[zbus(property)]
     fn state(&self) -> zbus::Result<String>;
     #[zbus(property)]
@@ -50,6 +54,8 @@ trait Furikaerukoto {
     fn clip_saved(&self, path: String) -> zbus::Result<()>;
     #[zbus(signal)]
     fn save_failed(&self, reason: String) -> zbus::Result<()>;
+    #[zbus(signal)]
+    fn source_change_failed(&self, reason: String) -> zbus::Result<()>;
 }
 
 /// A recorder whose snapshot and save result the test sets. `start` and
@@ -63,6 +69,10 @@ struct FakeRecorder {
     live: Mutex<Option<LiveBuffer>>,
     starts: AtomicUsize,
     stops: AtomicUsize,
+    /// What `change_source` waits for: the picker's result.
+    pick: Mutex<Option<mpsc::Receiver<Result<(), String>>>>,
+    /// While a save runs, the screen changes to this one.
+    change_during_save: Mutex<Option<Source>>,
 }
 
 impl FakeRecorder {
@@ -92,6 +102,9 @@ impl Recorder for FakeRecorder {
     }
 
     async fn save(&self) -> Result<PathBuf, SaveError> {
+        if let Some(source) = self.change_during_save.lock().unwrap().take() {
+            self.update(|s| s.source = Some(source));
+        }
         self.save_result
             .lock()
             .unwrap()
@@ -125,6 +138,11 @@ impl Recorder for FakeRecorder {
             s.buffered = Duration::ZERO;
             s.buffered_bytes = 0;
         });
+    }
+
+    fn change_source(&self) -> Result<(), String> {
+        let pick = self.pick.lock().unwrap().take();
+        pick.map_or(Ok(()), |pick| pick.recv().unwrap())
     }
 }
 
@@ -215,6 +233,9 @@ fn introspection_shows_the_interface() {
             r#"<method name="LiveBuffer">"#,
             r#"<method name="Start">"#,
             r#"<method name="Stop">"#,
+            r#"<method name="ChangeSource">"#,
+            r#"<property name="Source" type="a{sv}" access="read""#,
+            r#"<signal name="SourceChangeFailed">"#,
             r#"<property name="State" type="s" access="read""#,
             r#"<property name="BufferedSeconds" type="d" access="read""#,
             r#"<property name="BufferedBytes" type="t" access="read""#,
@@ -668,5 +689,130 @@ fn start_and_stop_never_fail() {
         p.start().await.unwrap();
         p.start().await.unwrap();
         assert_eq!(p.state().await.unwrap(), "idle");
+    });
+}
+
+fn screen(x: i32, name: &str) -> Source {
+    Source {
+        position: Some((x, 0)),
+        size: Some((1920, 1080)),
+        mapping_id: Some(name.into()),
+    }
+}
+
+#[test]
+fn source_describes_the_screen_and_is_empty_without_one() {
+    run(|| async {
+        let recorder = Arc::new(FakeRecorder::recording(1.0, 1));
+        recorder.update(|s| s.source = Some(screen(1920, "DP-2")));
+        let f = Fixture::new(Arc::clone(&recorder)).await;
+        let proxy = f.proxy().await;
+        let source = proxy.source().await.unwrap();
+        assert_eq!(source.len(), 4);
+        assert_eq!(entry::<String>(&source, "type"), "monitor");
+        assert_eq!(entry::<(i32, i32)>(&source, "position"), (1920, 0));
+        assert_eq!(entry::<(i32, i32)>(&source, "size"), (1920, 1080));
+        assert_eq!(entry::<String>(&source, "mapping_id"), "DP-2");
+
+        // A portal that says nothing.
+        recorder.update(|s| s.source = Some(Source::default()));
+        f.refresh::<FakeRecorder>().await;
+        let source = proxy.source().await.unwrap();
+        assert_eq!(source.keys().collect::<Vec<_>>(), ["type"]);
+
+        recorder.update(|s| s.source = None);
+        f.refresh::<FakeRecorder>().await;
+        assert!(proxy.source().await.unwrap().is_empty());
+    });
+}
+
+#[test]
+fn change_source_returns_while_the_picker_is_open_and_reports_a_failure() {
+    run(|| async {
+        let recorder = Arc::new(FakeRecorder::recording(1.0, 1));
+        let (picker, pick) = mpsc::channel();
+        *recorder.pick.lock().unwrap() = Some(pick);
+        let f = Fixture::new(Arc::clone(&recorder)).await;
+        let proxy = f.proxy().await;
+        let mut failures = proxy.receive_source_change_failed().await.unwrap();
+        proxy.change_source().await.unwrap();
+        // The picker is still open, and everything else works.
+        assert_eq!(proxy.state().await.unwrap(), "recording");
+        picker.send(Err("no portal".into())).unwrap();
+        let failure = next(&mut failures).await.unwrap();
+        assert_eq!(failure.args().unwrap().reason, "no portal");
+    });
+}
+
+/// `(member, mapping_id or path)` of the next source change or clip.
+async fn next_source_or_clip(stream: &mut zbus::MessageStream) -> (String, String) {
+    loop {
+        let message = next(stream).await.unwrap().unwrap();
+        let header = message.header();
+        match header.member().map(|m| m.as_str()) {
+            Some("ClipSaved") => {
+                let (path,): (String,) = message.body().deserialize().unwrap();
+                return ("ClipSaved".into(), path);
+            }
+            Some("PropertiesChanged") => {
+                let (_, mut changed, _): (String, HashMap<String, OwnedVariant>, Vec<String>) =
+                    message.body().deserialize().unwrap();
+                if let Some(source) = changed.remove("Source") {
+                    let source = HashMap::<String, OwnedVariant>::try_from(source).unwrap();
+                    return ("Source".into(), entry(&source, "mapping_id"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// ADR 0029: the last `Source` before a `ClipSaved` is the clip's.
+#[test]
+fn a_clip_is_signalled_between_its_own_source_and_the_next() {
+    run(|| async {
+        let recorder = Arc::new(FakeRecorder::recording(1.0, 1));
+        recorder.update(|s| s.source = Some(screen(0, "DP-1")));
+        recorder.will_save(Ok("/clips/old.mp4".into()));
+        let f = Fixture::new(Arc::clone(&recorder)).await;
+        let proxy = f.proxy().await;
+        // Subscribes this client to everything the daemon signals.
+        let _clips = proxy.receive_clip_saved().await.unwrap();
+        let _changes = zbus::fdo::PropertiesProxy::builder(&f.client)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
+            .build()
+            .await
+            .unwrap()
+            .receive_properties_changed()
+            .await
+            .unwrap();
+        let mut stream = zbus::MessageStream::from(&f.client);
+        let expect = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+
+        // The screen changes while the save runs: the clip comes first.
+        *recorder.change_during_save.lock().unwrap() = Some(screen(1920, "DP-2"));
+        proxy.save().await.unwrap();
+        assert_eq!(
+            next_source_or_clip(&mut stream).await,
+            expect("ClipSaved", "/clips/old.mp4")
+        );
+        assert_eq!(
+            next_source_or_clip(&mut stream).await,
+            expect("Source", "DP-2")
+        );
+
+        // It changed just before the save, not signalled yet: it comes first.
+        recorder.update(|s| s.source = Some(screen(0, "DP-3")));
+        recorder.will_save(Ok("/clips/new.mp4".into()));
+        proxy.save().await.unwrap();
+        assert_eq!(
+            next_source_or_clip(&mut stream).await,
+            expect("Source", "DP-3")
+        );
+        assert_eq!(
+            next_source_or_clip(&mut stream).await,
+            expect("ClipSaved", "/clips/new.mp4")
+        );
     });
 }

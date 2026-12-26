@@ -82,6 +82,8 @@ pub struct Changes {
     pub wake_phrase: bool,
     /// `WakePhraseModel` changed.
     pub wake_phrase_model: bool,
+    /// `Source` changed.
+    pub source: bool,
 }
 
 impl Changes {
@@ -94,6 +96,7 @@ impl Changes {
             || self.buffered_bytes
             || self.wake_phrase
             || self.wake_phrase_model
+            || self.source
     }
 }
 

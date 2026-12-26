@@ -5,8 +5,8 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -14,9 +14,10 @@ use common::{TempDir, probe};
 use furikaerukoto_capture::wake_phrase::{Detector, LoadError};
 use furikaerukoto_core::config::{AudioTracks, Codec, Config, EncoderKind, Resolution};
 use furikaerukoto_core::recorder::{Recorder, SaveError};
+use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::State;
 use furikaerukoto_core::wake_phrase::{Listening, Phrase};
-use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
+use furikaerukoto_daemon::recorder::{CaptureRecorder, PickError, Picked, Setup, Sources};
 
 const TEST_SOURCES: Sources = Sources::Test {
     width: 320,
@@ -634,4 +635,136 @@ fn the_chosen_phrase_is_listened_for_and_reported() {
     assert_eq!(recorder.status().wake_phrase_model, "video_aufzeichnen");
     recorder.stop_and_wait();
     assert_eq!(recorder.status().wake_phrase_model, "");
+}
+
+/// A picker that shows a screen at `x`, as test sources can't.
+fn screen_at(x: i32) -> Source {
+    Source {
+        position: Some((x, 0)),
+        size: Some((320, 180)),
+        mapping_id: Some(format!("SCREEN-{x}")),
+    }
+}
+
+/// Answers an open picker.
+type Answer = mpsc::Sender<Result<Picked, PickError>>;
+/// A running `change_source`.
+type Changing = std::thread::JoinHandle<Result<(), String>>;
+
+/// `change_source` on a thread of its own, with a picker the test answers.
+fn open_picker(recorder: &CaptureRecorder) -> (Answer, Changing) {
+    let (answer, answers) = mpsc::channel();
+    let (shown, wait_shown) = mpsc::channel();
+    let answers = Mutex::new(answers);
+    recorder.pick_with(move || {
+        shown.send(()).unwrap();
+        answers.lock().unwrap().recv().unwrap()
+    });
+    let changing = recorder.clone();
+    let thread = std::thread::spawn(move || changing.change_source());
+    wait_shown.recv_timeout(Duration::from_secs(5)).unwrap();
+    (answer, thread)
+}
+
+fn picked(x: i32) -> Result<Picked, PickError> {
+    Ok(Picked {
+        cast: None,
+        source: screen_at(x),
+    })
+}
+
+#[test]
+fn a_picked_screen_is_recorded_with_an_empty_buffer() {
+    let dir = TempDir::new("daemon-recorder-change");
+    let recorder = started(small_config(), dir.path());
+    assert_eq!(recorder.status().source, Some(Source::default()));
+    wait_for_buffer(&recorder, 3.0);
+
+    let (answer, change) = open_picker(&recorder);
+    // Recording goes on while the picker is open, and saves work.
+    assert_eq!(recorder.status().status.state(), State::Recording);
+    save(&recorder).unwrap();
+    assert!(recorder.status().buffered.as_secs_f64() >= 3.0);
+
+    answer.send(picked(1920)).unwrap();
+    assert_eq!(change.join().unwrap(), Ok(()));
+    let status = recorder.status();
+    assert_eq!(status.status.state(), State::Recording);
+    assert_eq!(status.source, Some(screen_at(1920)));
+    assert!(status.buffered.as_secs_f64() < 2.0, "{status:?}");
+    wait_for_buffer(&recorder, 1.0);
+    save(&recorder).unwrap();
+
+    recorder.stop();
+    assert_eq!(recorder.status().source, None);
+}
+
+#[test]
+fn a_cancelled_picker_changes_nothing() {
+    let dir = TempDir::new("daemon-recorder-change-cancel");
+    let recorder = started(small_config(), dir.path());
+    wait_for_buffer(&recorder, 2.0);
+    let (answer, change) = open_picker(&recorder);
+    answer.send(Err(PickError::Cancelled)).unwrap();
+    assert_eq!(change.join().unwrap(), Ok(()));
+    let status = recorder.status();
+    assert_eq!(status.status.state(), State::Recording);
+    assert_eq!(status.source, Some(Source::default()));
+    assert!(status.buffered.as_secs_f64() >= 2.0, "the buffer survives");
+}
+
+#[test]
+fn a_picker_that_fails_says_why_and_the_recording_goes_on() {
+    let dir = TempDir::new("daemon-recorder-change-fail");
+    let recorder = started(small_config(), dir.path());
+    recorder.pick_with(|| Err(PickError::Failed("no portal".into())));
+    assert_eq!(recorder.change_source(), Err("no portal".into()));
+    recorder.pick_with(|| panic!("a bug"));
+    assert_eq!(recorder.change_source(), Err("it crashed: a bug".into()));
+    assert_eq!(recorder.status().status.state(), State::Recording);
+    // Neither left the picker marked as open.
+    recorder.pick_with(|| picked(7));
+    assert_eq!(recorder.change_source(), Ok(()));
+    assert_eq!(recorder.status().source, Some(screen_at(7)));
+}
+
+/// The old recording is not given up for one that can't start.
+#[test]
+fn an_invalid_config_fails_the_change_before_the_picker_shows() {
+    let dir = TempDir::new("daemon-recorder-change-config");
+    let good = setup(small_config(), dir.path(), TEST_SOURCES);
+    let calls = AtomicUsize::new(0);
+    let recorder = CaptureRecorder::new(move || match calls.fetch_add(1, Ordering::SeqCst) {
+        0 => Ok(good.clone()),
+        _ => Err("invalid config".into()),
+    });
+    recorder.start_and_wait();
+    recorder.pick_with(|| panic!("must not show"));
+    assert_eq!(recorder.change_source(), Err("invalid config".into()));
+    assert_eq!(recorder.status().status.state(), State::Recording);
+}
+
+#[test]
+fn a_picked_screen_starts_an_idle_recorder() {
+    let dir = TempDir::new("daemon-recorder-change-idle");
+    let recorder = recorder_for(setup(small_config(), dir.path(), TEST_SOURCES));
+    let (answer, change) = open_picker(&recorder);
+    assert_eq!(recorder.status().status.state(), State::Idle);
+    answer.send(picked(5)).unwrap();
+    change.join().unwrap().unwrap();
+    assert_eq!(recorder.status().status.state(), State::Recording);
+    assert_eq!(recorder.status().source, Some(screen_at(5)));
+}
+
+#[test]
+fn a_stop_while_the_picker_is_open_wins() {
+    let dir = TempDir::new("daemon-recorder-change-stop");
+    let recorder = started(small_config(), dir.path());
+    let (answer, change) = open_picker(&recorder);
+    recorder.stop();
+    answer.send(picked(1920)).unwrap();
+    assert_eq!(change.join().unwrap(), Ok(()));
+    let status = recorder.status();
+    assert_eq!(status.status.state(), State::Idle);
+    assert_eq!(status.source, None);
 }

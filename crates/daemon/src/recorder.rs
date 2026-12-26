@@ -3,7 +3,8 @@
 //!
 //! Capture starts at launch (ADR 0006) and can be stopped and started again
 //! (ADR 0014): every start reads the setup again (config, clip directory)
-//! and opens a new screen cast. A failure leaves the recorder in `error`
+//! and opens a new screen cast. Another screen can be picked while the old
+//! one is still recorded (ADR 0029). A failure leaves the recorder in `error`
 //! with the reason until the next start.
 
 use std::future::{Future, poll_fn};
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use furikaerukoto_capture::audio_devices;
 use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
-use furikaerukoto_capture::portal::{self, ScreenCast};
+use furikaerukoto_capture::portal::{self, PortalError, ScreenCast};
 use furikaerukoto_capture::remux::{self, Clip};
 use furikaerukoto_capture::session::{Capture, Stream};
 use furikaerukoto_capture::wake_phrase::{Detector, Listener, LoadError};
@@ -25,9 +26,10 @@ use furikaerukoto_core::audio_plan::{self, AudioPlan};
 use furikaerukoto_core::config::{
     AudioConfig, AudioTracks, Codec, Config, EncoderKind, Resolution,
 };
-use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
+use furikaerukoto_core::lifecycle::{Change, Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::{State, Status};
 use furikaerukoto_core::wake_phrase::{Listening, Phrase};
 
@@ -124,6 +126,38 @@ type SetupFn = dyn Fn() -> Result<Setup, String> + Send + Sync;
 /// with test sources).
 type StartedFn = dyn Fn(Option<portal::Registered>) + Send + Sync;
 
+/// A screen the user picked (ADR 0029).
+pub struct Picked {
+    /// Its open screen cast; none with test sources.
+    pub cast: Option<ScreenCast>,
+    /// What it shows.
+    pub source: Source,
+}
+
+/// Why no screen was picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickError {
+    /// The user closed the picker.
+    Cancelled,
+    /// The picker could not be shown, and why.
+    Failed(String),
+}
+
+/// Shows the picker and waits for the user.
+type PickFn = dyn Fn() -> Result<Picked, PickError> + Send + Sync;
+
+/// The portal's picker. Without a restore token it always shows.
+fn pick_with_portal() -> Result<Picked, PickError> {
+    match portal::open_screencast(None) {
+        Ok(cast) => Ok(Picked {
+            source: cast.source.clone(),
+            cast: Some(cast),
+        }),
+        Err(PortalError::Cancelled) => Err(PickError::Cancelled),
+        Err(e) => Err(PickError::Failed(e.to_string())),
+    }
+}
+
 /// Makes a detector for one start.
 type MakeDetector = dyn Fn(Phrase) -> Result<Box<dyn Detector>, LoadError> + Send + Sync;
 
@@ -147,6 +181,7 @@ struct Shared {
     setup: Box<SetupFn>,
     started: Mutex<Option<Arc<StartedFn>>>,
     wake: Mutex<Option<WakeHooks>>,
+    pick: Mutex<Arc<PickFn>>,
 }
 
 #[derive(Default)]
@@ -156,6 +191,8 @@ struct Inner {
     clip_dir: PathBuf,
     /// Kept open while capturing: closing it ends the stream.
     cast: Option<ScreenCast>,
+    /// What the running capture shows.
+    source: Source,
     wake: Wake,
 }
 
@@ -205,6 +242,7 @@ impl CaptureRecorder {
                 setup: Box::new(setup),
                 started: Mutex::new(None),
                 wake: Mutex::new(None),
+                pick: Mutex::new(Arc::new(pick_with_portal)),
             }),
         }
     }
@@ -231,12 +269,18 @@ impl CaptureRecorder {
         });
     }
 
+    /// How [`Recorder::change_source`] lets the user pick a screen, instead
+    /// of the portal's picker. For tests.
+    pub fn pick_with(&self, pick: impl Fn() -> Result<Picked, PickError> + Send + Sync + 'static) {
+        *lock(&self.shared.pick) = Arc::new(pick);
+    }
+
     /// Like [`Recorder::start`], but runs the start on this thread and
     /// returns when it has finished (or failed). Blocks while the portal
     /// dialog is open.
     pub fn start_and_wait(&self) {
         if let Some(ticket) = self.request_start() {
-            self.run_start(ticket);
+            self.run_start(ticket, None);
         }
     }
 
@@ -264,33 +308,32 @@ impl CaptureRecorder {
         ticket
     }
 
-    /// Runs the start for `ticket`. A panic in it (a bug) fails the start
+    /// Runs the start for `ticket`, on the `picked` screen or the stored
+    /// one. A panic in it (a bug) fails the start
     /// with its message instead of leaving the recorder `starting`.
-    fn run_start(&self, ticket: Ticket) {
-        let run = std::panic::AssertUnwindSafe(|| self.try_start(ticket));
-        if let Err(panic) = std::panic::catch_unwind(run) {
-            let message = panic
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_owned())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".to_owned());
+    fn run_start(&self, ticket: Ticket, picked: Option<Picked>) {
+        if let Err(message) = catch_panic(|| self.try_start(ticket, picked)) {
             self.start_failed(ticket, &format!("the start crashed: {message}"));
         }
     }
 
     /// Reads the setup, opens the sources and finishes the start for
     /// `ticket`. A start that a stop overtook tears its capture down.
-    fn try_start(&self, ticket: Ticket) {
+    fn try_start(&self, ticket: Ticket, picked: Option<Picked>) {
         let setup = match (self.shared.setup)() {
             Ok(setup) => setup,
-            Err(reason) => return self.start_failed(ticket, &reason),
+            Err(reason) => {
+                discard(picked);
+                return self.start_failed(ticket, &reason);
+            }
         };
         remove_leftovers(&setup.clip_dir);
         let Opened {
             capture,
             cast,
+            source,
             bluetooth_left_out,
-        } = match open(&setup) {
+        } = match open(&setup, picked) {
             Ok(opened) => opened,
             Err(reason) => return self.start_failed(ticket, &reason),
         };
@@ -303,6 +346,7 @@ impl CaptureRecorder {
                 }
                 inner.capture = Some(Arc::new(capture));
                 inner.cast = cast;
+                inner.source = source;
                 inner.clip_dir = setup.clip_dir;
                 log_status(inner.lifecycle.status());
                 None
@@ -357,25 +401,41 @@ impl CaptureRecorder {
             return None;
         }
         log_status(inner.lifecycle.status());
-        Some(Teardown {
-            capture: inner.capture.take(),
-            cast: inner.cast.take(),
-            wake: std::mem::take(&mut inner.wake),
-        })
+        Some(take_capture(&mut inner))
     }
+}
+
+/// Closes the screen cast of a screen that will not be recorded.
+fn discard(picked: Option<Picked>) {
+    if let Some(cast) = picked.and_then(|p| p.cast) {
+        cast.close();
+    }
+}
+
+/// Runs `f`; a panic in it becomes an error with its message.
+fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(AssertUnwindSafe(f)).map_err(|panic| {
+        panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_owned())
+    })
 }
 
 /// A capture that has just been started.
 struct Opened {
     capture: Capture,
     cast: Option<ScreenCast>,
+    source: Source,
     /// See [`AudioPlan::bluetooth_left_out`].
     bluetooth_left_out: bool,
 }
 
-/// Opens the sources and starts the pipeline.
-fn open(setup: &Setup) -> Result<Opened, String> {
-    let (video, cast) = match setup.sources {
+/// Opens the sources, with the `picked` screen or else the stored one, and
+/// starts the pipeline.
+fn open(setup: &Setup, picked: Option<Picked>) -> Result<Opened, String> {
+    let (video, cast, source) = match setup.sources {
         Sources::Test {
             width,
             height,
@@ -387,18 +447,23 @@ fn open(setup: &Setup) -> Result<Opened, String> {
                 frames,
             },
             None,
+            picked.map_or_default(|p| p.source),
         ),
         Sources::Desktop => {
-            let token = setup.token_file.as_deref().and_then(restore_token);
-            let cast = portal::open_screencast(token.as_deref()).map_err(|e| e.to_string())?;
-            if let Some(path) = &setup.token_file {
-                keep_token(path, cast.restore_token.as_deref());
-            }
+            let cast = if let Some(cast) = picked.and_then(|p| p.cast) {
+                cast
+            } else {
+                let token = setup.token_file.as_deref().and_then(restore_token);
+                let cast = portal::open_screencast(token.as_deref()).map_err(|e| e.to_string())?;
+                keep_token_of(setup, &cast);
+                cast
+            };
             let video = VideoSource::PipeWire {
                 fd: cast.fd.as_raw_fd(),
                 node: cast.node,
             };
-            (video, Some(cast))
+            let source = cast.source.clone();
+            (video, Some(cast), source)
         }
     };
     let mut config = setup.config.clone();
@@ -413,6 +478,7 @@ fn open(setup: &Setup) -> Result<Opened, String> {
         Ok(capture) => Ok(Opened {
             capture,
             cast,
+            source,
             bluetooth_left_out,
         }),
         Err(e) => {
@@ -452,6 +518,13 @@ fn restore_token(path: &Path) -> Option<String> {
             );
             None
         }
+    }
+}
+
+/// Stores the token of `cast` where `setup` wants it.
+fn keep_token_of(setup: &Setup, cast: &ScreenCast) {
+    if let Some(path) = &setup.token_file {
+        keep_token(path, cast.restore_token.as_deref());
     }
 }
 
@@ -509,6 +582,8 @@ impl Recorder for CaptureRecorder {
                     .capture
                     .as_ref()
                     .map_or_else(String::new, |c| inner.wake.model(c)),
+                source: (inner.lifecycle.status().state() == State::Recording)
+                    .then(|| inner.source.clone()),
             };
             (status, teardown)
         };
@@ -573,7 +648,7 @@ impl Recorder for CaptureRecorder {
         };
         // The portal dialog may stay open for minutes.
         let recorder = self.clone();
-        std::thread::spawn(move || recorder.run_start(ticket));
+        std::thread::spawn(move || recorder.run_start(ticket, None));
     }
 
     fn stop(&self) {
@@ -581,9 +656,60 @@ impl Recorder for CaptureRecorder {
             teardown.run();
         }
     }
+
+    fn change_source(&self) -> Result<(), String> {
+        let Some(change) = lock(&self.shared.inner).lifecycle.request_change() else {
+            return Ok(());
+        };
+        // Read before the picker shows: with an invalid config the new
+        // recording could not start, and the old one would be lost for it.
+        let pick = lock(&self.shared.pick).clone();
+        let picked = catch_panic(|| {
+            let setup = (self.shared.setup)().map_err(PickError::Failed)?;
+            Ok((setup, pick()?))
+        })
+        .unwrap_or_else(|message| Err(PickError::Failed(format!("it crashed: {message}"))));
+        let (setup, picked) = match picked {
+            Ok(picked) => picked,
+            Err(e) => {
+                let wanted = lock(&self.shared.inner).lifecycle.not_picked(change);
+                return match e {
+                    PickError::Failed(reason) if wanted => {
+                        eprintln!("furikaerukoto-daemon: cannot change the screen: {reason}");
+                        Err(reason)
+                    }
+                    _ => Ok(()),
+                };
+            }
+        };
+        let Some((ticket, old)) = self.take_for_change(change) else {
+            eprintln!("furikaerukoto-daemon: stopped while picking; discarding the screen");
+            discard(Some(picked));
+            return Ok(());
+        };
+        eprintln!("furikaerukoto-daemon: changing the screen");
+        if let Some(cast) = &picked.cast {
+            keep_token_of(&setup, cast);
+        }
+        // Here, not in the background: two encoders and two buffers at once
+        // could be too much.
+        old.run_here();
+        self.run_start(ticket, Some(picked));
+        Ok(())
+    }
 }
 
 impl CaptureRecorder {
+    /// Goes `starting` for a picked screen, once running saves are done, and
+    /// takes the old capture out. `None` if a stop came in between.
+    fn take_for_change(&self, change: Change) -> Option<(Ticket, Teardown)> {
+        let _saves = lock(&self.shared.saves);
+        let mut inner = lock(&self.shared.inner);
+        let ticket = inner.lifecycle.picked(change)?;
+        log_status(inner.lifecycle.status());
+        Some((ticket, take_capture(&mut inner)))
+    }
+
     /// Takes the clip of the last `span` at this moment, so the save covers
     /// the time of the request, not of the write.
     fn snapshot(&self, span: Duration) -> Result<(Clip, PathBuf), SaveError> {
@@ -625,11 +751,16 @@ fn check_capture(inner: &mut Inner) -> Option<Teardown> {
     {
         log_status(inner.lifecycle.status());
     }
-    Some(Teardown {
+    Some(take_capture(inner))
+}
+
+/// Takes the capture and everything that ends with it out of `inner`.
+fn take_capture(inner: &mut Inner) -> Teardown {
+    Teardown {
         capture: inner.capture.take(),
         cast: inner.cast.take(),
         wake: std::mem::take(&mut inner.wake),
-    })
+    }
 }
 
 /// A stopped or failed capture and its portal session, to be torn down.
