@@ -214,7 +214,7 @@ GlassPanel {
                             row.download();
                         } else if (what === "cancel") {
                             row.cancel();
-                        } else {
+                        } else if (what === "remove") {
                             row.removeClicked();
                         }
                     }
