@@ -1,5 +1,5 @@
-//! The grey app icon for everything that looks the icon up by name: the
-//! application menu, notifications (#129, ADR 0028). It lies in the user's
+//! The grey or green app icon for everything that looks the icon up by name: the
+//! application menu, notifications (#129, #139, ADR 0028). It lies in the user's
 //! icon folder, which hides the packaged one.
 
 use std::ffi::OsString;
@@ -11,9 +11,12 @@ use furikaerukoto_core::config::ColorScheme;
 /// The icon in greys, as it is written.
 const MONOCHROME: &str = include_str!("../icons/monochrome.svg");
 
+/// The icon in greens, as it is written.
+const FOREST: &str = include_str!("../icons/forest.svg");
+
 /// Every icon a release has written, so an old one is still known as ours.
-/// When `monochrome.svg` changes, its old content belongs here too.
-const OURS: [&str; 1] = [MONOCHROME];
+/// When one of the files changes, its old content belongs here too.
+const OURS: [&str; 2] = [MONOCHROME, FOREST];
 
 /// Where the user's own icon for the app is looked up. `None` without an
 /// absolute `XDG_DATA_HOME` or `HOME`.
@@ -47,6 +50,7 @@ pub fn sync(path: &Path, scheme: ColorScheme) -> io::Result<bool> {
     let wanted = match scheme {
         ColorScheme::Indigo => None,
         ColorScheme::Monochrome => Some(MONOCHROME),
+        ColorScheme::Forest => Some(FOREST),
     };
     if ours == wanted {
         return Ok(false);
@@ -77,7 +81,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use ColorScheme::{Indigo, Monochrome};
+    use ColorScheme::{Forest, Indigo, Monochrome};
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);
@@ -122,12 +126,25 @@ mod tests {
     }
 
     #[test]
+    fn each_scheme_replaces_the_icon_of_the_other() {
+        let dir = TempDir::new();
+        let path = dir.icon();
+        for (scheme, icon) in [(Forest, FOREST), (Monochrome, MONOCHROME), (Forest, FOREST)] {
+            assert!(sync(&path, scheme).unwrap());
+            assert_eq!(fs::read_to_string(&path).unwrap(), icon);
+            assert!(!sync(&path, scheme).unwrap());
+        }
+        assert!(sync(&path, Indigo).unwrap());
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn the_users_own_icon_stays() {
         let dir = TempDir::new();
         let path = dir.icon();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "<svg>mine</svg>").unwrap();
-        for scheme in [Monochrome, Indigo] {
+        for scheme in ColorScheme::ALL {
             assert!(!sync(&path, scheme).unwrap());
             assert_eq!(fs::read_to_string(&path).unwrap(), "<svg>mine</svg>");
         }
@@ -168,24 +185,32 @@ mod tests {
         assert_eq!(path(None, None), None);
     }
 
-    /// Same shapes as the packaged icon, and no colour but greys.
+    /// The drawing without its colours, and the colours.
+    fn split(svg: &str) -> (String, Vec<String>) {
+        let mut parts = svg.split("fill=\"#");
+        let mut shapes = parts.next().unwrap().to_owned();
+        let mut colours = Vec::new();
+        for part in parts {
+            colours.push(part[..6].to_owned());
+            shapes.push_str(&part[6..]);
+        }
+        (shapes, colours)
+    }
+
     #[test]
-    fn the_icon_is_the_packaged_one_in_greys() {
+    fn every_icon_has_the_shapes_of_the_packaged_one() {
         let packaged =
             include_str!("../../../data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg");
-        let split = |svg: &str| {
-            let mut parts = svg.split("fill=\"#");
-            let mut shapes = parts.next().unwrap().to_owned();
-            let mut colours = Vec::new();
-            for part in parts {
-                colours.push(part[..6].to_owned());
-                shapes.push_str(&part[6..]);
-            }
-            (shapes, colours)
-        };
-        let (shapes, colours) = split(MONOCHROME);
-        assert_eq!(shapes, split(packaged).0);
-        assert_eq!(colours.len(), 4);
+        for icon in OURS {
+            let (shapes, colours) = split(icon);
+            assert_eq!(shapes, split(packaged).0);
+            assert_eq!(colours.len(), 4);
+        }
+    }
+
+    #[test]
+    fn the_monochrome_icon_has_no_colour_but_greys() {
+        let (_, colours) = split(MONOCHROME);
         for c in colours {
             assert!(c[..2] == c[2..4] && c[2..4] == c[4..], "#{c} is not grey");
         }

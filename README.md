@@ -134,7 +134,7 @@ bitrate_kbps = 20000      # default: 5000
 tracks = "separate"       # default: "mixed"
 
 [appearance]
-color_scheme = "monochrome"  # default: "indigo"
+color_scheme = "forest"   # or "monochrome"; default: "indigo"
 ```
 
 Changes apply when recording next starts, colours at once. All keys and their ranges are in the

@@ -134,7 +134,7 @@ Item {
                     error: page.errorOf("appearance.color_scheme")
                     ChoicePills {
                         name: "Colours"
-                        options: [{ text: "indigo", value: "indigo" }, { text: "monochrome", value: "monochrome" }]
+                        options: [{ text: "indigo", value: "indigo" }, { text: "monochrome", value: "monochrome" }, { text: "forest", value: "forest" }]
                         value: settings.colorScheme
                         onChosen: scheme => settings.setText("appearance.color_scheme", scheme)
                     }

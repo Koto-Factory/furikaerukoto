@@ -101,13 +101,51 @@ QtObject {
         logoPetal: "#b8b8b8"
         logoDot: "#ffffff"
     }
+    // Woodland greens, with amber for the game. Errors keep their colour here
+    // too (#139).
+    readonly property Palette _forest: Palette {
+        background: "#0F1A14"
+        backgroundDot: "#1B2A20"
+        panel: "#16241B"
+        accent: "#3F6B4A"
+        accentSoft: "#7F9F7A"
+        ink: "#1B2A20"
+        text: "#EDEDED"
+        textMuted: "#A6A6A6"
+        danger: "#E39AAB"
+        gameColor: "#E6C67C"
+        micColor: "#8CCB8F"
+        gameColorDim: "#5C4D2B"
+        micColorDim: "#2F4F36"
+        inUse: "#8CCB8F"
+        logoTile: "#14201a"
+        logoPetal: "#8ccb8f"
+        logoDot: "#e6c67c"
+    }
 
     // The scheme in use. Follows config.toml by itself.
     readonly property Appearance appearance: Appearance {}
     Component.onCompleted: appearance.refresh()
-    readonly property bool monochrome: appearance.scheme === "monochrome"
-    readonly property Palette palette: monochrome ? _monochrome : _indigo
-    readonly property string trayIcon: monochrome ? "../icons/tray-monochrome.png" : "../icons/tray.png"
+    readonly property Palette palette: {
+        switch (appearance.scheme) {
+        case "monochrome":
+            return _monochrome;
+        case "forest":
+            return _forest;
+        default:
+            return _indigo;
+        }
+    }
+    readonly property string trayIcon: {
+        switch (appearance.scheme) {
+        case "monochrome":
+            return "../icons/tray-monochrome.png";
+        case "forest":
+            return "../icons/tray-forest.png";
+        default:
+            return "../icons/tray.png";
+        }
+    }
 
     readonly property color background: palette.background
     readonly property color backgroundDot: palette.backgroundDot

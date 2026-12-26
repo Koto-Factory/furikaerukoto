@@ -92,8 +92,8 @@ autostart entry stay too, which does nothing without the program):
 sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
 ```
 
-With the monochrome colours, the grey app icon stays behind in your home folder. Switch
-back to "indigo" before you uninstall, or delete it afterwards:
+With the monochrome or forest colours, the grey or green app icon stays behind in your
+home folder. Switch back to "indigo" before you uninstall, or delete it afterwards:
 
 ```bash
 rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
@@ -135,7 +135,7 @@ rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
   screen, Esc closes. "open in default player" opens the clip in your usual player
   instead. A clip with separate tracks plays one at a time; switch between "game" and
   "mic" next to the volume.
-  Renaming renames the file. `--demo` shows samples instead, and `--scheme monochrome` shows
+  Renaming renames the file. `--demo` shows samples instead, and `--scheme forest` shows
   other colours without changing the setting. "settings" edits the
   [configuration](#configuration) and has "Start with the desktop". Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
@@ -202,7 +202,7 @@ enabled = false          # save by voice; needs the phrase's model from the sett
 model = "hey_jarvis"     # or "hey_clip_that", "video_aufzeichnen"
 
 [appearance]
-color_scheme = "indigo"  # or "monochrome"; applies at once
+color_scheme = "indigo"  # or "monochrome", "forest"; applies at once
 ```
 
 A change applies when recording next starts: pause and resume it in the tray, or use

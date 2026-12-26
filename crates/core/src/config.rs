@@ -224,11 +224,13 @@ pub enum ColorScheme {
     Indigo,
     /// `"monochrome"`: greys.
     Monochrome,
+    /// `"forest"`: greens and amber (#139).
+    Forest,
 }
 
 impl ColorScheme {
     /// Every scheme, in the order they are offered.
-    pub const ALL: [Self; 2] = [Self::Indigo, Self::Monochrome];
+    pub const ALL: [Self; 3] = [Self::Indigo, Self::Monochrome, Self::Forest];
 
     /// The scheme called `id` in the file.
     #[must_use]
@@ -242,6 +244,7 @@ impl ColorScheme {
         match self {
             Self::Indigo => "indigo",
             Self::Monochrome => "monochrome",
+            Self::Forest => "forest",
         }
     }
 }
@@ -1119,12 +1122,16 @@ enabled = false
             assert_eq!(config.appearance.color_scheme, scheme);
         }
         assert_eq!(ColorScheme::Monochrome.to_string(), "monochrome");
+        assert_eq!(
+            ColorScheme::from_id("forest").map(ColorScheme::id),
+            Some("forest")
+        );
         let e = err("[appearance]\ncolor_scheme = \"pink\"\n");
         assert_eq!(e.key.as_deref(), Some("appearance.color_scheme"));
         assert_eq!(e.line, Some(2));
         assert_eq!(
             e.reason,
-            r#"must be one of "indigo", "monochrome", got "pink""#
+            r#"must be one of "indigo", "monochrome", "forest", got "pink""#
         );
     }
 

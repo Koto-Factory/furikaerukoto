@@ -140,8 +140,9 @@ fn main() {
             // data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
             // (`rsvg-convert -w 128 -h 128`): a PNG needs no qt6-svg.
             "icons/tray.png",
-            // The same from icons/monochrome.svg (ADR 0028).
+            // The same from icons/monochrome.svg and forest.svg (ADR 0028).
             "icons/tray-monochrome.png",
+            "icons/tray-forest.png",
         ])
         .build();
     // The popup's layer-shell check (cpp/layer_shell.cpp, #70) and blur

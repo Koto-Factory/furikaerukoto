@@ -19,7 +19,8 @@ and `#776D8F`, text `#EDEDED` / `#A6A6A6`. The "rose + green" are the game
 
 These are the colours of the default scheme, `indigo`. `monochrome` (ADR 0028) has the
 same layout, shapes and fonts in greys; its palette is in `crates/ui/qml/Theme.qml`.
-Errors keep `#E39AAB` in both.
+`forest` (#139) is the same in greens, with amber `#E6C67C` for the game and leaf green
+`#8CCB8F` for the mic. Errors keep `#E39AAB` in all three.
 
 The "now" tab (`screenshots/now-demo.png`, ADR 0022) differs from its board where the
 board would not be true: the marked box is what "save 0:30" keeps, because the hotkey
