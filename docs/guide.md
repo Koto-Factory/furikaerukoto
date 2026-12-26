@@ -92,7 +92,7 @@ autostart entry stay too, which does nothing without the program):
 sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
 ```
 
-With the monochrome or forest colours, the grey or green app icon stays behind in your
+With the mono or forest colours, the grey or green app icon stays behind in your
 home folder. Switch back to "indigo" before you uninstall, or delete it afterwards:
 
 ```bash
@@ -202,7 +202,8 @@ enabled = false          # save by voice; needs the phrase's model from the sett
 model = "hey_jarvis"     # or "hey_clip_that", "video_aufzeichnen"
 
 [appearance]
-color_scheme = "indigo"  # or "monochrome", "forest"; applies at once
+color_scheme = "indigo"      # or "mono", "forest"; applies at once
+background_pattern = true    # stars, dots or sprigs behind the pages; applies at once
 ```
 
 A change applies when recording next starts: pause and resume it in the tray, or use

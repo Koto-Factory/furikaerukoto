@@ -17,10 +17,14 @@ and `#776D8F`, text `#EDEDED` / `#A6A6A6`. The "rose + green" are the game
 (`#E39AAB`) and mic (`#93CFA8`) waveform colours. Fonts: M PLUS Rounded 1c
 (text) and Mochiy Pop One (headings).
 
-These are the colours of the default scheme, `indigo`. `monochrome` (ADR 0028) has the
+These are the colours of the default scheme, `indigo`. `mono` (ADR 0028) has the
 same layout, shapes and fonts in greys; its palette is in `crates/ui/qml/Theme.qml`.
 `forest` (#139) is the same in greens, with amber `#E6C67C` for the game and leaf green
 `#8CCB8F` for the mic. Errors keep `#E39AAB` in all three.
+
+The pattern behind the pages comes with the scheme (ADR 0031): `mono` has the concept's
+dots, `forest` sprigs, and `indigo` stars in `#1D2348` instead of the concept's `#1E1D2B`
+dots. It can be turned off in the settings.
 
 The "now" tab (`screenshots/now-demo.png`, ADR 0022) differs from its board where the
 board would not be true: the marked box is what "save 0:30" keeps, because the hotkey

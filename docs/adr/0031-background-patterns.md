@@ -39,6 +39,9 @@ All stay below one step under the panel, so one colour is still right.
 These are drafts rendered outside the app: A to C in the `forest` colours, D to F in
 `indigo`'s, the dots in both.
 
+Measured again as the app draws them, in their final colours, the spread under
+the panel is 0.02 for the dots, 0.52 for the sprigs and 0.49 for the stars.
+
 `monochrome` was released in 0.3.0. An unknown scheme makes the whole file
 invalid and stops the next recording from starting (ADR 0028), so a plain
 rename would break existing files.
@@ -48,7 +51,7 @@ rename would break existing files.
 ### Patterns
 - A scheme has a pattern as well as a palette: `mono` the dots, `forest` the
   sprigs (B), `indigo` the stars (E).
-- `indigo`'s stars get a bluer colour than its dots had. The concept's
+- `indigo`'s stars are `#1D2348`, bluer than its dots were. The concept's
   `#1E1D2B` is almost grey and looks wrong on the blue background. The other
   places that use that colour keep it.
 - The pattern comes with the scheme and changes at once with it. It cannot be
