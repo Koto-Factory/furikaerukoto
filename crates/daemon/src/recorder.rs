@@ -131,7 +131,7 @@ type StartedFn = dyn Fn(Option<portal::Registered>) + Send + Sync;
 
 /// A screen the user picked (ADR 0029).
 pub struct Picked {
-    /// Its open screen cast; none with test sources.
+    /// Its open screen cast; tests can do without.
     pub cast: Option<ScreenCast>,
     /// What it shows.
     pub source: Source,
@@ -436,15 +436,15 @@ fn open(setup: &Setup, picked: Option<Picked>) -> Result<Opened, String> {
             width,
             height,
             frames,
-        } => (
-            VideoSource::Test {
+        } => {
+            let video = VideoSource::Test {
                 width,
                 height,
                 frames,
-            },
-            None,
-            picked.map_or_default(|p| p.source),
-        ),
+            };
+            let (cast, source) = picked.map_or_default(|p| (p.cast, p.source));
+            (video, cast, source)
+        }
         Sources::Desktop => {
             let cast = if let Some(cast) = picked.and_then(|p| p.cast) {
                 cast

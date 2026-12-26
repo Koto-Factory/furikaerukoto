@@ -1,18 +1,23 @@
 //! What a running capture leaves behind (#145): the portal session, against
 //! a fake ScreenCast portal on a private bus. ashpd only knows the session
-//! bus of the environment, so each test runs again in a process of its own
-//! that has the private bus there. No test reaches the user's portal.
+//! bus of the environment, so these tests run again in a process of their
+//! own that has the private bus there. No test reaches the user's portal.
 
 mod support;
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use furikaerukoto_capture::portal::open_screencast;
+use furikaerukoto_core::config::Config;
+use furikaerukoto_core::recorder::Recorder;
+use furikaerukoto_core::status::State;
+use furikaerukoto_daemon::recorder::{CaptureRecorder, PickError, Picked, Setup, Sources};
 use support::PrivateBus;
 use zbus::message::Header;
 use zbus::wire::{OwnedObjectPath, Variant};
@@ -194,7 +199,9 @@ struct Session(String, Sessions);
 
 #[zbus::interface(name = "org.freedesktop.portal.Session")]
 impl Session {
+    /// Takes a moment, so a test notices who doesn't wait for it.
     fn close(&self) {
+        sleep(Duration::from_millis(300));
         self.1.lock().unwrap().retain(|path| *path != self.0);
     }
 }
@@ -238,5 +245,164 @@ fn a_portal_that_hangs_or_is_gone_holds_nobody_up() {
         drop(dropped_later);
         closed_later.close(Duration::from_secs(10));
         assert!(start.elapsed() < Duration::from_secs(3), "no portal");
+    });
+}
+
+/// Test video for `frames` frames, without sound.
+fn setup(frames: Option<u32>) -> Setup {
+    let mut config = Config::default();
+    config.video.bitrate_kbps = 1000;
+    config.audio.system = false;
+    config.audio.microphone = false;
+    Setup {
+        config,
+        clip_dir: std::env::temp_dir().join("furikaerukoto-no-clips"),
+        sources: Sources::Test {
+            width: 320,
+            height: 180,
+            frames,
+        },
+        token_file: None,
+    }
+}
+
+fn pick() -> Result<Picked, PickError> {
+    let cast = open_screencast(None).unwrap();
+    Ok(Picked {
+        source: cast.source.clone(),
+        cast: Some(cast),
+    })
+}
+
+/// Records the picked screen of the fake portal.
+fn recording(portal: &FakePortal, frames: Option<u32>) -> CaptureRecorder {
+    let recorder = CaptureRecorder::new(move || Ok(setup(frames)));
+    recorder.change_source().unwrap();
+    assert_eq!(state(&recorder), State::Recording);
+    assert_eq!(portal.open_sessions(), 1);
+    recorder
+}
+
+fn state(recorder: &CaptureRecorder) -> State {
+    recorder.status().status.state()
+}
+
+#[test]
+fn a_stop_closes_the_session() {
+    with_portal("a_stop_closes_the_session", |portal| {
+        let recorder = recording(portal, None);
+        assert!(recorder.registered().is_some());
+        recorder.stop();
+        portal.wait_for_sessions(0);
+        assert!(recorder.registered().is_none());
+
+        // Before the exit: closed when it returns.
+        let recorder = recording(portal, None);
+        recorder.stop_and_wait();
+        assert_eq!(portal.open_sessions(), 0);
+    });
+}
+
+#[test]
+fn a_portal_that_hangs_does_not_hold_up_a_stop_or_the_exit() {
+    let name = "a_portal_that_hangs_does_not_hold_up_a_stop_or_the_exit";
+    with_portal(name, |portal| {
+        let paused = recording(portal, None);
+        let hanging = portal.hang();
+        let start = Instant::now();
+        paused.stop();
+        assert_eq!(state(&paused), State::Idle);
+        assert!(start.elapsed() < Duration::from_secs(1), "stop waits");
+        drop(hanging);
+        portal.wait_for_sessions(0);
+
+        let quitting = recording(portal, None);
+        let _hanging = portal.hang();
+        let start = Instant::now();
+        quitting.stop_and_wait();
+        assert!(start.elapsed() < Duration::from_secs(5), "the exit waits");
+    });
+}
+
+#[test]
+fn a_capture_that_dies_closes_the_session() {
+    with_portal("a_capture_that_dies_closes_the_session", |portal| {
+        let recorder = recording(portal, Some(30));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while state(&recorder) != State::Error {
+            assert!(Instant::now() < deadline, "never went to error");
+            sleep(Duration::from_millis(20));
+        }
+        portal.wait_for_sessions(0);
+    });
+}
+
+/// ADR 0029: the old session stays until the new screen is picked.
+#[test]
+fn a_change_of_screen_closes_the_old_session_only() {
+    with_portal("a_change_of_screen_closes_the_old_session_only", |portal| {
+        let at_setup = Arc::new(Mutex::new(Vec::new()));
+        let (seen, sessions) = (Arc::clone(&at_setup), Arc::clone(&portal.sessions));
+        let recorder = CaptureRecorder::new(move || {
+            seen.lock().unwrap().push(sessions.lock().unwrap().len());
+            Ok(setup(None))
+        });
+        recorder.change_source().unwrap();
+        let old = portal.sessions.lock().unwrap().clone();
+        let sessions = Arc::clone(&portal.sessions);
+        recorder.pick_with(move || {
+            let picked = pick();
+            assert_eq!(sessions.lock().unwrap().len(), 2);
+            picked
+        });
+        assert_eq!(recorder.change_source(), Ok(()));
+        assert_eq!(state(&recorder), State::Recording);
+        assert_eq!(portal.open_sessions(), 1);
+        assert_ne!(*portal.sessions.lock().unwrap(), old);
+        // Read before each picker and for each start. The old session is
+        // closed before the new start.
+        assert_eq!(*at_setup.lock().unwrap(), [0, 1, 1, 1]);
+    });
+}
+
+#[test]
+fn a_screen_that_is_not_recorded_after_all_closes_its_session() {
+    let name = "a_screen_that_is_not_recorded_after_all_closes_its_session";
+    with_portal(name, |portal| {
+        // The change reads the setup before the picker and for the start.
+        let calls = AtomicUsize::new(0);
+        let fails = CaptureRecorder::new(move || match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(setup(None)),
+            _ => Err("invalid config".into()),
+        });
+        fails.change_source().unwrap();
+        assert_eq!(state(&fails), State::Error);
+        portal.wait_for_sessions(0);
+
+        // Stopped during the start.
+        let stopped = Arc::new(OnceLock::<CaptureRecorder>::new());
+        let (calls, stop) = (AtomicUsize::new(0), Arc::clone(&stopped));
+        let recorder = stopped.get_or_init(|| {
+            CaptureRecorder::new(move || {
+                if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                    stop.wait().stop();
+                }
+                Ok(setup(None))
+            })
+        });
+        recorder.change_source().unwrap();
+        assert_eq!(state(recorder), State::Idle);
+        portal.wait_for_sessions(0);
+
+        // Stopped while the picker was open.
+        let stop = recorder.clone();
+        recorder.pick_with(move || {
+            let picked = pick();
+            stop.stop();
+            picked
+        });
+        recorder.change_source().unwrap();
+        assert_eq!(state(recorder), State::Idle);
+        portal.wait_for_sessions(0);
     });
 }
