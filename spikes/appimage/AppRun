@@ -1,0 +1,30 @@
+#!/bin/sh
+# Spike #165. Starts a program from the mounted AppImage with the bundled
+# libraries. Drivers (Mesa, VA-API) and the C/C++ runtime come from the host.
+here=$(dirname "$(readlink -f "$0")")
+lib=$here/usr/lib
+
+LD_LIBRARY_PATH=$lib
+# FURIKAERUKOTO_LIBVA=bundled takes Debian's libva instead of the host's.
+[ "${FURIKAERUKOTO_LIBVA:-host}" = bundled ] && LD_LIBRARY_PATH=$lib/libva:$LD_LIBRARY_PATH
+export LD_LIBRARY_PATH
+# Where distributions keep the VA-API drivers.
+export LIBVA_DRIVERS_PATH="${LIBVA_DRIVERS_PATH:-/usr/lib/dri:/usr/lib64/dri:/usr/lib/x86_64-linux-gnu/dri}"
+export GST_PLUGIN_SYSTEM_PATH_1_0="$lib/gstreamer-1.0"
+export GST_PLUGIN_PATH_1_0=
+export GST_PLUGIN_SCANNER_1_0="$lib/gst-plugin-scanner"
+# Not the host's registry file: other versions, other paths.
+export GST_REGISTRY_1_0="${GST_REGISTRY_1_0:-${XDG_CACHE_HOME:-$HOME/.cache}/furikaerukoto/appimage-registry.bin}"
+export SPA_PLUGIN_DIR="$lib/spa-0.2"
+export PIPEWIRE_MODULE_DIR="$lib/pipewire-0.3"
+
+case ${1:-} in
+  save | status) exec "$here/usr/bin/furikaerukoto" "$@" ;;
+  --spike-run) # program args...: any bundled program
+    shift
+    program=$1
+    shift
+    exec "$here/usr/bin/$program" "$@"
+    ;;
+  *) exec "$here/usr/bin/furikaerukoto-ui" "$@" ;;
+esac
