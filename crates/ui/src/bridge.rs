@@ -44,6 +44,7 @@ pub mod qobject {
         #[qproperty(QString, last_failure, READ, NOTIFY)]
         #[qproperty(QString, tray_text, READ, NOTIFY)]
         #[qproperty(bool, active, READ, NOTIFY)]
+        #[qproperty(bool, can_save, READ, NOTIFY)]
         #[qproperty(QString, config_path, READ, NOTIFY)]
         #[qproperty(QUrl, config_url, READ, NOTIFY)]
         #[qproperty(bool, config_exists, READ, NOTIFY)]
@@ -64,6 +65,7 @@ pub mod qobject {
 
 /// Backing data of [`qobject::DaemonStatus`].
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // independent flags for QML
 pub struct DaemonStatusRust {
     state_kind: QString,
     state_text: QString,
@@ -77,6 +79,7 @@ pub struct DaemonStatusRust {
     last_failure: QString,
     tray_text: QString,
     active: bool,
+    can_save: bool,
     config_path: QString,
     config_url: QUrl,
     config_exists: bool,
@@ -175,11 +178,12 @@ impl qobject::DaemonStatus {
             QString::from(&v.tray_text)
         );
         set!(self, active, active_changed, v.active);
+        set!(self, can_save, can_save_changed, v.can_save);
         set!(
             self,
             state_kind,
             state_kind_changed,
-            QString::from(v.state_kind)
+            QString::from(v.state_kind.name())
         );
         set!(
             self,

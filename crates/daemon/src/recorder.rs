@@ -30,14 +30,11 @@ use furikaerukoto_core::lifecycle::{Change, Lifecycle, Ticket};
 use furikaerukoto_core::naming::{LocalDateTime, TempId, parse_saving_file_name, saving_file_name};
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::source::Source;
-use furikaerukoto_core::status::Status;
+use furikaerukoto_core::status::{RETRY_HINT, Status};
 use furikaerukoto_core::wake_phrase::{Listening, Phrase};
 
 use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
 use crate::token;
-
-/// Appended to every failure: how to try again (ADR 0014).
-pub const RESTART_HINT: &str = "start recording again to retry";
 
 /// How long a teardown waits for the wake phrase detector to end.
 const LISTENER_END: Duration = Duration::from_secs(1);
@@ -522,7 +519,7 @@ fn keep_token(path: &Path, token: Option<&str>) {
 
 /// `reason` with how to recover.
 fn with_hint(reason: &str) -> String {
-    format!("{reason}; {RESTART_HINT}")
+    format!("{reason}{RETRY_HINT}")
 }
 
 /// Logs a new state, with the error if there is one.

@@ -19,7 +19,7 @@ use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QVariant};
 use crate::app_bus;
 use crate::demo::{Mode, sample_live, sample_screens, sample_status};
 use crate::live;
-use crate::model::{Daemon, Event, UiState};
+use crate::model::{Event, UiState};
 use crate::now::{Input, Live, NowView, SHORT_SECONDS, bars, keep_from, now_view};
 use crate::recorded::Recorded;
 use crate::screens_bridge::screens;
@@ -187,7 +187,7 @@ fn poll(messages: &Receiver<bool>, thread: &CxxQtThread<qobject::LiveBuffer>) {
 
 impl qobject::LiveBuffer {
     fn is_recording(&self) -> bool {
-        matches!(&self.rust().ui.daemon, Daemon::Running(s) if s.state == "recording")
+        self.rust().ui.daemon.is_recording()
     }
 
     fn set_active(mut self: Pin<&mut Self>, active: bool) {

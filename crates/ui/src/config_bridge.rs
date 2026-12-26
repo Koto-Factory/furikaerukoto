@@ -20,6 +20,7 @@ use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 
 use crate::app_bus::{start_recording, stop_recording};
 use crate::config_file;
+use crate::model::StateKind;
 use crate::now_bridge::{map, text};
 use crate::restart::{Offer, Restart};
 use crate::scan::watch_target;
@@ -337,7 +338,8 @@ impl qobject::Settings {
     }
 
     fn daemon_state(mut self: Pin<&mut Self>, state: &QString) {
-        self.as_mut().rust_mut().restart.state(&state.to_string());
+        let state = StateKind::from_name(&state.to_string()).unwrap_or(StateKind::Unknown);
+        self.as_mut().rust_mut().restart.state(state);
         self.show_offer();
     }
 

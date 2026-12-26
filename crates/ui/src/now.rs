@@ -4,15 +4,13 @@
 
 use std::path::Path;
 
+use furikaerukoto_core::status::{RETRY_HINT, State};
+
 use crate::library::{format_length, format_size};
-use crate::model::{Daemon, SaveOutcome, Status, UiState};
+use crate::model::{Daemon, DaemonState, SaveOutcome, Status, UiState};
 
 /// Length of the short clip, in seconds.
 pub const SHORT_SECONDS: u32 = 30;
-
-/// The hint the daemon ends every failure with (ADR 0014); the page has a
-/// button for it.
-const RETRY_HINT: &str = "; start recording again to retry";
 
 const CHANGE_SCREEN: &str = "change screen";
 
@@ -129,28 +127,28 @@ pub fn now_view(input: Input<'_>) -> NowView {
             failed: true,
             ..state("no answer", reason)
         },
-        Daemon::Running(status) => match status.state.as_str() {
-            "recording" => recording(status, input),
-            "starting" => NowView {
+        Daemon::Running(status) => match &status.state {
+            DaemonState::Known(State::Recording) => recording(status, input),
+            DaemonState::Known(State::Starting) => NowView {
                 show_save: true,
                 all_label: "save all".into(),
                 all_spoken: "save the whole buffer".into(),
                 ..state("starting…", "your desktop may ask which screen to record")
             },
-            "idle" => NowView {
+            DaemonState::Known(State::Idle) => NowView {
                 change_label: CHANGE_SCREEN.into(),
                 change_hint: "starts recording it".into(),
                 start_label: "resume recording".into(),
                 ..state("paused", "nothing is recorded or held in memory")
             },
-            "error" => NowView {
+            DaemonState::Known(State::Error) => NowView {
                 failed: true,
                 change_label: CHANGE_SCREEN.into(),
                 change_hint: "starts recording it".into(),
                 start_label: "try again".into(),
                 ..state("stopped", without_hint(&status.last_error))
             },
-            other => state("unknown", &format!("the recorder says “{other}”")),
+            DaemonState::Unknown(name) => state("unknown", &format!("the recorder says “{name}”")),
         },
     };
     (view.notice, view.notice_failed) = notice(input);
@@ -221,7 +219,8 @@ fn clock(seconds: u32) -> String {
     format_length(u64::from(seconds) * 1000)
 }
 
-/// The daemon's reason without its "start again" hint.
+/// The daemon's reason without its "start again" hint: the page has a button
+/// for it.
 fn without_hint(error: &str) -> &str {
     error.strip_suffix(RETRY_HINT).unwrap_or(error)
 }
@@ -553,6 +552,22 @@ mod tests {
         }
         let v = show(&running("error", 0.0, error), None);
         assert_eq!(v.detail, "cannot open the portal; it said no");
+    }
+
+    /// Whatever else a newer daemon reports, the page must not say that
+    /// something is recorded.
+    #[test]
+    fn an_unknown_state_is_named_and_offers_nothing() {
+        for error in ["", "boom"] {
+            let v = show(&running("switching", 31.0, error), Some(&live()));
+            let expected = NowView {
+                caption: "live buffer".into(),
+                hero: "unknown".into(),
+                detail: "the recorder says “switching”".into(),
+                ..NowView::default()
+            };
+            assert_eq!(v, expected);
+        }
     }
 
     #[test]

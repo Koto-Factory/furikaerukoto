@@ -6,9 +6,10 @@ use std::sync::OnceLock;
 use furikaerukoto_core::config::ColorScheme;
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::source::{Screen, Source};
+use furikaerukoto_core::status::State;
 
 use crate::library::{ClipInfo, Date, VideoInfo};
-use crate::model::Status;
+use crate::model::{DaemonState, Status};
 use crate::now::Live;
 use crate::popup::SaveResult;
 
@@ -169,7 +170,7 @@ pub fn sample_clips(today: Date, clip_dir: &str) -> Vec<ClipInfo> {
 #[must_use]
 pub fn sample_status() -> Status {
     Status {
-        state: "recording".to_owned(),
+        state: DaemonState::Known(State::Recording),
         buffered_seconds: 120.4,
         buffered_bytes: 604_000_000,
         last_error: String::new(),
