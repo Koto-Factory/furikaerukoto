@@ -4,8 +4,8 @@
 #
 #   cd packaging/arch && makepkg -si
 #
-# Only committed changes are packaged (git archive of HEAD). The repository
-# is private, so this is not an AUR package yet (#28).
+# Only committed changes are packaged (git archive of HEAD). It needs the
+# checkout around it, so it is not an AUR package.
 
 pkgname=furikaerukoto-git
 _name=furikaerukoto
@@ -13,7 +13,7 @@ pkgver=0.2.0
 pkgrel=1
 pkgdesc='Instant replay for Wayland: save the last minute of your screen as a clip'
 arch=('x86_64')
-url='https://github.com/Daniel-Fuerst/furikaerukoto'
+url='https://github.com/Koto-Factory/furikaerukoto'
 license=('GPL-3.0-or-later' 'OFL-1.1')
 depends=(
   'gcc-libs'

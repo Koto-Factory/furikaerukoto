@@ -6,7 +6,7 @@
 
 [Unit]
 Description=furikaerukoto instant-replay daemon
-Documentation=https://github.com/Daniel-Fuerst/furikaerukoto
+Documentation=https://github.com/Koto-Factory/furikaerukoto
 # Capture needs the Wayland session, PipeWire and the portal. Where the
 # desktop has graphical-session.target, logout stops the daemon with it.
 PartOf=graphical-session.target

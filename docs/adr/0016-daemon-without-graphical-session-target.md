@@ -18,7 +18,8 @@ After=graphical-session.target pipewire.service xdg-desktop-portal.service
 WantedBy=graphical-session.target
 ```
 
-`Requisite=` was added in v0.1 (`docs/handover-v0.1.md`) for this reason:
+`Requisite=` was added in v0.1 (`docs/handover-v0.1.md`, since removed; see the
+git history) for this reason:
 activation from SSH or a TTY must fail. It must not leave a daemon stuck in
 `error` that the later graphical login won't restart.
 

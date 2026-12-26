@@ -56,13 +56,6 @@ On Debian 13 (trixie), use `--docker debian:trixie`.
 
 ### First start
 
-**Coming from `scripts/install-user.sh`?** Remove the old install first, because files in
-`~/.local` override the package's:
-
-```bash
-scripts/install-user.sh --uninstall
-```
-
 Start **furikaerukoto** from the application menu. It lives in the tray and records while
 it runs. To start it at every login, turn on **Start with the desktop** on the window's
 settings page: it then starts in the tray, without opening the window. The setting is the

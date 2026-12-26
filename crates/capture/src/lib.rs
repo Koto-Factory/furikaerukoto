@@ -34,9 +34,6 @@ pub const TEST_ELEMENTS: &[&str] = &[
     "mp4mux",
 ];
 
-/// Elements the production pipeline needs on top (ADR 0004 video chain).
-pub const RUNTIME_ELEMENTS: &[&str] = &["pipewiresrc", "vapostproc", "vah265enc"];
-
 /// Initialises GStreamer once per process.
 ///
 /// # Errors
