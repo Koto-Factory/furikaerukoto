@@ -1,4 +1,4 @@
-//! Listening for the wake phrase (#110, ADR 0024): a pad probe hands the raw
+//! Listening for the wake phrase (#110, ADRs 0024 and 0025): a pad probe hands the raw
 //! microphone audio to a detector on a thread of its own.
 //!
 //! The probe never waits. When the detector is behind, audio is dropped, so
@@ -8,11 +8,11 @@ use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, fs, io};
 
-use furikaerukoto_core::wake_phrase::{Listening, MODEL, Trigger};
+use furikaerukoto_core::wake_phrase::{Listening, Phrase, Stored, Trigger};
 use livekit_wakeword::WakeWordModel;
 
 use crate::gst;
@@ -39,6 +39,11 @@ pub trait Detector {
     /// # Errors
     /// Why detection cannot go on.
     fn reset(&mut self) -> Result<(), String>;
+
+    /// Which model it uses ([`Stored::name`]).
+    fn name(&self) -> String {
+        String::new()
+    }
 }
 
 /// Why there is no detector.
@@ -60,35 +65,67 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-struct LiveKit(WakeWordModel);
+struct LiveKit {
+    model: WakeWordModel,
+    name: String,
+}
 
 impl Detector for LiveKit {
     fn feed(&mut self, samples: &[i16]) -> Result<f32, String> {
-        let scores = self.0.predict(samples).map_err(|e| e.to_string())?;
+        let scores = self.model.predict(samples).map_err(|e| e.to_string())?;
         Ok(scores.into_values().fold(0.0, f32::max))
     }
 
     fn reset(&mut self) -> Result<(), String> {
-        self.0.reset().map_err(|e| e.to_string())
+        self.model.reset().map_err(|e| e.to_string())
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
     }
 }
 
-/// The detector for [`MODEL`], from the file at `path`. The file is checked
-/// first: only the model itself is ever loaded.
+/// The newest usable model for `phrase` in the folder `dir`, and its bytes.
+/// Only a file whose content has the checksum in its name counts.
+///
+/// # Errors
+/// [`LoadError::NoModel`]
+pub fn find(dir: &Path, phrase: Phrase) -> Result<(Stored, Vec<u8>), LoadError> {
+    let no_model = |reason: &str| {
+        let (words, dir) = (phrase.words(), dir.display());
+        LoadError::NoModel(format!("\"{words}\" in {dir}: {reason}"))
+    };
+    let names: Vec<String> = match fs::read_dir(dir) {
+        Ok(files) => files
+            .filter_map(|file| file.ok()?.file_name().into_string().ok())
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(no_model(&e.to_string())),
+    };
+    let mut reason = "the model is not downloaded".to_owned();
+    for stored in phrase.stored(names.iter().map(String::as_str)) {
+        match fs::read(dir.join(&stored.file)) {
+            Ok(bytes) if sha256(&bytes) == stored.sha256 => return Ok((stored, bytes)),
+            Ok(_) => reason = format!("{} is damaged (its checksum differs)", stored.file),
+            Err(e) => reason = format!("{}: {e}", stored.file),
+        }
+    }
+    Err(no_model(&reason))
+}
+
+/// The detector for `phrase`, from the folder `dir`. The file is checked
+/// first ([`find`]).
 ///
 /// # Errors
 /// [`LoadError`]
-pub fn load(path: &Path) -> Result<Box<dyn Detector>, LoadError> {
-    let no_model = |reason: &str| LoadError::NoModel(format!("{}: {reason}", path.display()));
-    let bytes = fs::read(path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => no_model("the model is not downloaded"),
-        _ => no_model(&e.to_string()),
-    })?;
-    MODEL
-        .check(bytes.len() as u64, &sha256(&bytes))
-        .map_err(|reason| no_model(&reason))?;
-    let model = WakeWordModel::new(&[path], RATE).map_err(|e| LoadError::Failed(e.to_string()))?;
-    Ok(Box::new(LiveKit(model)))
+pub fn load(dir: &Path, phrase: Phrase) -> Result<Box<dyn Detector>, LoadError> {
+    let (stored, _) = find(dir, phrase)?;
+    let model = WakeWordModel::new(&[dir.join(&stored.file)], RATE)
+        .map_err(|e| LoadError::Failed(e.to_string()))?;
+    Ok(Box::new(LiveKit {
+        model,
+        name: stored.name(),
+    }))
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -165,6 +202,8 @@ fn downmix(bytes: &[u8]) -> Vec<i16> {
 #[derive(Debug, Clone)]
 pub struct Listener {
     state: Arc<Mutex<Listening>>,
+    /// The detector's name, once there is one.
+    model: Arc<OnceLock<String>>,
     /// Set once the thread is done and the model freed.
     ended: Arc<AtomicBool>,
 }
@@ -190,6 +229,16 @@ impl Listener {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The model it listens with; empty while [`Listener::state`] is not
+    /// [`Listening::Listening`].
+    #[must_use]
+    pub fn model(&self) -> String {
+        match self.state() {
+            Listening::Listening => self.model.get().cloned().unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
     fn set(&self, state: Listening) {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
     }
@@ -203,6 +252,7 @@ impl Listener {
     ) -> Self {
         let listener = Self {
             state: Arc::default(),
+            model: Arc::default(),
             ended: Arc::default(),
         };
         let shared = listener.clone();
@@ -231,7 +281,9 @@ impl Listener {
         on_phrase: impl Fn(),
     ) -> Result<(), LoadError> {
         let mut detector = make()?;
-        eprintln!("furikaerukoto: listening for the wake phrase");
+        let name = detector.name();
+        eprintln!("furikaerukoto: listening for the wake phrase ({name})");
+        let _ = self.model.set(name);
         self.set(Listening::Listening);
         let started = Instant::now();
         let mut trigger = Trigger::default();

@@ -384,6 +384,7 @@ mod tests {
                 buffered_bytes: 300_000_000,
                 last_error: error.into(),
                 wake_phrase: "off".into(),
+                wake_phrase_model: String::new(),
             }),
             ..UiState::default()
         }

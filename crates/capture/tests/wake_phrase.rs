@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
@@ -11,10 +12,10 @@ use std::time::{Duration, Instant};
 use common::TempDir;
 use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
 use furikaerukoto_capture::session::Capture;
-use furikaerukoto_capture::wake_phrase::{Detector, Listener, LoadError, load};
+use furikaerukoto_capture::wake_phrase::{Detector, Listener, LoadError, find, load};
 use furikaerukoto_core::packet::SECOND;
 use furikaerukoto_core::replay::ReplayConfig;
-use furikaerukoto_core::wake_phrase::Listening;
+use furikaerukoto_core::wake_phrase::{Listening, Phrase};
 
 const SYSTEM_HZ: u32 = 440;
 const MICROPHONE_HZ: u32 = 1000;
@@ -186,16 +187,52 @@ fn listening_ends_with_the_capture() {
     assert_eq!(listener.state(), Listening::Off);
 }
 
-#[test]
-fn only_the_real_model_is_loaded() {
-    let dir = TempDir::new("wake-phrase");
-    let path = dir.path().join("hey_jarvis.onnx");
-    let reason = |path| match load(path) {
+/// `abc` and its SHA-256.
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+fn no_model(dir: &Path, phrase: Phrase) -> String {
+    match load(dir, phrase) {
         Err(LoadError::NoModel(reason)) => reason,
         Err(other) => panic!("{other:?}"),
         Ok(_) => panic!("loaded"),
-    };
-    assert!(reason(&path).contains("not downloaded"));
-    std::fs::write(&path, b"something else").unwrap();
-    assert!(reason(&path).contains("14 bytes"));
+    }
+}
+
+#[test]
+fn only_the_real_model_is_loaded() {
+    let dir = TempDir::new("wake-phrase");
+    let missing = dir.path().join("nowhere");
+    for path in [dir.path(), &missing] {
+        assert!(no_model(path, Phrase::HeyJarvis).contains("not downloaded"));
+    }
+    std::fs::write(dir.path().join("hey_jarvis.onnx"), b"something else").unwrap();
+    assert!(no_model(dir.path(), Phrase::HeyJarvis).contains("checksum"));
+}
+
+/// ADR 0025: another phrase's model is never used instead.
+#[test]
+fn only_the_chosen_phrase_is_loaded() {
+    let dir = TempDir::new("wake-phrase-other");
+    let name = format!("video_aufzeichnen-0.0.1-{ABC}.onnx");
+    std::fs::write(dir.path().join(name), b"abc").unwrap();
+    assert!(no_model(dir.path(), Phrase::HeyClipThat).contains("not downloaded"));
+    let (found, bytes) = find(dir.path(), Phrase::VideoAufzeichnen).unwrap();
+    assert_eq!(found.name(), "video_aufzeichnen-0.0.1");
+    assert_eq!(bytes, b"abc");
+    // The right file, but no model.
+    assert!(matches!(
+        load(dir.path(), Phrase::VideoAufzeichnen),
+        Err(LoadError::Failed(_))
+    ));
+}
+
+#[test]
+fn the_newest_undamaged_model_is_found() {
+    let dir = TempDir::new("wake-phrase-newest");
+    for (version, content) in [("0.0.2", "abc"), ("0.0.9", "abc"), ("0.0.10", "damaged")] {
+        let name = format!("hey_clip_that-{version}-{ABC}.onnx");
+        std::fs::write(dir.path().join(name), content).unwrap();
+    }
+    let (found, _) = find(dir.path(), Phrase::HeyClipThat).unwrap();
+    assert_eq!(found.name(), "hey_clip_that-0.0.9");
 }

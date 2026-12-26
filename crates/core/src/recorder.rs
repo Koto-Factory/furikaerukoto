@@ -23,6 +23,9 @@ pub struct RecorderStatus {
     pub buffered_bytes: u64,
     /// Whether the wake phrase is listened for (`WakePhrase`).
     pub wake_phrase: Listening,
+    /// The model it is listened for with (`WakePhraseModel`); empty unless
+    /// listening.
+    pub wake_phrase_model: String,
 }
 
 impl RecorderStatus {
@@ -35,6 +38,7 @@ impl RecorderStatus {
             buffered_seconds: self.buffered != newer.buffered,
             buffered_bytes: self.buffered_bytes != newer.buffered_bytes,
             wake_phrase: self.wake_phrase != newer.wake_phrase,
+            wake_phrase_model: self.wake_phrase_model != newer.wake_phrase_model,
         }
     }
 }
@@ -147,6 +151,18 @@ mod tests {
             changes,
             Changes {
                 wake_phrase: true,
+                ..Changes::default()
+            }
+        );
+        assert!(changes.any());
+
+        let mut b = a.clone();
+        b.wake_phrase_model = "hey_jarvis-2.2.0".into();
+        let changes = a.changes(&b);
+        assert_eq!(
+            changes,
+            Changes {
+                wake_phrase_model: true,
                 ..Changes::default()
             }
         );

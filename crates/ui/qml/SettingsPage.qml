@@ -300,8 +300,13 @@ Item {
                 enabled: settings.fileError === ""
                 active: settings.wakePhrase
                 microphone: settings.microphone
+                chosen: settings.wakePhraseModel
                 listening: daemon.wakePhrase
+                loaded: daemon.wakePhraseModel
                 error: page.errorOf("wake_phrase.enabled")
+                choiceError: page.errorOf("wake_phrase.model")
+                shown: page.visible
+                onPicked: id => settings.setText("wake_phrase.model", id)
                 onSwitched: on => settings.setSwitch("wake_phrase.enabled", on)
             }
 

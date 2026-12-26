@@ -96,10 +96,10 @@ sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
   cancel that, it stays unbound until the daemon restarts. On KDE, change it in System Settings →
   Shortcuts → furikaerukoto. If your compositor has no GlobalShortcuts portal, bind
   `furikaerukoto save` to a key there.
-- **By voice (off by default):** say "hey jarvis" to save the whole replay, like the hotkey
-  does. In the settings, under "wake phrase", first download the detection model (7.4 MB
-  from [LiveKit's releases](https://github.com/livekit/livekit-wakeword/releases) on
-  GitHub), then turn on "Save by voice" and restart recording. More under
+- **By voice (off by default):** say "hey clip that", "video aufzeichnen" (German) or "hey
+  jarvis" to save the whole replay, like the hotkey does. In the settings, under "wake
+  phrase", download a phrase (7.4 MB from GitHub) and choose it, then turn on "Save by
+  voice" and restart recording. More under
   [Saving by voice](#saving-by-voice).
 - **CLI:**
 
@@ -181,7 +181,8 @@ enabled = true
 enabled = true           # the save popup overlay; applies at once
 
 [wake_phrase]
-enabled = false          # save by saying "hey jarvis"; needs the model from the settings page
+enabled = false          # save by voice; needs the phrase's model from the settings page
+model = "hey_jarvis"     # or "hey_clip_that", "video_aufzeichnen"
 ```
 
 A change applies when recording next starts: pause and resume it in the tray, or use
@@ -193,18 +194,26 @@ puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 ### Saving by voice
 
 - **Privacy:** detection runs on your computer. What the microphone hears is never sent
-  anywhere and not kept beyond the replay buffer. Downloading the model is the only time
-  furikaerukoto uses the network, and only when you click "download".
+  anywhere and not kept beyond the replay buffer.
+- **Network:** furikaerukoto uses it only for the models, and only on GitHub: when you click
+  "download", "update" or "check for updates", and, if one of our own models is downloaded,
+  once each time you open the window and go to the settings, to look for a newer one. If you
+  only use "hey jarvis", or no phrase, it never asks by itself.
+- **One phrase at a time.** A newly chosen phrase counts once recording restarts; the
+  settings page says which one is being listened for.
+- **Updates:** "hey clip that" and "video aufzeichnen" are our own models and will get
+  better. The page offers a new version; nothing is replaced without a click, and the old
+  one works until the new one is there. Restart recording to use it.
 - **It hears what is recorded:** only your microphone, only while recording, and only if
   the microphone is part of the recording. With the microphone off, or a Bluetooth one left
   out, it doesn't listen; the settings page says so.
-- **It makes mistakes.** Speak at a normal volume: in a small test with one voice it heard
+- **It makes mistakes.** Speak at a normal volume: in a small test of "hey jarvis" with one voice it heard
   all of the normal takes and missed most of the quiet ones. It can also hear the phrase
   when nobody said it, for example from speakers; that saves a clip you didn't ask for.
 - **Cost:** about 4 % of one CPU core and 45 MB of memory while it listens; nothing when off.
-- **The model** is kept in `~/.local/share/furikaerukoto/models/` (or under
-  `$XDG_DATA_HOME`). "remove" on the settings page deletes it and turns the feature off.
-  Uninstalling the package leaves it there.
+- **The models** are kept in `~/.local/share/furikaerukoto/models/` (or under
+  `$XDG_DATA_HOME`). "remove" on the settings page deletes one; removing the chosen one turns
+  the feature off. Uninstalling the package leaves them there.
 
 ### No video encoder in your GPU?
 

@@ -38,6 +38,7 @@ pub mod qobject {
         #[qproperty(QString, buffered_size, READ, NOTIFY)]
         #[qproperty(QString, error_text, READ, NOTIFY)]
         #[qproperty(QString, wake_phrase, READ, NOTIFY)]
+        #[qproperty(QString, wake_phrase_model, READ, NOTIFY)]
         #[qproperty(bool, saving, READ, NOTIFY)]
         #[qproperty(QString, last_clip, READ, NOTIFY)]
         #[qproperty(QString, last_failure, READ, NOTIFY)]
@@ -70,6 +71,7 @@ pub struct DaemonStatusRust {
     buffered_size: QString,
     error_text: QString,
     wake_phrase: QString,
+    wake_phrase_model: QString,
     saving: bool,
     last_clip: QString,
     last_failure: QString,
@@ -208,6 +210,12 @@ impl qobject::DaemonStatus {
             wake_phrase,
             wake_phrase_changed,
             QString::from(&v.wake_phrase)
+        );
+        set!(
+            self,
+            wake_phrase_model,
+            wake_phrase_model_changed,
+            QString::from(&v.wake_phrase_model)
         );
         set!(self, saving, saving_changed, v.saving);
         set!(

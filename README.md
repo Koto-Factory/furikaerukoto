@@ -32,7 +32,7 @@ on while you play.
 - **Clip library:** thumbnails, play, rename, copy into a chat, move to trash.
 - **Out of the way:** lives in the tray, can start with your desktop, and confirms saves
   with a small popup over your game.
-- **Save by voice (optional):** say "hey jarvis". Detection runs on your computer.
+- **Save by voice (optional):** say "hey clip that", "video aufzeichnen" or "hey jarvis". Detection runs on your computer.
 - **Scriptable:** a command-line client and a [D-Bus API](docs/dbus.md).
 
 ## Performance

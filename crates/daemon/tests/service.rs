@@ -44,6 +44,8 @@ trait Furikaerukoto {
     fn last_error(&self) -> zbus::Result<String>;
     #[zbus(property)]
     fn wake_phrase(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn wake_phrase_model(&self) -> zbus::Result<String>;
     #[zbus(signal)]
     fn clip_saved(&self, path: String) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -218,6 +220,7 @@ fn introspection_shows_the_interface() {
             r#"<property name="BufferedBytes" type="t" access="read""#,
             r#"<property name="LastError" type="s" access="read""#,
             r#"<property name="WakePhrase" type="s" access="read""#,
+            r#"<property name="WakePhraseModel" type="s" access="read""#,
             r#"<signal name="ClipSaved">"#,
             r#"<signal name="SaveFailed">"#,
         ] {
@@ -273,6 +276,15 @@ fn wake_phrase_is_reported_and_signalled() {
         let names: Vec<&str> = args.changed_properties().keys().map(|k| &**k).collect();
         assert_eq!(names, ["WakePhrase"]);
         assert_eq!(p.wake_phrase().await.unwrap(), "no_model");
+
+        assert_eq!(p.wake_phrase_model().await.unwrap(), "");
+        rec.update(|s| s.wake_phrase_model = "hey_clip_that-0.0.1".into());
+        f.refresh::<FakeRecorder>().await;
+        let signal = next(&mut changed).await.expect("PropertiesChanged");
+        let args = signal.args().unwrap();
+        let names: Vec<&str> = args.changed_properties().keys().map(|k| &**k).collect();
+        assert_eq!(names, ["WakePhraseModel"]);
+        assert_eq!(p.wake_phrase_model().await.unwrap(), "hey_clip_that-0.0.1");
     });
 }
 
