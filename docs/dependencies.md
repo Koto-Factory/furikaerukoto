@@ -63,6 +63,16 @@ developer's PC. The app does not use them. The script installs them into
 | `livekit-wakeword[train]` 2.2.0 (PyPI) | LiveKit's trainer: makes the voices through LiveKit Inference (paid), trains and exports the `.onnx` | Apache-2.0 | 2026-12-25 (Daniel) |
 | PyTorch 2.14.1, ROCm 7.2 build (download.pytorch.org; CPU build with `--cpu`) | Runs the training on the AMD GPU | BSD-3-Clause | 2026-12-25 (Daniel) |
 
+## AppImage build only
+
+Tools for the AppImage spike (#165). Used only inside the build container,
+never installed on the system. Both are pinned by version and SHA-256.
+
+| Tool | Why | License | Approved |
+|---|---|---|---|
+| `appimagetool` 1.9.1 (GitHub release of AppImage/appimagetool, `appimagetool-x86_64.AppImage`, 15,092,216 bytes, SHA-256 `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`) | Packs a prepared folder into an AppImage. By default it downloads the latest runtime; `--runtime-file` gives it the pinned one below. Checked 2026-12-26: 1.9.1 released 2025-11-18, last commit 2026-11-06, not archived; two main maintainers. | MIT | 2026-12-26 (Daniel, #165) |
+| `type2-runtime` 20251108 (GitHub release of AppImage/type2-runtime, `runtime-x86_64`, 944,632 bytes, SHA-256 `2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d`) | The start of every AppImage: mounts the contents and starts the app. **Becomes part of the file users download.** Statically linked, so users do not need libfuse2. Checked 2026-12-26: last commit 2026-10-19, last push 2026-12-08, not archived; same two main maintainers. | MIT; statically links musl, libfuse (LGPL-2), squashfuse, libzstd and zlib. Before a release, check what the LGPL asks for when we distribute it. | 2026-12-26 (Daniel, #165) |
+
 ## Bundled assets
 
 | Asset | Used by | Why | License | Approved |
