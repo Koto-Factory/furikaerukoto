@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -114,8 +115,18 @@ fn create_part(path: &Path) -> io::Result<fs::File> {
 
 /// Removes the part file at `path` unless a process is still writing it.
 fn remove_stale_part(path: &Path) {
-    if let Ok(part) = fs::File::options().write(true).open(path)
-        && part.try_lock().is_ok()
+    if let Ok(part) = fs::File::options().write(true).open(path) {
+        remove_if_stale(&part, path);
+    }
+}
+
+/// `part` is the file that was at `path` when it was opened. Another prune may
+/// have removed it since, and a writer made a new one.
+fn remove_if_stale(part: &fs::File, path: &Path) {
+    let id = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    if part.try_lock().is_ok()
+        && let (Ok(opened), Ok(there)) = (part.metadata(), fs::symlink_metadata(path))
+        && id(opened) == id(there)
     {
         // Still locked here, so `create_part` sees that it is gone.
         let _ = fs::remove_file(path);
@@ -505,6 +516,18 @@ mod tests {
             drop(part); // as when the process is killed
             prune(&dir.0, &HashSet::new());
             assert_eq!(entries(&dir.0), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_part_file_made_after_another_prune_is_kept() {
+            let dir = TempDir::new();
+            let path = dir.0.join(part_name("a.jpg", 1));
+            // Two prunes open the stale file, the other one removes it.
+            let stale = fs::File::create(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            let _part = create_part(&path).unwrap();
+            remove_if_stale(&stale, &path);
+            assert!(path.exists());
         }
 
         #[test]
