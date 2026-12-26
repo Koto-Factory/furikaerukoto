@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QList, QString, QVariant};
 
 use furikaerukoto_core::config::{Config, MEMORY_CAP_MB};
 use furikaerukoto_core::config_edit::Setting;
@@ -20,14 +20,18 @@ use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 
 use crate::app_bus::{start_recording, stop_recording};
 use crate::config_file;
+use crate::now_bridge::{map, text};
 use crate::restart::{Offer, Restart};
 use crate::scan::watch_target;
+use crate::settings_view::{Choice, memory_note, offer_view, video_view};
 
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
     }
 
     #[auto_cxx_name]
@@ -37,9 +41,14 @@ pub mod qobject {
         #[qproperty(i32, seconds, READ, NOTIFY)]
         #[qproperty(i32, memory_cap, READ, NOTIFY)]
         #[qproperty(i32, automatic_cap, READ, NOTIFY)]
+        #[qproperty(QString, memory_note, READ, NOTIFY)]
         #[qproperty(QString, encoder, READ, NOTIFY)]
         #[qproperty(QString, codec, READ, NOTIFY)]
+        #[qproperty(QVariant, codecs, READ, NOTIFY)]
+        #[qproperty(QString, codec_note, READ, NOTIFY)]
         #[qproperty(QString, resolution, READ, NOTIFY)]
+        #[qproperty(QVariant, resolutions, READ, NOTIFY)]
+        #[qproperty(QString, resolution_note, READ, NOTIFY)]
         #[qproperty(i32, framerate, READ, NOTIFY)]
         #[qproperty(i32, bitrate, READ, NOTIFY)]
         #[qproperty(bool, system_audio, READ, NOTIFY)]
@@ -56,9 +65,12 @@ pub mod qobject {
         #[qproperty(QString, file_error, READ, NOTIFY)]
         #[qproperty(QString, failed_key, READ, NOTIFY)]
         #[qproperty(QString, failure, READ, NOTIFY)]
-        #[qproperty(QString, offer, READ, NOTIFY)]
+        #[qproperty(bool, offered, READ, NOTIFY)]
+        #[qproperty(QString, offer_text, READ, NOTIFY)]
+        #[qproperty(QString, offer_note, READ, NOTIFY)]
+        #[qproperty(QString, offer_action, READ, NOTIFY)]
         #[qproperty(bool, restarting, READ, NOTIFY)]
-        #[qproperty(QString, restart_error, READ, NOTIFY)]
+        #[qproperty(bool, restart_failed, READ, NOTIFY)]
         type Settings = super::SettingsRust;
 
         /// Reads the file and follows it from now on; also called on every
@@ -81,7 +93,7 @@ pub mod qobject {
         /// The daemon's state (`DaemonStatus.stateKind`).
         #[qinvokable]
         fn daemon_state(self: Pin<&mut Settings>, state: &QString);
-        /// Does what `offer` says: "restart" or "start" recording.
+        /// Does what is offered: restarts or starts recording.
         #[qinvokable]
         fn restart(self: Pin<&mut Settings>);
     }
@@ -105,10 +117,16 @@ pub struct SettingsRust {
     memory_cap: i32,
     /// What automatic comes to, in MB.
     automatic_cap: i32,
+    memory_note: QString,
     encoder: QString,
-    /// What the file says; software ignores it (ADR 0023).
+    /// The one in use; software ignores what the file says (ADR 0023).
     codec: QString,
+    /// Pills to choose from, see [`choices`].
+    codecs: QVariant,
+    codec_note: QString,
     resolution: QString,
+    resolutions: QVariant,
+    resolution_note: QString,
     framerate: i32,
     /// In kbit/s.
     bitrate: i32,
@@ -132,10 +150,16 @@ pub struct SettingsRust {
     /// The key the last change failed for, and why; empty otherwise.
     failed_key: QString,
     failure: QString,
-    /// "restart", "start" or empty.
-    offer: QString,
+    /// The banner is shown: there is something to apply, or it is being
+    /// applied.
+    offered: bool,
+    offer_text: QString,
+    offer_note: QString,
+    offer_action: QString,
     restarting: bool,
-    restart_error: QString,
+    restart_failed: bool,
+    /// Why the last restart failed; empty otherwise.
+    restart_error: String,
     /// The last valid config read.
     config: Config,
     restart: Restart,
@@ -149,6 +173,18 @@ macro_rules! set {
             $obj.as_mut().$changed();
         }
     }};
+}
+
+/// `options` of a `ChoicePills`.
+pub(crate) fn choices(all: &[Choice]) -> QVariant {
+    let mut list = QList::<QVariant>::default();
+    for choice in all {
+        list.append(map(&[
+            ("text", text(&choice.text)),
+            ("value", text(&choice.value)),
+        ]));
+    }
+    QVariant::from(&list)
 }
 
 /// Every number in the config fits.
@@ -213,14 +249,24 @@ impl qobject::Settings {
         set!(self, seconds, seconds_changed, int(c.buffer.seconds));
         let cap = c.buffer.memory_cap_mb.map_or(0, int);
         set!(self, memory_cap, memory_cap_changed, cap);
-        let automatic = int(automatic_cap(c));
-        set!(self, automatic_cap, automatic_cap_changed, automatic);
+        let automatic = automatic_cap(c);
+        set!(self, automatic_cap, automatic_cap_changed, int(automatic));
+        let note = QString::from(&memory_note(c.buffer.memory_cap_mb, automatic));
+        set!(self, memory_note, memory_note_changed, note);
+        let video = video_view(&c.video);
         let encoder = QString::from(&c.video.encoder.to_string());
         set!(self, encoder, encoder_changed, encoder);
-        let codec = QString::from(&c.video.codec.to_string());
+        set!(self, codecs, codecs_changed, choices(&video.codecs));
+        let codec = QString::from(&video.codec.to_string());
         set!(self, codec, codec_changed, codec);
+        let note = QString::from(video.codec_note);
+        set!(self, codec_note, codec_note_changed, note);
+        let resolutions = choices(&video.resolutions);
+        set!(self, resolutions, resolutions_changed, resolutions);
         let resolution = QString::from(&c.video.resolution.to_string());
         set!(self, resolution, resolution_changed, resolution);
+        let note = QString::from(video.resolution_note);
+        set!(self, resolution_note, resolution_note_changed, note);
         set!(self, framerate, framerate_changed, int(c.video.framerate));
         set!(self, bitrate, bitrate_changed, int(c.video.bitrate_kbps));
         set!(self, system_audio, system_audio_changed, c.audio.system);
@@ -296,12 +342,19 @@ impl qobject::Settings {
     }
 
     fn show_offer(mut self: Pin<&mut Self>) {
-        let offer = match self.rust().restart.offer(&self.rust().config) {
-            Offer::None => "",
-            Offer::Restart => "restart",
-            Offer::Start => "start",
-        };
-        set!(self, offer, offer_changed, QString::from(offer));
+        let rust = self.rust();
+        let offer = rust.restart.offer(&rust.config);
+        let view = offer_view(offer, &rust.restart_error);
+        let failed = !rust.restart_error.is_empty();
+        let offered = offer != Offer::None || rust.restarting;
+        let text = QString::from(&view.text);
+        set!(self, offer_text, offer_text_changed, text);
+        let note = QString::from(view.note);
+        set!(self, offer_note, offer_note_changed, note);
+        let action = QString::from(view.action);
+        set!(self, offer_action, offer_action_changed, action);
+        set!(self, restart_failed, restart_failed_changed, failed);
+        set!(self, offered, offered_changed, offered);
     }
 
     fn restart(mut self: Pin<&mut Self>) {
@@ -309,13 +362,9 @@ impl qobject::Settings {
         if self.rust().restarting || offer == Offer::None {
             return;
         }
+        self.as_mut().rust_mut().restart_error.clear();
         set!(self, restarting, restarting_changed, true);
-        set!(
-            self,
-            restart_error,
-            restart_error_changed,
-            QString::default()
-        );
+        self.as_mut().show_offer();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let result = zbus::block_on(async {
@@ -337,12 +386,7 @@ impl qobject::Settings {
             Err(e) => {
                 let e = format!("Cannot restart recording: {e}");
                 eprintln!("furikaerukoto-ui: settings: {e}");
-                set!(
-                    self,
-                    restart_error,
-                    restart_error_changed,
-                    QString::from(&e)
-                );
+                self.as_mut().rust_mut().restart_error = e;
             }
         }
         self.show_offer();

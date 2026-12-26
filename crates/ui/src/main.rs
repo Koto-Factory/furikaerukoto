@@ -48,6 +48,7 @@ mod restart;
 mod scan;
 mod screens_bridge;
 mod settings_bridge;
+mod settings_view;
 #[cfg(test)]
 mod test_bus;
 mod thumbs;

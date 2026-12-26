@@ -339,11 +339,13 @@ impl qobject::LiveBuffer {
 /// Not `QHash`: QML in Qt 6.8 (Debian 13) cannot read a `QVariantHash`.
 type Map = QMap<QMapPair_QString_QVariant>;
 
-fn text(s: &str) -> QVariant {
+/// A string for [`map`].
+pub(crate) fn text(s: &str) -> QVariant {
     QVariant::from(&QString::from(s))
 }
 
-fn map(entries: &[(&str, QVariant)]) -> QVariant {
+/// An object for QML.
+pub(crate) fn map(entries: &[(&str, QVariant)]) -> QVariant {
     let mut m = Map::default();
     for (key, value) in entries {
         m.insert(QString::from(*key), value.clone());
