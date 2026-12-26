@@ -26,7 +26,7 @@ use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 use crate::clip_ops::{delete_clip, rename_clip};
 use crate::demo::{Mode, sample_clips};
 use crate::file_manager;
-use crate::library::{ClipCard, ClipInfo, DayGroup, clip_in_next_row, column_of, library_view};
+use crate::library::{ClipCard, ClipInfo, DayGroup, RowCursor, library_view};
 use crate::model::Event;
 use crate::scan::{Scan, scan, watch_target};
 use crate::thumbs::{self, cache_file, frame_at_ms, prune};
@@ -56,21 +56,20 @@ pub mod qobject {
         #[qinvokable]
         fn refresh(self: Pin<&mut ClipLibrary>);
 
-        /// The column of the clip in a grid of `columns`; -1 if it is not
-        /// listed.
-        #[qinvokable]
-        fn column_of(self: &ClipLibrary, path: &QString, columns: i32) -> i32;
-
-        /// The clip Up or Down selects from the one at `path`: in `column`
-        /// of the next row, or that row's last. Empty without clips.
+        /// The clip Up or Down selects from the one at `path` in a grid of
+        /// `columns`. Empty without clips.
         #[qinvokable]
         fn clip_in_next_row(
-            self: &ClipLibrary,
+            self: Pin<&mut ClipLibrary>,
             path: &QString,
             columns: i32,
-            column: i32,
             down: bool,
         ) -> QString;
+
+        /// The user selected a clip in another way: Up and Down go on from
+        /// its own column.
+        #[qinvokable]
+        fn forget_column(self: Pin<&mut ClipLibrary>);
 
         /// Opens the clip in the default player.
         #[qinvokable]
@@ -129,6 +128,7 @@ pub struct ClipLibraryRust {
     clips: Vec<ClipInfo>,
     /// The same clips by day, as published in `groups`.
     days: Vec<DayGroup>,
+    cursor: RowCursor,
     /// Clip path → its finished thumbnail.
     thumbnails: HashMap<String, PathBuf>,
     /// Thumbnails already handed to the thumbnailer (made or failed): each
@@ -309,18 +309,17 @@ impl qobject::ClipLibrary {
         }
     }
 
-    fn column_of(&self, path: &QString, columns: i32) -> i32 {
+    fn clip_in_next_row(self: Pin<&mut Self>, path: &QString, columns: i32, down: bool) -> QString {
         let columns = usize::try_from(columns).unwrap_or(0);
-        column_of(&self.rust().days, columns, &path.to_string())
-            .and_then(|column| i32::try_from(column).ok())
-            .unwrap_or(-1)
+        let mut rust = self.rust_mut();
+        let ClipLibraryRust { days, cursor, .. } = &mut *rust;
+        cursor
+            .step(days, columns, &path.to_string(), down)
+            .map_or_else(QString::default, QString::from)
     }
 
-    fn clip_in_next_row(&self, path: &QString, columns: i32, column: i32, down: bool) -> QString {
-        let columns = usize::try_from(columns).unwrap_or(0);
-        let column = usize::try_from(column).unwrap_or(0);
-        clip_in_next_row(&self.rust().days, columns, &path.to_string(), column, down)
-            .map_or_else(QString::default, QString::from)
+    fn forget_column(self: Pin<&mut Self>) {
+        self.rust_mut().cursor.forget();
     }
 
     /// Opens the clip in the default player (ADR 0027).

@@ -170,38 +170,68 @@ fn cell(rows: &[&[ClipCard]], path: &str) -> Option<(usize, usize)> {
         .find_map(|(row, r)| Some((r, row.iter().position(|c| c.path == path)?)))
 }
 
-/// The column of the clip at `path` in a grid of `columns`.
-#[must_use]
-pub fn column_of(days: &[DayGroup], columns: usize, path: &str) -> Option<usize> {
-    cell(&rows(days, columns), path).map(|(_, column)| column)
+/// Moves the selection with Up and Down. It stays in the column the first
+/// press started in, also past a shorter row.
+#[derive(Debug, Default)]
+pub struct RowCursor(Option<Landed>);
+
+/// Where the last Up or Down left the selection.
+#[derive(Debug)]
+struct Landed {
+    path: String,
+    columns: usize,
+    /// The column of the clip at `path`.
+    at: usize,
+    /// The column to go on in.
+    kept: usize,
 }
 
-/// The clip that Up or Down (`down`) selects from the one at `path`: the one
-/// in `column` of the next row, or that row's last if it is shorter. In the
-/// first and last row the selection stays; if `path` is not listed, it is the
-/// first clip. `None` without clips.
-#[must_use]
-pub fn clip_in_next_row<'a>(
-    days: &'a [DayGroup],
-    columns: usize,
-    path: &str,
-    column: usize,
-    down: bool,
-) -> Option<&'a str> {
-    let rows = rows(days, columns);
-    let Some((row, current)) = cell(&rows, path) else {
-        return Some(&rows.first()?.first()?.path);
-    };
-    let next = if down {
-        rows.get(row + 1)
-    } else {
-        row.checked_sub(1).map(|r| &rows[r])
-    };
-    let clip = match next {
-        Some(next) => next.get(column).or(next.last())?,
-        None => &rows[row][current],
-    };
-    Some(&clip.path)
+impl RowCursor {
+    /// The clip that Up or Down (`down`) selects from the one at `path` in a
+    /// grid of `columns`: the one in the next row, or that row's last if it is
+    /// shorter. In the first and last row the selection stays; if `path` is
+    /// not listed, it is the first clip. `None` without clips.
+    pub fn step<'a>(
+        &mut self,
+        days: &'a [DayGroup],
+        columns: usize,
+        path: &str,
+        down: bool,
+    ) -> Option<&'a str> {
+        let rows = rows(days, columns);
+        let Some((row, at)) = cell(&rows, path) else {
+            return Some(&rows.first()?.first()?.path);
+        };
+        let kept = match &self.0 {
+            // Not if clips came or went and moved this one sideways.
+            Some(l) if l.path == path && l.columns == columns && l.at == at => l.kept,
+            _ => at,
+        };
+        let next = if down {
+            rows.get(row + 1)
+        } else {
+            row.checked_sub(1).map(|r| &rows[r])
+        };
+        let (at, clip) = match next {
+            Some(next) => {
+                let at = kept.min(next.len() - 1);
+                (at, &next[at])
+            }
+            None => (at, &rows[row][at]),
+        };
+        self.0 = Some(Landed {
+            path: clip.path.clone(),
+            columns,
+            at,
+            kept,
+        });
+        Some(&clip.path)
+    }
+
+    /// The user selected a clip in another way: its own column counts.
+    pub fn forget(&mut self) {
+        self.0 = None;
+    }
 }
 
 /// The heading of `day` and the date shown next to it.
@@ -525,14 +555,11 @@ mod tests {
         library_view(&clips, TODAY)
     }
 
-    /// Presses Down or Up `times` times from `path`, as the page does: the
-    /// column is the one the first press started in.
+    /// Presses Down or Up `times` times from `path`.
     fn press(days: &[DayGroup], columns: usize, path: &str, down: bool, times: usize) -> String {
-        let column = column_of(days, columns, path).unwrap();
+        let mut cursor = RowCursor::default();
         (0..times).fold(path.to_owned(), |path, _| {
-            clip_in_next_row(days, columns, &path, column, down)
-                .unwrap()
-                .to_owned()
+            cursor.step(days, columns, &path, down).unwrap().to_owned()
         })
     }
 
@@ -595,8 +622,52 @@ mod tests {
     #[test]
     fn without_a_selection_the_first_clip() {
         let days = days(&[2, 1]);
-        assert_eq!(column_of(&days, 3, "gone"), None);
-        assert_eq!(clip_in_next_row(&days, 3, "gone", 0, true), Some("a"));
-        assert_eq!(clip_in_next_row(&[], 3, "", 0, true), None);
+        let mut cursor = RowCursor::default();
+        assert_eq!(cursor.step(&days, 3, "gone", true), Some("a"));
+        assert_eq!(cursor.step(&[], 3, "", true), None);
+    }
+
+    #[test]
+    fn a_clip_moved_to_another_column_goes_on_from_there() {
+        // a b c      new a b
+        // d      ->  c   d
+        let (before, mut after) = (days(&[4]), days(&[5]));
+        for (clip, name) in after[0].clips.iter_mut().zip(["new", "a", "b", "c", "d"]) {
+            clip.path = name.to_owned();
+        }
+        let mut cursor = RowCursor::default();
+        assert_eq!(cursor.step(&before, 3, "a", false), Some("a"));
+        assert_eq!(cursor.step(&after, 3, "a", true), Some("d"));
+    }
+
+    #[test]
+    fn a_clip_still_in_its_column_keeps_the_other_one() {
+        // a b c
+        // -----
+        // d
+        // -----
+        // e f g
+        let days = days(&[3, 1, 3]);
+        let mut cursor = RowCursor::default();
+        assert_eq!(cursor.step(&days, 3, "c", true), Some("d"));
+        // Only the rows above changed.
+        assert_eq!(cursor.step(&days[1..], 3, "d", true), Some("g"));
+    }
+
+    #[test]
+    fn another_grid_or_selection_forgets_the_column() {
+        // a b c
+        // -----
+        // d
+        // -----
+        // e f g
+        let days = days(&[3, 1, 3]);
+        let mut cursor = RowCursor::default();
+        assert_eq!(cursor.step(&days, 3, "c", true), Some("d"));
+        assert_eq!(cursor.step(&days, 2, "d", true), Some("e"), "two columns");
+
+        assert_eq!(cursor.step(&days, 3, "c", true), Some("d"));
+        cursor.forget();
+        assert_eq!(cursor.step(&days, 3, "d", true), Some("e"), "clicked");
     }
 }
