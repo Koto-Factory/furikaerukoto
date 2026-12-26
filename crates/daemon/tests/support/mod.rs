@@ -217,6 +217,11 @@ impl FakeNotifications {
         self.calls.lock().unwrap().clone()
     }
 
+    /// Leaves every `Notify` unanswered until the guard is dropped.
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, Vec<NotifyCall>> {
+        self.calls.lock().unwrap()
+    }
+
     /// Waits up to 5 s for `n` calls.
     pub fn wait_for(&self, n: usize) -> Vec<NotifyCall> {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

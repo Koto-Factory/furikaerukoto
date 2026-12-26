@@ -61,9 +61,12 @@ pause and resume it (ADR 0014):
 
 Once the app (ADR 0014) has owned `fyi.yoroi.Furikaerukoto.App`, the daemon
 follows that name with `NameOwnerChanged`. When it loses its owner (Quit or
-a crash of the app), the daemon stops capture, closes the screen cast and
-exits with status 0, so systemd does not restart it. A daemon that never saw
-the app (CLI only, `systemctl`) keeps running.
+a crash of the app), the daemon stops capture and closes the screen cast. It
+lets running saves finish and report their result, at most 60 s, and exits
+with status 0, so systemd does not restart it. If the app is back by then, the
+daemon stays and goes on following it; if it is back at once, recording just
+goes on (ADR 0032). A daemon that never saw the
+app (CLI only, `systemctl`) keeps running.
 
 ### Properties
 

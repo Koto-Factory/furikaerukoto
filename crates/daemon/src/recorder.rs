@@ -900,6 +900,10 @@ mod tests {
     use furikaerukoto_capture::pipeline::AudioRole;
 
     use super::*;
+    use crate::support::{FakeNotifications, PrivateBus};
+    use crate::{
+        APP_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH, follow_app, serve, set_notifications,
+    };
 
     const TEST: VideoSource = VideoSource::Test {
         width: 320,
@@ -1088,11 +1092,8 @@ mod tests {
         names
     }
 
-    /// #140: the buffer is gone after a stop, so the running save is all
-    /// there is of the clip.
-    #[test]
-    fn a_start_during_a_save_keeps_its_files_and_does_not_wait_for_it() {
-        let dir = TestDir::new("restart");
+    /// A recorder with a second of test video in its buffer.
+    fn recording_in(dir: &TestDir) -> CaptureRecorder {
         let mut config = Config::default();
         config.video.bitrate_kbps = 1000;
         let setup = Setup {
@@ -1110,6 +1111,15 @@ mod tests {
         wait_until("a second in the buffer", || {
             recorder.status().buffered >= Duration::from_secs(1)
         });
+        recorder
+    }
+
+    /// #140: the buffer is gone after a stop, so the running save is all
+    /// there is of the clip.
+    #[test]
+    fn a_start_during_a_save_keeps_its_files_and_does_not_wait_for_it() {
+        let dir = TestDir::new("restart");
+        let recorder = recording_in(&dir);
 
         // A failed assertion drops `release`, which ends the save; the scope
         // then waits for the threads before `dir` is removed.
@@ -1149,6 +1159,118 @@ mod tests {
                 [path.file_name().unwrap().to_str().unwrap()]
             );
         });
+    }
+
+    /// #163, over a private bus. Saves are held up by their turn, and the
+    /// notification by its server.
+    #[test]
+    fn the_app_quits_during_a_save() {
+        let bus = PrivateBus::require();
+        let notes = zbus::block_on(FakeNotifications::serve(&bus));
+        let dir = TestDir::new("app-quit");
+        let recorder = Arc::new(recording_in(&dir));
+        let conn = zbus::block_on(async {
+            let builder = zbus::connection::Builder::address(bus.address());
+            let conn = serve(builder, Arc::clone(&recorder)).await.unwrap();
+            let on = set_notifications::<CaptureRecorder>(&conn, true).await;
+            on.unwrap();
+            conn
+        });
+        let state = || recorder.status().status.state();
+        let app = || {
+            zbus::block_on(async {
+                let app = bus.connect().await;
+                app.request_name(APP_BUS_NAME).await.unwrap();
+                app
+            })
+        };
+        // Returns once the save has its clip.
+        let save_last = |seconds: Option<u32>| {
+            let before = recorder.shared.next_save.load(Ordering::Relaxed);
+            let client = zbus::block_on(bus.connect());
+            let call = std::thread::spawn(move || {
+                let (name, interface) = (Some(BUS_NAME), Some(INTERFACE));
+                let reply = zbus::block_on(async {
+                    if let Some(seconds) = seconds {
+                        let body = (seconds,);
+                        let call =
+                            client.call_method(name, OBJECT_PATH, interface, "SaveLast", &body);
+                        call.await
+                    } else {
+                        let call = client.call_method(name, OBJECT_PATH, interface, "Save", &());
+                        call.await
+                    }
+                });
+                reply.map(|_| ())
+            });
+            wait_until("a save under way", || {
+                recorder.shared.next_save.load(Ordering::Relaxed) > before
+            });
+            call
+        };
+        let (exit, exits) = mpsc::channel();
+        let followed = Arc::clone(&recorder);
+        std::thread::spawn(move || {
+            follow_app(&conn, &followed, Duration::from_secs(60), move || {
+                let _ = exit.send(());
+            })
+        });
+        let first = app();
+        // Until the daemon has seen it.
+        std::thread::sleep(Duration::from_millis(500));
+
+        let turn = lock(&recorder.shared.saves);
+        let calls = [save_last(None), save_last(Some(30))];
+        drop(first);
+        wait_until("a stop at the quit", || state() == State::Idle);
+
+        // Back and gone again during the saves: stops at once too.
+        let second = app();
+        recorder.start_and_wait();
+        assert_eq!(state(), State::Recording);
+        drop(second);
+        wait_until("a stop at the second quit", || state() == State::Idle);
+
+        // Back once more when the saves end: the daemon stays.
+        let third = app();
+        recorder.start_and_wait();
+        drop(turn);
+        for call in calls {
+            call.join().unwrap().unwrap();
+        }
+        assert_eq!(notes.wait_for(2).len(), 2);
+        let early = exits.recv_timeout(Duration::from_secs(1));
+        assert!(early.is_err(), "exited under the app");
+        assert_eq!(state(), State::Recording);
+
+        // The last quit: exits once the clip is there and the user told.
+        let turn = lock(&recorder.shared.saves);
+        let call = save_last(Some(30));
+        drop(third);
+        wait_until("a stop at the last quit", || state() == State::Idle);
+        let early = exits.recv_timeout(Duration::from_millis(300));
+        assert!(early.is_err(), "exited during the save");
+        let unanswered = notes.hold();
+        drop(turn);
+        call.join().unwrap().unwrap();
+        let early = exits.recv_timeout(Duration::from_millis(300));
+        assert!(early.is_err(), "exited before the notification");
+        drop(unanswered);
+        exits.recv_timeout(Duration::from_secs(15)).unwrap();
+        assert_eq!(notes.calls().len(), 3);
+        let names = file_names(&dir.0);
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(names.iter().all(|n| n.starts_with("Clip_")), "{names:?}");
+
+        // A notification server that never answers holds it up only briefly.
+        drop(notes);
+        let mute = zbus::block_on(bus.connect());
+        zbus::block_on(mute.request_name("org.freedesktop.Notifications")).unwrap();
+        let fourth = app();
+        recorder.start_and_wait();
+        save_last(None).join().unwrap().unwrap();
+        drop(fourth);
+        exits.recv_timeout(Duration::from_secs(15)).unwrap();
     }
 
     #[test]

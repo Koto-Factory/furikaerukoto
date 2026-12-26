@@ -8,6 +8,7 @@
 
 pub mod clip_files;
 pub mod notify;
+mod pending;
 pub mod recorder;
 pub mod token;
 pub mod trim;
@@ -17,7 +18,7 @@ use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use furikaerukoto_core::config::Codec;
@@ -26,6 +27,8 @@ use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveErr
 use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::State;
 use notify::Notice;
+use pending::PendingSaves;
+use recorder::CaptureRecorder;
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
 use zbus::object_server::SignalEmitter;
@@ -95,6 +98,9 @@ impl Recorder for IdleRecorder {
     }
 }
 
+/// How long a notification server that does not answer may hold up the exit.
+const NOTIFY_LIMIT: Duration = Duration::from_secs(3);
+
 /// The served object. Property values come from the last snapshot taken by
 /// [`refresh`] (or at creation), so `PropertiesChanged` and `Get` agree.
 pub struct Service<R: Recorder> {
@@ -108,6 +114,8 @@ pub struct Service<R: Recorder> {
     popup_present: Arc<AtomicBool>,
     /// Save results being signalled right now; `Source` stays put meanwhile.
     reporting: AtomicUsize,
+    /// Saves from the request until the result is out, notification included.
+    saves: Arc<PendingSaves>,
 }
 
 impl<R: Recorder> Service<R> {
@@ -120,6 +128,7 @@ impl<R: Recorder> Service<R> {
             notifications: AtomicBool::new(false),
             popup_present: Arc::new(AtomicBool::new(false)),
             reporting: AtomicUsize::new(0),
+            saves: Arc::default(),
         }
     }
 
@@ -130,6 +139,7 @@ impl<R: Recorder> Service<R> {
     /// Saves, refreshes the properties and emits `ClipSaved` or
     /// `SaveFailed`. Shared by the `Save` method and the hotkey.
     async fn save_and_signal(&self, emitter: &SignalEmitter<'_>) -> Result<String, ServiceError> {
+        let _pending = self.saves.add();
         let source = self.recorder.status().source;
         let result = self.recorder.save().await;
         self.report_save(result, source, emitter).await
@@ -191,11 +201,20 @@ impl<R: Recorder> Service<R> {
             return;
         }
         let conn = emitter.connection().clone();
+        let (answered, answer) = mpsc::channel();
         std::thread::spawn(move || {
             if let Err(e) = zbus::block_on(notify::send(&conn, &notice)) {
                 eprintln!("furikaerukoto-daemon: cannot show a notification: {e}");
             }
+            let _ = answered.send(());
         });
+        if save_result {
+            let pending = self.saves.add();
+            std::thread::spawn(move || {
+                let _ = answer.recv_timeout(NOTIFY_LIMIT);
+                drop(pending);
+            });
+        }
     }
 
     /// Takes a new snapshot and emits `PropertiesChanged` for what changed.
@@ -264,6 +283,7 @@ impl<R: Recorder> Service<R> {
         seconds: u32,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<String, ServiceError> {
+        let _pending = self.saves.add();
         let source = self.recorder.status().source;
         let result = if seconds == 0 {
             Err(SaveError::Failed("cannot save the last 0 seconds".into()))
@@ -613,6 +633,80 @@ impl AppWatch {
         gone
     }
 }
+
+/// Recording follows the app (ADRs 0014, 0032): each time it quits, stops
+/// `recorder` at once, waits until the results of the saves it has begun are
+/// out, at most `limit`, and calls `exit`, unless the app is back by then.
+/// Blocks until the connection closes.
+///
+/// # Errors
+/// If the service is not served on `conn` or the app's name cannot be
+/// followed.
+pub fn follow_app(
+    conn: &Connection,
+    recorder: &Arc<CaptureRecorder>,
+    limit: Duration,
+    exit: impl Fn() + Send + Sync + 'static,
+) -> zbus::Result<()> {
+    let saves = zbus::block_on(async {
+        let server = conn.object_server();
+        let iface = server
+            .interface::<_, Service<CaptureRecorder>>(OBJECT_PATH)
+            .await?;
+        zbus::Result::Ok(Arc::clone(&iface.get().await.saves))
+    })?;
+    let exit = Arc::new(exit);
+    let changes = Arc::new(AtomicUsize::new(0));
+    let mut watch = AppWatch::default();
+    zbus::block_on(follow_name(conn, APP_BUS_NAME, |owned| {
+        let change = changes.fetch_add(1, Ordering::SeqCst) + 1;
+        if watch.app_gone(owned) {
+            let (conn, recorder) = (conn.clone(), Arc::clone(recorder));
+            let (saves, exit) = (Arc::clone(&saves), Arc::clone(&exit));
+            let changes = Arc::clone(&changes);
+            // Otherwise the app is back, or its next quit sees to it.
+            let still_gone = move || changes.load(Ordering::SeqCst) == change;
+            // Not here: that would hold up the connection, and a second
+            // quit during the wait has to stop at once too.
+            std::thread::spawn(move || {
+                if !still_gone() {
+                    return;
+                }
+                eprintln!("furikaerukoto-daemon: the app quit; stopping");
+                recorder.stop_and_wait();
+                // Gives calls from before the quit time to begin.
+                round_trip(&conn);
+                if !saves.wait(limit) {
+                    eprintln!("furikaerukoto-daemon: a save did not finish in time");
+                }
+                // A reply goes out just after its save stops counting.
+                round_trip(&conn);
+                if still_gone() {
+                    exit();
+                }
+            });
+        }
+        true
+    }))
+}
+
+/// Asks the bus something and waits for the answer, so the connection gets to
+/// what it had to handle or send before.
+fn round_trip(conn: &Connection) {
+    let _ = zbus::block_on(conn.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "GetId",
+        &(),
+    ));
+}
+
+// For the tests in `recorder`, which need its private parts and a bus.
+#[cfg(test)]
+#[allow(clippy::pedantic)] // like the integration tests it belongs to
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 #[cfg(test)]
 mod tests {
