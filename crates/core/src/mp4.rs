@@ -545,17 +545,33 @@ mod tests {
         assert!(matches!(read(Vec::new()), Err(Mp4Error::NoMoov)));
     }
 
+    /// A clip whose writing was cut short: without the whole header of
+    /// `moov` there is none, with it the body ends too early.
     #[test]
-    fn truncated_or_garbage_files_are_errors_not_panics() {
-        let full_clip = clip();
-        for len in 0..full_clip.len() {
-            let _ = read(full_clip[..len].to_vec());
+    fn a_clip_cut_anywhere_is_an_error() {
+        let clip = clip();
+        let moov_header_end = file(&[]).len();
+        for len in 0..clip.len() {
+            let result = read(clip[..len].to_vec());
+            let expected = match &result {
+                Err(Mp4Error::NoMoov) => len < moov_header_end,
+                Err(Mp4Error::Io(e)) => {
+                    len >= moov_header_end && e.kind() == io::ErrorKind::UnexpectedEof
+                }
+                _ => false,
+            };
+            assert!(expected, "{len} of {} bytes: {result:?}", clip.len());
         }
-        assert!(read(full_clip[..full_clip.len() - 10].to_vec()).is_err());
+    }
+
+    #[test]
+    fn garbage_is_an_error() {
         // A box claiming to be smaller than its header.
         let bad = [&3u32.to_be_bytes()[..], b"moov"].concat();
-        assert!(read(bad).is_err());
-        let _ = read(b"not an mp4 file at all, just text".to_vec());
+        assert!(matches!(read(bad), Err(Mp4Error::Malformed("box size"))));
+        // The first four bytes as a size point far behind the end.
+        let text = b"not an mp4 file at all, just text".to_vec();
+        assert!(matches!(read(text), Err(Mp4Error::NoMoov)));
     }
 
     #[test]
