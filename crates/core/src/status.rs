@@ -18,6 +18,16 @@ pub enum State {
 }
 
 impl State {
+    /// All of them.
+    pub const ALL: [Self; 4] = [Self::Idle, Self::Starting, Self::Recording, Self::Error];
+
+    /// The one with this name on D-Bus; `None` for one that only a newer
+    /// daemon knows.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == name)
+    }
+
     /// The value of the D-Bus `State` property.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -200,11 +210,32 @@ mod tests {
     }
 
     #[test]
-    fn state_names_match_the_dbus_values() {
-        assert_eq!(State::Idle.as_str(), "idle");
-        assert_eq!(State::Starting.as_str(), "starting");
-        assert_eq!(State::Recording.as_str(), "recording");
-        assert_eq!(State::Error.as_str(), "error");
+    fn states_have_the_names_of_the_bus() {
+        for (state, name) in [
+            (State::Idle, "idle"),
+            (State::Starting, "starting"),
+            (State::Recording, "recording"),
+            (State::Error, "error"),
+        ] {
+            assert_eq!(state.as_str(), name);
+            assert_eq!(State::from_name(name), Some(state));
+        }
+        for unknown in ["", "Recording", "recording ", "paused"] {
+            assert_eq!(State::from_name(unknown), None, "{unknown:?}");
+        }
+    }
+
+    /// One that is missing in `ALL` could not be read from D-Bus.
+    #[test]
+    fn all_has_every_state() {
+        // A new state does not compile here; it belongs in `ALL` too.
+        let place = |state| match state {
+            State::Idle => 0,
+            State::Starting => 1,
+            State::Recording => 2,
+            State::Error => 3,
+        };
+        assert_eq!(State::ALL.map(place), [0, 1, 2, 3]);
     }
 
     #[test]
