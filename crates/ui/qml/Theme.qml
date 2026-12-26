@@ -4,6 +4,7 @@
 pragma Singleton
 
 import QtQuick
+import fyi.yoroi.Furikaerukoto
 
 QtObject {
     id: theme
@@ -38,32 +39,107 @@ QtObject {
     readonly property int sizeHeroCompact: 52
     readonly property real brandSubtitleSpacing: 1.4
 
-    // Colours.
-    readonly property color background: "#0F142B"
-    readonly property color backgroundDot: "#1E1D2B"
-    readonly property color panel: "#141C35"
-    readonly property color panelGlass: Qt.rgba(20 / 255, 28 / 255, 53 / 255, 0.6)
+    // Colours: one palette per scheme (ADR 0028). Every scheme is light text
+    // on dark fills; components rely on that.
+    component Palette: QtObject {
+        required property color background
+        required property color backgroundDot
+        required property color panel
+        required property color accent
+        required property color accentSoft
+        required property color ink
+        required property color text
+        required property color textMuted
+        required property color danger
+        required property color gameColor
+        required property color micColor
+        required property color gameColorDim
+        required property color micColorDim
+        required property color inUse
+        required property color logoTile
+        required property color logoPetal
+        required property color logoDot
+    }
+
+    // The design concept's.
+    readonly property Palette _indigo: Palette {
+        background: "#0F142B"
+        backgroundDot: "#1E1D2B"
+        panel: "#141C35"
+        accent: "#504C7F"
+        accentSoft: "#776D8F"
+        ink: "#1E1D2B"
+        text: "#EDEDED"
+        textMuted: "#A6A6A6"
+        danger: "#E39AAB"
+        gameColor: "#E39AAB"
+        micColor: "#93CFA8"
+        gameColorDim: "#5A3541"
+        micColorDim: "#30473A"
+        inUse: "#93CFA8"
+        logoTile: "#1f1519"
+        logoPetal: "#e0607e"
+        logoDot: "#6fd49a"
+    }
+    // Greys, but errors keep their colour so that they stand out.
+    readonly property Palette _monochrome: Palette {
+        background: "#121212"
+        backgroundDot: "#202020"
+        panel: "#1C1C1C"
+        accent: "#4F4F4F"
+        accentSoft: "#858585"
+        ink: "#202020"
+        text: "#EDEDED"
+        textMuted: "#A6A6A6"
+        danger: "#E39AAB"
+        gameColor: "#EDEDED"
+        micColor: "#8C8C8C"
+        gameColorDim: "#5C5C5C"
+        micColorDim: "#383838"
+        inUse: "#EDEDED"
+        logoTile: "#1c1c1c"
+        logoPetal: "#b8b8b8"
+        logoDot: "#ffffff"
+    }
+
+    // The scheme in use. Follows config.toml by itself.
+    readonly property Appearance appearance: Appearance {}
+    Component.onCompleted: appearance.refresh()
+    readonly property bool monochrome: appearance.scheme === "monochrome"
+    readonly property Palette palette: monochrome ? _monochrome : _indigo
+    readonly property string trayIcon: monochrome ? "../icons/tray-monochrome.png" : "../icons/tray.png"
+
+    readonly property color background: palette.background
+    readonly property color backgroundDot: palette.backgroundDot
+    readonly property color panel: palette.panel
+    readonly property color accent: palette.accent
+    readonly property color accentSoft: palette.accentSoft
+    readonly property color ink: palette.ink
+    readonly property color text: palette.text
+    readonly property color textMuted: palette.textMuted
+    readonly property color danger: palette.danger
+    readonly property color gameColor: palette.gameColor
+    readonly property color micColor: palette.micColor
+    readonly property color gameColorDim: palette.gameColorDim
+    readonly property color micColorDim: palette.micColorDim
+    readonly property color inUse: palette.inUse
+    readonly property color logoTile: palette.logoTile
+    readonly property color logoPetal: palette.logoPetal
+    readonly property color logoDot: palette.logoDot
+
+    // Made of the palette.
+    readonly property color panelGlass: Qt.alpha(panel, 0.6)
     // Glass without a blur behind it (ADR 0026).
-    readonly property color panelNearSolid: Qt.rgba(20 / 255, 28 / 255, 53 / 255, 0.92)
+    readonly property color panelNearSolid: Qt.alpha(panel, 0.92)
     // The glass over the blurred dot grid. Blurred by the concept's 14 px,
     // the grid is one even colour (ADR 0026): the background with the dots'
     // share of its area mixed in.
     readonly property real dotShare: Math.PI * dotRadius * dotRadius / (dotSpacing * dotSpacing)
     readonly property color backgroundBlurred: Qt.tint(background, Qt.alpha(backgroundDot, dotShare))
     readonly property color panelOverBlur: Qt.tint(backgroundBlurred, panelGlass)
-    readonly property color glassBorder: Qt.rgba(237 / 255, 237 / 255, 237 / 255, 0.18)
-    readonly property color glassBorderStrong: Qt.rgba(237 / 255, 237 / 255, 237 / 255, 0.3)
-    readonly property color badgeGlass: Qt.rgba(15 / 255, 20 / 255, 43 / 255, 0.5)
-    readonly property color accent: "#504C7F"
-    readonly property color accentSoft: "#776D8F"
-    readonly property color ink: "#1E1D2B"
-    readonly property color text: "#EDEDED"
-    readonly property color textMuted: "#A6A6A6"
-    readonly property color danger: "#E39AAB"
-    readonly property color gameColor: "#E39AAB"
-    readonly property color micColor: "#93CFA8"
-    readonly property color gameColorDim: "#5A3541"
-    readonly property color micColorDim: "#30473A"
+    readonly property color glassBorder: Qt.alpha(text, 0.18)
+    readonly property color glassBorderStrong: Qt.alpha(text, 0.3)
+    readonly property color badgeGlass: Qt.alpha(background, 0.5)
 
     // Dotted background.
     readonly property int dotSpacing: 32
@@ -160,8 +236,8 @@ QtObject {
 
     // Clip player (ADR 0027). The bars keep the text readable over the
     // picture in full screen.
-    readonly property color scrim: Qt.rgba(15 / 255, 20 / 255, 43 / 255, 0.8)
-    readonly property color playerBar: Qt.rgba(15 / 255, 20 / 255, 43 / 255, 0.75)
+    readonly property color scrim: Qt.alpha(background, 0.8)
+    readonly property color playerBar: Qt.alpha(background, 0.75)
     readonly property color picture: "#000000"
     readonly property int playerMargin: 24
     readonly property int playerBarHeight: 60

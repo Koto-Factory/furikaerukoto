@@ -1,6 +1,7 @@
 // The app mark: five rose petals around a green record dot on a dark
 // rounded tile. Same drawing as the app icon
-// (data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg), in its
+// (data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg, or
+// icons/monochrome.svg), in its
 // 256-unit grid, scaled to the logo size.
 import QtQuick
 import QtQuick.Shapes
@@ -11,9 +12,9 @@ Item {
     implicitWidth: Theme.logoSize
     implicitHeight: Theme.logoSize
 
-    readonly property color tile: "#1f1519"
-    readonly property color petal: "#e0607e"
-    readonly property color dot: "#6fd49a"
+    readonly property color tile: Theme.logoTile
+    readonly property color petal: Theme.logoPetal
+    readonly property color dot: Theme.logoDot
 
     Item {
         width: 256

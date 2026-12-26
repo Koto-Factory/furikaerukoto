@@ -132,9 +132,12 @@ bitrate_kbps = 20000      # default: 5000
 
 [audio]
 tracks = "separate"       # default: "mixed"
+
+[appearance]
+color_scheme = "monochrome"  # default: "indigo"
 ```
 
-Changes apply when recording next starts. All keys and their ranges are in the
+Changes apply when recording next starts, colours at once. All keys and their ranges are in the
 [user guide](docs/guide.md#configuration).
 
 ## Documentation

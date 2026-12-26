@@ -40,7 +40,7 @@ Item {
         // From the resources: the generic theme has no icon theme to name
         // it in (spike #81). Qt.labs.platform does not resolve a relative
         // icon URL: it silently shows an empty icon.
-        icon.source: Qt.resolvedUrl("../icons/tray.png")
+        icon.source: Qt.resolvedUrl(Theme.trayIcon)
         tooltip: "furikaerukoto · " + root.statusLine
             + (host.startWarning !== "" ? "\n" + host.startWarning : "")
         onActivated: reason => {
@@ -83,6 +83,8 @@ Item {
     }
 
     Component.onCompleted: {
+        // The app icon outside our windows follows the colours (ADR 0028).
+        Theme.appearance.keepIcon();
         // `available` is read once; a tray that comes up later is the host's
         // to notice. It never opens the window by itself (ADR 0018).
         host.start(root.showWindow, tray.available);

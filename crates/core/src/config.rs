@@ -107,6 +107,8 @@ pub struct Config {
     pub popup: PopupConfig,
     /// `[wake_phrase]`
     pub wake_phrase: WakePhraseConfig,
+    /// `[appearance]`
+    pub appearance: AppearanceConfig,
 }
 
 /// `[buffer]`: how much history is kept and how much memory it may use.
@@ -212,6 +214,50 @@ pub struct WakePhraseConfig {
     pub enabled: bool,
     /// Which phrase it listens for (ADR 0025).
     pub model: Phrase,
+}
+
+/// The colours of the app and its icon (ADR 0028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorScheme {
+    /// `"indigo"`: the design concept's blue and purple.
+    #[default]
+    Indigo,
+    /// `"monochrome"`: greys.
+    Monochrome,
+}
+
+impl ColorScheme {
+    /// Every scheme, in the order they are offered.
+    pub const ALL: [Self; 2] = [Self::Indigo, Self::Monochrome];
+
+    /// The scheme called `id` in the file.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scheme| scheme.id() == id)
+    }
+
+    /// As in the file.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Indigo => "indigo",
+            Self::Monochrome => "monochrome",
+        }
+    }
+}
+
+impl fmt::Display for ColorScheme {
+    /// As in the file.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
+/// `[appearance]`: how the app looks (#129, ADR 0028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AppearanceConfig {
+    /// The colours of the window, the save popup and the icon.
+    pub color_scheme: ColorScheme,
 }
 
 impl Default for BufferConfig {
@@ -372,6 +418,14 @@ fn phrase(v: Value<'_>) -> Result<Phrase, String> {
     })
 }
 
+fn color_scheme(v: Value<'_>) -> Result<ColorScheme, String> {
+    let id = v.string()?;
+    ColorScheme::from_id(id).ok_or_else(|| {
+        let known = ColorScheme::ALL.map(|scheme| format!(r#""{scheme}""#));
+        format!(r#"must be one of {}, got "{id}""#, known.join(", "))
+    })
+}
+
 fn encoder(v: Value<'_>) -> Result<EncoderKind, String> {
     match v.string()? {
         "gpu" => Ok(EncoderKind::Gpu),
@@ -425,7 +479,7 @@ fn directory(v: Value<'_>) -> Result<PathBuf, String> {
 const UNKNOWN: &str = "unknown key";
 
 /// Top-level tables of the file.
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 8] = [
     "buffer",
     "video",
     "audio",
@@ -433,6 +487,7 @@ const TABLES: [&str; 7] = [
     "notifications",
     "popup",
     "wake_phrase",
+    "appearance",
 ];
 
 /// Checks a top-level entry: it must be one of [`TABLES`] and a table.
@@ -502,6 +557,7 @@ impl Config {
             ("popup", "enabled") => self.popup.enabled = boolean(v)?,
             ("wake_phrase", "enabled") => self.wake_phrase.enabled = boolean(v)?,
             ("wake_phrase", "model") => self.wake_phrase.model = phrase(v)?,
+            ("appearance", "color_scheme") => self.appearance.color_scheme = color_scheme(v)?,
             _ => return Err(UNKNOWN.into()),
         }
         Ok(())
@@ -884,6 +940,12 @@ mod tests {
             "model",
             Value::String("hey_clip_that"),
         );
+        set(
+            &mut c,
+            "appearance",
+            "color_scheme",
+            Value::String("monochrome"),
+        );
         assert_eq!(
             c,
             Config {
@@ -915,6 +977,9 @@ mod tests {
                 wake_phrase: WakePhraseConfig {
                     enabled: true,
                     model: Phrase::HeyClipThat
+                },
+                appearance: AppearanceConfig {
+                    color_scheme: ColorScheme::Monochrome
                 },
             }
         );
@@ -1040,6 +1105,27 @@ enabled = false
         assert_eq!(c.clips.directory, Some(PathBuf::from("/home/d/Clips")));
         assert!(!c.notifications.enabled);
         assert!(!c.popup.enabled);
+    }
+
+    #[test]
+    fn the_colour_scheme_is_indigo_unless_chosen() {
+        assert_eq!(
+            Config::default().appearance.color_scheme,
+            ColorScheme::Indigo
+        );
+        for scheme in ColorScheme::ALL {
+            let text = format!("[appearance]\ncolor_scheme = \"{scheme}\"\n");
+            let config = Config::from_toml(&text).unwrap();
+            assert_eq!(config.appearance.color_scheme, scheme);
+        }
+        assert_eq!(ColorScheme::Monochrome.to_string(), "monochrome");
+        let e = err("[appearance]\ncolor_scheme = \"pink\"\n");
+        assert_eq!(e.key.as_deref(), Some("appearance.color_scheme"));
+        assert_eq!(e.line, Some(2));
+        assert_eq!(
+            e.reason,
+            r#"must be one of "indigo", "monochrome", got "pink""#
+        );
     }
 
     #[test]

@@ -205,7 +205,7 @@ GlassPanel {
                                 font.family: Theme.textFamily
                                 font.pixelSize: Theme.sizeLabel
                                 font.weight: Theme.weightHeavy
-                                color: row.inUse ? Theme.micColor : Theme.text
+                                color: row.inUse ? Theme.inUse : Theme.text
                             }
                         }
                         Text {

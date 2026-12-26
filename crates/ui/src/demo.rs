@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use furikaerukoto_core::config::ColorScheme;
 use furikaerukoto_core::naming::LocalDateTime;
 
 use crate::library::{ClipInfo, Date, VideoInfo};
@@ -29,6 +30,8 @@ pub struct Mode {
     pub screenshot: Option<String>,
     /// `--tab NAME`: the tab shown first, as an index into [`TABS`].
     pub tab: i32,
+    /// `--scheme NAME`: these colours, whatever the config says.
+    pub scheme: Option<ColorScheme>,
 }
 
 /// The names `--tab` takes, in the order of the header.
@@ -70,6 +73,10 @@ impl Mode {
                     let name = args.next().ok_or(arg)?;
                     let tab = (0..).zip(TABS).find(|(_, t)| *t == name);
                     mode.tab = tab.ok_or(name)?.0;
+                }
+                "--scheme" => {
+                    let id = args.next().ok_or(arg)?;
+                    mode.scheme = Some(ColorScheme::from_id(&id).ok_or(id)?);
                 }
                 _ => return Err(arg),
             }
@@ -318,6 +325,12 @@ mod tests {
         assert_eq!(args(&["--demo"]).unwrap().tab, 0);
         assert_eq!(args(&["--tab", "trim"]), Err("trim".to_owned()));
         assert_eq!(args(&["--tab"]), Err("--tab".to_owned()));
+        assert_eq!(
+            args(&["--scheme", "monochrome"]).unwrap().scheme,
+            Some(ColorScheme::Monochrome)
+        );
+        assert_eq!(args(&["--scheme", "pink"]), Err("pink".to_owned()));
+        assert_eq!(args(&["--scheme"]), Err("--scheme".to_owned()));
     }
 
     #[test]
