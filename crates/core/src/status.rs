@@ -80,6 +80,8 @@ pub struct Changes {
     pub buffered_bytes: bool,
     /// `WakePhrase` changed.
     pub wake_phrase: bool,
+    /// `WakePhraseModel` changed.
+    pub wake_phrase_model: bool,
 }
 
 impl Changes {
@@ -91,6 +93,7 @@ impl Changes {
             || self.buffered_seconds
             || self.buffered_bytes
             || self.wake_phrase
+            || self.wake_phrase_model
     }
 }
 

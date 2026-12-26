@@ -13,6 +13,7 @@ use toml::de::{DeString, DeTable, DeValue};
 
 use crate::packet::SECOND;
 use crate::replay::ReplayConfig;
+use crate::wake_phrase::Phrase;
 
 /// Bit rate of one AAC audio track in bit/s (ADR 0003). Not configurable.
 pub const AUDIO_BITRATE: u64 = 160_000;
@@ -209,6 +210,8 @@ impl Default for PopupConfig {
 pub struct WakePhraseConfig {
     /// Whether the daemon listens for the phrase.
     pub enabled: bool,
+    /// Which phrase it listens for (ADR 0025).
+    pub model: Phrase,
 }
 
 impl Default for BufferConfig {
@@ -361,6 +364,14 @@ fn codec(v: Value<'_>) -> Result<Codec, String> {
     }
 }
 
+fn phrase(v: Value<'_>) -> Result<Phrase, String> {
+    let id = v.string()?;
+    Phrase::from_id(id).ok_or_else(|| {
+        let known = Phrase::ALL.map(|phrase| format!(r#""{}""#, phrase.id()));
+        format!(r#"must be one of {}, got "{id}""#, known.join(", "))
+    })
+}
+
 fn encoder(v: Value<'_>) -> Result<EncoderKind, String> {
     match v.string()? {
         "gpu" => Ok(EncoderKind::Gpu),
@@ -490,6 +501,7 @@ impl Config {
             ("notifications", "enabled") => self.notifications.enabled = boolean(v)?,
             ("popup", "enabled") => self.popup.enabled = boolean(v)?,
             ("wake_phrase", "enabled") => self.wake_phrase.enabled = boolean(v)?,
+            ("wake_phrase", "model") => self.wake_phrase.model = phrase(v)?,
             _ => return Err(UNKNOWN.into()),
         }
         Ok(())
@@ -866,6 +878,12 @@ mod tests {
         set(&mut c, "notifications", "enabled", Value::Boolean(false));
         set(&mut c, "popup", "enabled", Value::Boolean(false));
         set(&mut c, "wake_phrase", "enabled", Value::Boolean(true));
+        set(
+            &mut c,
+            "wake_phrase",
+            "model",
+            Value::String("hey_clip_that"),
+        );
         assert_eq!(
             c,
             Config {
@@ -894,7 +912,10 @@ mod tests {
                 },
                 notifications: NotificationsConfig { enabled: false },
                 popup: PopupConfig { enabled: false },
-                wake_phrase: WakePhraseConfig { enabled: true },
+                wake_phrase: WakePhraseConfig {
+                    enabled: true,
+                    model: Phrase::HeyClipThat
+                },
             }
         );
     }
@@ -1034,6 +1055,20 @@ enabled = false
         assert!(on.wake_phrase.enabled);
         let e = err("[wake_phrase]\nenabled = \"yes\"\n");
         assert_eq!(e.key.as_deref(), Some("wake_phrase.enabled"));
+    }
+
+    /// Setups from before there was a choice go on as they were (ADR 0025).
+    #[test]
+    fn the_wake_phrase_model_is_hey_jarvis_unless_chosen() {
+        let old = Config::from_toml("[wake_phrase]\nenabled = true\n").unwrap();
+        assert_eq!(old.wake_phrase.model, Phrase::HeyJarvis);
+        let new = Config::from_toml("[wake_phrase]\nmodel = \"video_aufzeichnen\"\n").unwrap();
+        assert_eq!(new.wake_phrase.model, Phrase::VideoAufzeichnen);
+        let e = err("[wake_phrase]\nmodel = \"hey_siri\"\n");
+        assert_eq!(e.key.as_deref(), Some("wake_phrase.model"));
+        assert_eq!(e.line, Some(2));
+        let e = e.to_string();
+        assert!(e.contains("hey_clip_that") && e.contains("hey_siri"), "{e}");
     }
 
     #[test]

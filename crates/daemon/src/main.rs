@@ -18,7 +18,7 @@ use furikaerukoto_capture::portal::{Registered, run_save_shortcut};
 use furikaerukoto_capture::wake_phrase::{self, LoadError};
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 use furikaerukoto_core::recorder::Recorder;
-use furikaerukoto_core::wake_phrase::model_path;
+use furikaerukoto_core::wake_phrase::models_dir;
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 use furikaerukoto_daemon::token::token_path;
 use furikaerukoto_daemon::{
@@ -80,15 +80,15 @@ fn save_in_background(conn: &zbus::Connection, what: &'static str) {
     );
 }
 
-/// Saves on every wake phrase (#110, ADR 0024), if the config asks for it.
-/// The window downloads the model; the daemon only reads it.
+/// Saves on every wake phrase (#110, ADR 0025), if the config asks for it.
+/// The window downloads the models; the daemon only reads them.
 fn listen_for_wake_phrase(conn: &zbus::Connection, recorder: &CaptureRecorder) {
     let conn = conn.clone();
     recorder.listen_with(
-        || {
-            let path = model_path(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+        |phrase| {
+            let dir = models_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
                 .ok_or_else(|| LoadError::NoModel("HOME is not set".into()))?;
-            wake_phrase::load(&path)
+            wake_phrase::load(&dir, phrase)
         },
         move || save_in_background(&conn, "wake phrase"),
     );

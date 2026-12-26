@@ -29,7 +29,7 @@ use furikaerukoto_core::lifecycle::{Lifecycle, Ticket};
 use furikaerukoto_core::naming::LocalDateTime;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::status::{State, Status};
-use furikaerukoto_core::wake_phrase::Listening;
+use furikaerukoto_core::wake_phrase::{Listening, Phrase};
 
 use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
 use crate::token;
@@ -125,7 +125,7 @@ type SetupFn = dyn Fn() -> Result<Setup, String> + Send + Sync;
 type StartedFn = dyn Fn(Option<portal::Registered>) + Send + Sync;
 
 /// Makes a detector for one start.
-type MakeDetector = dyn Fn() -> Result<Box<dyn Detector>, LoadError> + Send + Sync;
+type MakeDetector = dyn Fn(Phrase) -> Result<Box<dyn Detector>, LoadError> + Send + Sync;
 
 /// See [`CaptureRecorder::listen_with`].
 #[derive(Clone)]
@@ -180,6 +180,14 @@ impl Wake {
             Self::On(listener) => listener.state(),
         }
     }
+
+    /// The model it listens with; empty unless it does.
+    fn model(&self, capture: &Capture) -> String {
+        match self {
+            Self::On(listener) if !lost_microphone(capture) => listener.model(),
+            _ => String::new(),
+        }
+    }
 }
 
 fn lost_microphone(capture: &Capture) -> bool {
@@ -208,12 +216,13 @@ impl CaptureRecorder {
     }
 
     /// How to listen for the wake phrase (#110, ADR 0024): every start with
-    /// `[wake_phrase] enabled` calls `make` for a detector, on the
+    /// `[wake_phrase] enabled` calls `make` for a detector of the phrase
+    /// chosen there, on the
     /// detection thread, and `on_phrase` runs there for every utterance.
     /// Replaces an earlier one; without it nothing listens.
     pub fn listen_with(
         &self,
-        make: impl Fn() -> Result<Box<dyn Detector>, LoadError> + Send + Sync + 'static,
+        make: impl Fn(Phrase) -> Result<Box<dyn Detector>, LoadError> + Send + Sync + 'static,
         on_phrase: impl Fn() + Send + Sync + 'static,
     ) {
         *lock(&self.shared.wake) = Some(WakeHooks {
@@ -289,7 +298,8 @@ impl CaptureRecorder {
             let mut inner = lock(&self.shared.inner);
             if inner.lifecycle.started(ticket) {
                 if setup.config.wake_phrase.enabled {
-                    inner.wake = self.listen(&capture, bluetooth_left_out);
+                    inner.wake =
+                        self.listen(&capture, setup.config.wake_phrase.model, bluetooth_left_out);
                 }
                 inner.capture = Some(Arc::new(capture));
                 inner.cast = cast;
@@ -316,11 +326,11 @@ impl CaptureRecorder {
     }
 
     /// Starts listening for the wake phrase; returns at once.
-    fn listen(&self, capture: &Capture, bluetooth_left_out: bool) -> Wake {
+    fn listen(&self, capture: &Capture, phrase: Phrase, bluetooth_left_out: bool) -> Wake {
         let Some(WakeHooks { make, on_phrase }) = lock(&self.shared.wake).clone() else {
             return Wake::Off;
         };
-        if let Some(listener) = capture.listen(move || make(), move || on_phrase()) {
+        if let Some(listener) = capture.listen(move || make(phrase), move || on_phrase()) {
             return Wake::On(listener);
         }
         let why = if bluetooth_left_out {
@@ -495,6 +505,10 @@ impl Recorder for CaptureRecorder {
                     .capture
                     .as_ref()
                     .map_or(Listening::Off, |c| inner.wake.state(c)),
+                wake_phrase_model: inner
+                    .capture
+                    .as_ref()
+                    .map_or_else(String::new, |c| inner.wake.model(c)),
             };
             (status, teardown)
         };

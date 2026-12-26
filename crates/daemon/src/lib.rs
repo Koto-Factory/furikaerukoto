@@ -196,6 +196,9 @@ impl<R: Recorder> Service<R> {
         if changes.wake_phrase {
             self.wake_phrase_changed(emitter).await?;
         }
+        if changes.wake_phrase_model {
+            self.wake_phrase_model_changed(emitter).await?;
+        }
         Ok(())
     }
 }
@@ -284,6 +287,13 @@ impl<R: Recorder> Service<R> {
     #[zbus(property)]
     fn wake_phrase(&self) -> String {
         self.reported().wake_phrase.to_string()
+    }
+
+    /// The model the daemon listens with (ADR 0025), for example
+    /// `hey_clip_that-0.0.1`; empty unless it is listening.
+    #[zbus(property)]
+    fn wake_phrase_model(&self) -> String {
+        self.reported().wake_phrase_model
     }
 
     /// A clip was saved to `path`.

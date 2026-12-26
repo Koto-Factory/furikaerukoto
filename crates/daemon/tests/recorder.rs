@@ -15,7 +15,7 @@ use furikaerukoto_capture::wake_phrase::{Detector, LoadError};
 use furikaerukoto_core::config::{AudioTracks, Codec, Config, EncoderKind, Resolution};
 use furikaerukoto_core::recorder::{Recorder, SaveError};
 use furikaerukoto_core::status::State;
-use furikaerukoto_core::wake_phrase::Listening;
+use furikaerukoto_core::wake_phrase::{Listening, Phrase};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 
 const TEST_SOURCES: Sources = Sources::Test {
@@ -517,6 +517,23 @@ impl Detector for Eager {
     }
 }
 
+/// Hears nothing, but has a name.
+struct Named(&'static str);
+
+impl Detector for Named {
+    fn feed(&mut self, _: &[i16]) -> Result<f32, String> {
+        Ok(0.0)
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn name(&self) -> String {
+        self.0.into()
+    }
+}
+
 /// A recorder with test sources and an [`Eager`] detector, how often that
 /// was made, and how often the phrase was heard.
 fn listening(config: Config, clip_dir: &Path) -> (CaptureRecorder, [Arc<AtomicUsize>; 2]) {
@@ -524,7 +541,7 @@ fn listening(config: Config, clip_dir: &Path) -> (CaptureRecorder, [Arc<AtomicUs
     let (made, heard) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
     let counts = [Arc::clone(&made), Arc::clone(&heard)];
     recorder.listen_with(
-        move || {
+        move |_| {
             made.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(Eager))
         },
@@ -595,9 +612,26 @@ fn without_a_microphone_recording_goes_on_and_says_so() {
 fn without_the_model_recording_goes_on_and_says_so() {
     let dir = TempDir::new("daemon-recorder-wake-no-model");
     let recorder = recorder_for(setup(with_wake_phrase(), dir.path(), TEST_SOURCES));
-    recorder.listen_with(|| Err(LoadError::NoModel("gone".into())), || {});
+    recorder.listen_with(|_| Err(LoadError::NoModel("gone".into())), || {});
     recorder.start_and_wait();
     wait_for_wake_phrase(&recorder, Listening::NoModel);
     wait_for_buffer(&recorder, 1.0);
     save(&recorder).unwrap();
+}
+
+/// ADR 0025: every start asks for the phrase the config names then, and the
+/// status says which model listens.
+#[test]
+fn the_chosen_phrase_is_listened_for_and_reported() {
+    let dir = TempDir::new("daemon-recorder-wake-choice");
+    let mut config = with_wake_phrase();
+    config.wake_phrase.model = Phrase::VideoAufzeichnen;
+    let recorder = recorder_for(setup(config, dir.path(), TEST_SOURCES));
+    recorder.listen_with(|phrase| Ok(Box::new(Named(phrase.id()))), || {});
+    assert_eq!(recorder.status().wake_phrase_model, "");
+    recorder.start_and_wait();
+    wait_for_wake_phrase(&recorder, Listening::Listening);
+    assert_eq!(recorder.status().wake_phrase_model, "video_aufzeichnen");
+    recorder.stop_and_wait();
+    assert_eq!(recorder.status().wake_phrase_model, "");
 }
