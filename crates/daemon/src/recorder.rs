@@ -639,9 +639,11 @@ impl Recorder for CaptureRecorder {
 
     fn save_last(&self, span: Duration) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
         let time = local_now();
+        // Before the snapshot: a stop from here on waits for this save.
+        let pending = PendingSave::new(&self.shared.pending);
         let write = self
             .snapshot(span)
-            .map(|(clip, dir)| self.write_in_turn(clip, dir, time));
+            .map(|(clip, dir)| self.write_in_turn(pending, clip, dir, time));
         async move { write?.await }
     }
 
@@ -748,6 +750,7 @@ impl CaptureRecorder {
     /// before it.
     fn write_in_turn(
         &self,
+        pending: PendingSave,
         clip: Clip,
         dir: PathBuf,
         time: LocalDateTime,
@@ -757,7 +760,6 @@ impl CaptureRecorder {
             n: self.shared.next_save.fetch_add(1, Ordering::Relaxed),
         };
         let saves = Arc::clone(&self.shared.saves);
-        let pending = PendingSave::new(&self.shared.pending);
         async move {
             run_blocking(move || {
                 let _pending = pending;
@@ -939,6 +941,8 @@ mod tests {
     use furikaerukoto_capture::pipeline::AudioRole;
 
     use super::*;
+    use crate::support::PrivateBus;
+    use crate::{APP_BUS_NAME, follow_app};
 
     const TEST: VideoSource = VideoSource::Test {
         width: 320,
@@ -1168,7 +1172,8 @@ mod tests {
             reached,
             release: released,
         });
-        let write = recorder.write_in_turn(clip, dir, local_now());
+        let pending = PendingSave::new(&recorder.shared.pending);
+        let write = recorder.write_in_turn(pending, clip, dir, local_now());
         (write, blocked, release)
     }
 
@@ -1236,6 +1241,74 @@ mod tests {
             assert!(names.iter().all(|n| n.starts_with("Clip_")), "{names:?}");
             running.join().unwrap().unwrap();
             queued.join().unwrap().unwrap();
+        });
+    }
+
+    /// #163, with the app's name on a private bus and a save held open.
+    #[test]
+    fn the_app_quits_during_a_save() {
+        let bus = PrivateBus::require();
+        let dir = TestDir::new("app-quit");
+        let recorder = Arc::new(recording_in(&dir));
+        let state = || recorder.status().status.state();
+        let app = || {
+            zbus::block_on(async {
+                let app = bus.connect().await;
+                app.request_name(APP_BUS_NAME).await.unwrap();
+                app
+            })
+        };
+        let (exit, exits) = mpsc::channel();
+        let conn = zbus::block_on(bus.connect());
+        let (followed, path) = (Arc::clone(&recorder), dir.0.clone());
+        let limit = Duration::from_secs(60);
+        std::thread::spawn(move || {
+            // What is there when the process would end.
+            follow_app(&conn, &followed, limit, move || {
+                let _ = exit.send(file_names(&path));
+            })
+        });
+        let first = app();
+        // Until the daemon has seen it.
+        std::thread::sleep(Duration::from_millis(500));
+
+        std::thread::scope(|scope| {
+            let (write, blocked, release) = blocking_save(&recorder);
+            let save = scope.spawn(|| zbus::block_on(write));
+            blocked.recv_timeout(Duration::from_secs(15)).unwrap();
+            drop(first);
+            wait_until("a stop at the quit", || state() == State::Idle);
+
+            // Back and gone again during the same save: stops at once too.
+            let second = app();
+            recorder.start_and_wait();
+            assert_eq!(state(), State::Recording);
+            drop(second);
+            wait_until("a stop at the second quit", || state() == State::Idle);
+
+            // Back once more when the save ends: the daemon stays.
+            let third = app();
+            recorder.start_and_wait();
+            assert!(!save.is_finished());
+            release.send(()).unwrap();
+            save.join().unwrap().unwrap();
+            let early = exits.recv_timeout(Duration::from_secs(1));
+            assert!(early.is_err(), "exited under the app");
+            assert_eq!(state(), State::Recording);
+
+            // The last quit, during another save: exits once it is in place.
+            let (write, blocked, release) = blocking_save(&recorder);
+            let save = scope.spawn(|| zbus::block_on(write));
+            blocked.recv_timeout(Duration::from_secs(15)).unwrap();
+            drop(third);
+            wait_until("a stop at the last quit", || state() == State::Idle);
+            let early = exits.recv_timeout(Duration::from_millis(300));
+            assert!(early.is_err(), "exited during the save: {early:?}");
+            release.send(()).unwrap();
+            let names = exits.recv_timeout(Duration::from_secs(15)).unwrap();
+            assert_eq!(names.len(), 2, "{names:?}");
+            assert!(names.iter().all(|n| n.starts_with("Clip_")), "{names:?}");
+            save.join().unwrap().unwrap();
         });
     }
 

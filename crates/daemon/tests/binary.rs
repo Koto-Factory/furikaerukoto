@@ -10,17 +10,14 @@
 mod support;
 
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use furikaerukoto_daemon::{APP_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH, wait_for_app_quit};
+use furikaerukoto_daemon::{APP_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH};
 use support::{PrivateBus, run};
 use zbus::fdo;
 use zbus::names::BusName;
 
 const DAEMON: &str = env!("CARGO_BIN_EXE_furikaerukoto-daemon");
-
-const LIMIT: Duration = Duration::from_secs(10);
 
 fn daemon(address: &str) -> Command {
     let home =
@@ -257,47 +254,6 @@ fn exits_with_status_0_when_the_app_goes_away() {
         drop(app);
         assert_eq!(exit_code_within_10s(&mut d), Some(0));
     });
-}
-
-/// #163: stopping waits for running saves. An app started meanwhile records
-/// with this daemon, which then has to stay until that app quits as well.
-#[test]
-fn an_app_that_is_back_after_the_stop_keeps_the_daemon() {
-    let bus = PrivateBus::require();
-    let claim = || {
-        zbus::block_on(async {
-            let app = bus.connect().await;
-            app.request_name(APP_BUS_NAME).await.unwrap();
-            app
-        })
-    };
-    let app = claim();
-    let conn = zbus::block_on(bus.connect());
-    let (stopping, stops) = mpsc::channel();
-    let (go_on, stopped) = mpsc::channel::<()>();
-    let (end, ended) = mpsc::channel();
-    std::thread::spawn(move || {
-        let quit = wait_for_app_quit(&conn, || {
-            stopping.send(()).unwrap();
-            let _ = stopped.recv();
-        });
-        let _ = end.send(quit);
-    });
-    // Until it has seen the app.
-    std::thread::sleep(Duration::from_millis(500));
-
-    drop(app);
-    stops.recv_timeout(LIMIT).expect("no stop after the quit");
-    let app = claim();
-    go_on.send(()).unwrap();
-    let early = ended.recv_timeout(Duration::from_secs(1));
-    assert!(early.is_err(), "exited under the new app");
-
-    drop(app);
-    let second = stops.recv_timeout(LIMIT);
-    second.expect("no stop after the second quit");
-    go_on.send(()).unwrap();
-    assert_eq!(ended.recv_timeout(LIMIT).unwrap(), Ok(true));
 }
 
 /// A daemon that never saw the app (CLI only, `systemctl`) keeps running.

@@ -23,7 +23,6 @@ use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
 use furikaerukoto_daemon::token::token_path;
 use furikaerukoto_daemon::{
     POPUP_BUS_NAME, follow_name, popup_present, refresh, save_and_signal, serve, set_notifications,
-    wait_for_app_quit,
 };
 use zbus::connection::Builder;
 
@@ -130,25 +129,16 @@ fn bind_shortcut_after_start(conn: &zbus::Connection, recorder: &CaptureRecorder
 /// an answer to `Save`.
 const SAVES_LIMIT: Duration = Duration::from_secs(60);
 
-/// Recording follows the app (ADR 0014): when the app's bus name had an
-/// owner and loses it, stop capture, let running saves finish (#163) and
-/// exit with status 0, so systemd does not restart the daemon. If following
-/// fails, the daemon keeps running, as it would without the app.
+/// Stops and exits with the app, on a thread of its own; status 0, so
+/// systemd does not restart the daemon. If following fails, the daemon keeps
+/// running, as it would without the app.
 fn follow_app(conn: &zbus::Connection, recorder: &Arc<CaptureRecorder>) {
     let conn = conn.clone();
     let recorder = Arc::clone(recorder);
     std::thread::spawn(move || {
-        let quit = wait_for_app_quit(&conn, || {
-            eprintln!("furikaerukoto-daemon: the app quit; stopping");
-            recorder.stop_and_wait();
-            if !recorder.wait_for_saves(SAVES_LIMIT) {
-                eprintln!("furikaerukoto-daemon: a save did not finish in time; it is lost");
-            }
-        });
-        match quit {
-            Ok(true) => std::process::exit(0),
-            Ok(false) => {}
-            Err(e) => eprintln!("furikaerukoto-daemon: cannot follow the app: {e}"),
+        let exit = || std::process::exit(0);
+        if let Err(e) = furikaerukoto_daemon::follow_app(&conn, &recorder, SAVES_LIMIT, exit) {
+            eprintln!("furikaerukoto-daemon: cannot follow the app: {e}");
         }
     });
 }

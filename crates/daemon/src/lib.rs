@@ -26,6 +26,7 @@ use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveErr
 use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::State;
 use notify::Notice;
+use recorder::CaptureRecorder;
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
 use zbus::object_server::SignalEmitter;
@@ -614,39 +615,50 @@ impl AppWatch {
     }
 }
 
-/// Waits until the app has quit, then runs `stop`, which may take a while.
-/// If the app is back by then, it goes on waiting: the new app records with
-/// this daemon. Returns whether the daemon should exit; `false` if the
-/// connection closed.
-///
-/// Blocks, and must not be called from async code: neither the wait nor
-/// `stop` may hold up a connection.
+/// Recording follows the app (ADRs 0014, 0032): each time it quits, stops
+/// `recorder` at once, lets the saves it has begun finish, at most `limit`,
+/// and calls `exit`, unless the app is back by then. Blocks until the
+/// connection closes.
 ///
 /// # Errors
 /// If the app's name cannot be followed.
-pub fn wait_for_app_quit(conn: &Connection, mut stop: impl FnMut()) -> zbus::Result<bool> {
+pub fn follow_app(
+    conn: &Connection,
+    recorder: &Arc<CaptureRecorder>,
+    limit: Duration,
+    exit: impl Fn() + Send + Sync + 'static,
+) -> zbus::Result<()> {
+    let exit = Arc::new(exit);
+    let changes = Arc::new(AtomicUsize::new(0));
     let mut watch = AppWatch::default();
-    loop {
-        let mut gone = false;
-        zbus::block_on(follow_name(conn, APP_BUS_NAME, |owned| {
-            gone = watch.app_gone(owned);
-            !gone
-        }))?;
-        if !gone {
-            return Ok(false);
+    zbus::block_on(follow_name(conn, APP_BUS_NAME, |owned| {
+        let change = changes.fetch_add(1, Ordering::SeqCst) + 1;
+        if watch.app_gone(owned) {
+            eprintln!("furikaerukoto-daemon: the app quit; stopping");
+            let (recorder, exit) = (Arc::clone(recorder), Arc::clone(&exit));
+            let changes = Arc::clone(&changes);
+            // Not here: that would hold up the connection, and a second
+            // quit during the wait has to stop at once too.
+            std::thread::spawn(move || {
+                recorder.stop_and_wait();
+                if !recorder.wait_for_saves(limit) {
+                    eprintln!("furikaerukoto-daemon: a save did not finish in time");
+                }
+                // Otherwise the app is back, or its next quit sees to it.
+                if changes.load(Ordering::SeqCst) == change {
+                    exit();
+                }
+            });
         }
-        stop();
-        // Stopped by now: if this fails, exit all the same.
-        let mut back = false;
-        let _ = zbus::block_on(follow_name(conn, APP_BUS_NAME, |owned| {
-            back = owned;
-            false
-        }));
-        if !back {
-            return Ok(true);
-        }
-    }
+        true
+    }))
 }
+
+// For the tests in `recorder`, which need its private parts and a bus.
+#[cfg(test)]
+#[allow(clippy::pedantic)] // like the integration tests it belongs to
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 #[cfg(test)]
 mod tests {

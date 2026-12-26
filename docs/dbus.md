@@ -63,8 +63,8 @@ Once the app (ADR 0014) has owned `fyi.yoroi.Furikaerukoto.App`, the daemon
 follows that name with `NameOwnerChanged`. When it loses its owner (Quit or
 a crash of the app), the daemon stops capture, closes the screen cast, lets
 running saves finish (at most 60 s) and exits with status 0, so systemd does
-not restart it. If the app is back by then, the daemon stays and follows it
-again. A daemon that never saw the app (CLI only, `systemctl`) keeps running.
+not restart it. If the app is back by then, the daemon stays and goes on
+following it (ADR 0032). A daemon that never saw the app (CLI only, `systemctl`) keeps running.
 
 ### Properties
 

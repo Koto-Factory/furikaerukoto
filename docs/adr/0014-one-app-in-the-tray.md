@@ -1,6 +1,6 @@
 # 0014. One app in the tray; recording follows it
 
-- **Status:** Accepted, amended by 0015 and 0029
+- **Status:** Accepted, amended by 0015, 0029 and 0032 (proposed)
 - **Date:** 2026-12-14
 - **Issue:** #80
 - **Amends:** 0001 (process model), 0006 (capture at launch), 0013 (popup
