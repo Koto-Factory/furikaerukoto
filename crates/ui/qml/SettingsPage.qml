@@ -14,9 +14,6 @@ Item {
     // False until a valid file was read once: there is nothing to show yet.
     readonly property bool known: settings.seconds > 0
 
-    // The CPU encodes: always H.264 (ADR 0023).
-    readonly property bool software: settings.encoder === "software"
-
     // The reason the last change of `key` was refused.
     function errorOf(key) {
         return settings.failedKey === key ? settings.failure : "";
@@ -182,10 +179,7 @@ Item {
                 SettingRow {
                     width: parent.width
                     text: "Memory limit"
-                    note: settings.memoryCap === 0
-                        ? "Up to " + settings.automaticCap + " MB, from length and bitrate."
-                        : "The replay gets shorter if it does not fit. Automatic would be "
-                            + settings.automaticCap + " MB."
+                    note: settings.memoryNote
                     error: page.errorOf("buffer.memory_cap_mb")
                     NumberField {
                         visible: settings.memoryCap !== 0
@@ -227,36 +221,23 @@ Item {
                 SettingRow {
                     width: parent.width
                     text: "Codec"
-                    note: page.software
-                        ? "The CPU always encodes H.264."
-                        : "HEVC looks better at the same size; H.264 plays everywhere."
+                    note: settings.codecNote
                     error: page.errorOf("video.codec")
                     ChoicePills {
                         name: "Codec"
-                        options: page.software
-                            ? [{ text: "H.264", value: "h264" }]
-                            : [{ text: "HEVC", value: "hevc" }, { text: "H.264", value: "h264" }]
-                        value: page.software ? "h264" : settings.codec
+                        options: settings.codecs
+                        value: settings.codec
                         onChosen: codec => settings.setText("video.codec", codec)
                     }
                 }
                 SettingRow {
                     width: parent.width
                     text: "Resolution"
-                    note: page.software ? "With the CPU, 1080p at most is recommended." : ""
+                    note: settings.resolutionNote
                     error: page.errorOf("video.resolution")
                     ChoicePills {
-                        // Another size from the file gets a pill of its own.
-                        readonly property var usual: [
-                            { text: "screen", value: "native" },
-                            { text: "1440p", value: "2560x1440" },
-                            { text: "1080p", value: "1920x1080" },
-                            { text: "720p", value: "1280x720" }
-                        ]
                         name: "Resolution"
-                        options: settings.resolution === "" || usual.some(o => o.value === settings.resolution)
-                            ? usual
-                            : usual.concat([{ text: settings.resolution, value: settings.resolution }])
+                        options: settings.resolutions
                         value: settings.resolution
                         onChosen: size => settings.setText("video.resolution", size)
                     }
@@ -398,15 +379,11 @@ Item {
         anchors.bottomMargin: Theme.sectionGap
         anchors.horizontalCenter: parent.horizontalCenter
         width: column.width
-        visible: settings.offer !== "" || settings.restarting
-        bad: settings.restartError !== ""
-        text: bad ? settings.restartError
-            : settings.offer === "start" ? "Recording has stopped"
-            : "Recording still uses the old settings"
-        note: settings.offer === "start"
-            ? "Start it again with the new settings."
-            : "Restarting clears the replay buffer. Save a clip first if you need it."
-        action: settings.offer === "start" ? "start recording" : "restart recording"
+        visible: settings.offered
+        bad: settings.restartFailed
+        text: settings.offerText
+        note: settings.offerNote
+        action: settings.offerAction
         actionEnabled: !settings.restarting
         onTriggered: settings.restart()
     }
