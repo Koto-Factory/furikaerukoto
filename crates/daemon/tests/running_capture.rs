@@ -1,19 +1,22 @@
 //! What a running capture leaves behind (#145): the portal session, against
-//! a fake ScreenCast portal on a private bus. ashpd only knows the session
-//! bus of the environment, so these tests run again in a process of their
-//! own that has the private bus there. No test reaches the user's portal.
+//! a fake ScreenCast portal on a private bus, and the state after a crash.
+//! ashpd only knows the session bus of the environment, so these tests run
+//! again in a process of their own that has the private bus there. No test
+//! reaches the user's portal.
 
 mod support;
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::os::fd::OwnedFd;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use furikaerukoto_capture::portal::open_screencast;
+use furikaerukoto_capture::wake_phrase::LoadError;
 use furikaerukoto_core::config::Config;
 use furikaerukoto_core::recorder::Recorder;
 use furikaerukoto_core::status::State;
@@ -405,4 +408,37 @@ fn a_screen_that_is_not_recorded_after_all_closes_its_session() {
         assert_eq!(state(recorder), State::Idle);
         portal.wait_for_sessions(0);
     });
+}
+
+/// Printed when nobody should read the standard error any more.
+const HANG_UP: &str = "hang up";
+
+/// Without a microphone the setup of the wake phrase logs a line, and that
+/// panics once nobody reads the log any more.
+#[test]
+fn a_panic_in_the_wake_phrase_setup_ends_in_error() {
+    if !is_own_process() {
+        let mut own = own_process("a_panic_in_the_wake_phrase_setup_ends_in_error");
+        let mut child = own.stderr(Stdio::piped()).spawn().unwrap();
+        let log = BufReader::new(child.stderr.take().unwrap());
+        assert!(log.lines().any(|line| line.unwrap() == HANG_UP));
+        return expect_success(child);
+    }
+    let recorder = CaptureRecorder::new(|| {
+        while writeln!(std::io::stderr(), "{HANG_UP}").is_ok() {
+            sleep(Duration::from_millis(1));
+        }
+        let mut setup = setup(None);
+        setup.config.wake_phrase.enabled = true;
+        Ok(setup)
+    });
+    recorder.listen_with(|_| Err(LoadError::NoModel("not asked".into())), || {});
+    // Logging the error panics too.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        recorder.start_and_wait();
+    }));
+    let status = recorder.status().status;
+    println!("{status:?}");
+    assert_eq!(status.state(), State::Error);
+    assert!(status.last_error().starts_with("the start crashed: "));
 }

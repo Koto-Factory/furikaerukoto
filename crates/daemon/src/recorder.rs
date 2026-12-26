@@ -340,13 +340,16 @@ impl CaptureRecorder {
             Ok(opened) => opened,
             Err(reason) => return self.start_failed(ticket, &reason),
         };
+        // Before `started`: a panic in it can still fail the start.
+        let wake = if setup.config.wake_phrase.enabled {
+            self.listen(&capture, setup.config.wake_phrase.model, bluetooth_left_out)
+        } else {
+            Wake::Off
+        };
         let stale = {
             let mut inner = lock(&self.shared.inner);
             if inner.lifecycle.started(ticket) {
-                if setup.config.wake_phrase.enabled {
-                    inner.wake =
-                        self.listen(&capture, setup.config.wake_phrase.model, bluetooth_left_out);
-                }
+                inner.wake = wake;
                 inner.capture = Some(Arc::new(capture));
                 inner.cast = cast;
                 inner.source = source;
@@ -357,7 +360,7 @@ impl CaptureRecorder {
                 Some(Teardown {
                     capture: Some(Arc::new(capture)),
                     cast,
-                    wake: Wake::Off,
+                    wake,
                 })
             }
         };
