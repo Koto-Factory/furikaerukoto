@@ -15,13 +15,15 @@ runs:
       # UI (#17): qt6-base and qt6-declarative to build (qmake6, moc,
       # qmlcachegen), which also holds the QML runtime; layer-shell-qt for the
       # save popup overlay (ADR 0008); wayland (libwayland-client) for the
-      # popup's layer-shell check (#70, already a qt6-base dependency).
+      # popup's layer-shell check (#70, already a qt6-base dependency); wayland-protocols for the blur
+      # behind the popup (ADR 0026).
       shell: bash
       run: >-
         pacman -S --noconfirm --needed pkgconf gstreamer gst-plugins-base-libs
         gst-plugins-good gst-plugins-bad gst-plugins-bad-libs gst-plugins-ugly
         gst-libav
         qt6-base qt6-declarative layer-shell-qt wayland
+        wayland-protocols
     - name: Install toolchain
       shell: bash
       run: |

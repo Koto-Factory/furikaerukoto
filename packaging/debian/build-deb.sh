@@ -18,7 +18,8 @@ appid=fyi.yoroi.Furikaerukoto
 build_deps=(
   build-essential ca-certificates dpkg-dev git pkgconf rustup
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-  libwayland-dev qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools
+  libwayland-dev wayland-protocols
+  qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools
 )
 
 # Loaded at run time, so dpkg-shlibdeps cannot see them.

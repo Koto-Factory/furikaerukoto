@@ -29,7 +29,7 @@ depends=(
   'qt6-declarative'
   'wayland'
 )
-makedepends=('cargo' 'git')
+makedepends=('cargo' 'git' 'wayland-protocols')
 optdepends=(
   'gst-plugins-ugly: encoding on the CPU, for GPUs without a video encoder'
   'layer-shell-qt: save popup over games (KDE, Hyprland, Sway)'
