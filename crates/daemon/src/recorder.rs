@@ -27,7 +27,7 @@ use furikaerukoto_core::config::{
     AudioConfig, AudioTracks, Codec, Config, EncoderKind, Resolution,
 };
 use furikaerukoto_core::lifecycle::{Change, Lifecycle, Ticket};
-use furikaerukoto_core::naming::LocalDateTime;
+use furikaerukoto_core::naming::{LocalDateTime, TempId, parse_saving_file_name, saving_file_name};
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::{State, Status};
@@ -178,6 +178,8 @@ struct Shared {
     inner: Mutex<Inner>,
     /// Serialises saves, so two never race for a clip name or the disk.
     saves: Arc<Mutex<()>>,
+    /// The number of the next save, for its temporary file.
+    next_save: AtomicU64,
     setup: Box<SetupFn>,
     started: Mutex<Option<Arc<StartedFn>>>,
     wake: Mutex<Option<WakeHooks>>,
@@ -239,6 +241,7 @@ impl CaptureRecorder {
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner::default()),
                 saves: Arc::new(Mutex::new(())),
+                next_save: AtomicU64::new(0),
                 setup: Box::new(setup),
                 started: Mutex::new(None),
                 wake: Mutex::new(None),
@@ -327,7 +330,7 @@ impl CaptureRecorder {
                 return self.start_failed(ticket, &reason);
             }
         };
-        remove_leftovers(&setup.clip_dir);
+        remove_leftovers(&setup.clip_dir, &self.shared.next_save);
         let Opened {
             capture,
             cast,
@@ -599,16 +602,10 @@ impl Recorder for CaptureRecorder {
 
     fn save_last(&self, span: Duration) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
         let time = local_now();
-        let prepared = self.snapshot(span);
-        let saves = Arc::clone(&self.shared.saves);
-        async move {
-            let (clip, dir) = prepared?;
-            run_blocking(move || {
-                let _serial = lock(&saves);
-                write_clip(clip, &dir, time)
-            })
-            .await
-        }
+        let write = self
+            .snapshot(span)
+            .map(|(clip, dir)| self.write_in_turn(clip, dir, time));
+        async move { write?.await }
     }
 
     fn live_buffer(&self) -> Option<LiveBuffer> {
@@ -710,6 +707,28 @@ impl CaptureRecorder {
         Some((ticket, take_capture(&mut inner)))
     }
 
+    /// Writes `clip` into `dir` on a thread of its own, after the saves
+    /// before it.
+    fn write_in_turn(
+        &self,
+        clip: Clip,
+        dir: PathBuf,
+        time: LocalDateTime,
+    ) -> impl Future<Output = Result<PathBuf, SaveError>> + Send + use<> {
+        let id = TempId {
+            pid: std::process::id(),
+            n: self.shared.next_save.fetch_add(1, Ordering::Relaxed),
+        };
+        let saves = Arc::clone(&self.shared.saves);
+        async move {
+            run_blocking(move || {
+                let _serial = lock(&saves);
+                write_clip(clip, &dir, time, id)
+            })
+            .await
+        }
+    }
+
     /// Takes the clip of the last `span` at this moment, so the save covers
     /// the time of the request, not of the write.
     fn snapshot(&self, span: Duration) -> Result<(Clip, PathBuf), SaveError> {
@@ -794,25 +813,35 @@ impl Teardown {
     }
 }
 
-/// Removes the hidden files of saves that a stop or crash interrupted
-/// (`.saving-*` and the remux's `..saving-*.part`). Never touches anything
-/// else; errors are ignored, the directory may not exist yet.
-fn remove_leftovers(dir: &Path) {
+/// Removes the hidden files of saves that a crash or kill interrupted.
+/// Never touches anything else; errors are ignored, the directory may not
+/// exist yet.
+///
+/// Saves of this process outlive a stop and clean up after themselves, so
+/// their files stay (#140). Their numbers are below `next_save`; any other
+/// number with this pid is from a dead daemon that had the same pid.
+fn remove_leftovers(dir: &Path, next_save: &AtomicU64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(".saving-") || name.starts_with("..saving-") {
+        let Some(id) = parse_saving_file_name(&entry.file_name().to_string_lossy()) else {
+            continue;
+        };
+        let ours = id.pid == std::process::id() && id.n < next_save.load(Ordering::Relaxed);
+        if !ours {
             let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
-/// Remuxes `clip` into `dir` and gives it its final name.
-fn write_clip(clip: Clip, dir: &Path, time: LocalDateTime) -> Result<PathBuf, SaveError> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
+/// Remuxes `clip` into `dir`, as the save `id`, and gives it its final name.
+fn write_clip(
+    clip: Clip,
+    dir: &Path,
+    time: LocalDateTime,
+    id: TempId,
+) -> Result<PathBuf, SaveError> {
     let started = Instant::now();
     let fail = |what: &str, e: &dyn std::fmt::Display| {
         let reason = format!("{what}: {e}");
@@ -820,8 +849,7 @@ fn write_clip(clip: Clip, dir: &Path, time: LocalDateTime) -> Result<PathBuf, Sa
         SaveError::Failed(reason)
     };
     prepare_clip_dir(dir).map_err(|e| fail(&format!("cannot create {}", dir.display()), &e))?;
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let written = dir.join(format!(".saving-{}-{n}.mp4", std::process::id()));
+    let written = dir.join(saving_file_name(id));
     let saved = remux::save_clip(clip, &written).map_err(|e| fail("cannot write clip", &e))?;
     let path = publish_clip(&written, dir, time).map_err(|e| {
         let _ = std::fs::remove_file(&written);
@@ -866,6 +894,9 @@ fn run_blocking(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
+    use furikaerukoto_capture::gst;
     use furikaerukoto_capture::pipeline::AudioRole;
 
     use super::*;
@@ -996,6 +1027,128 @@ mod tests {
             result,
             Err(SaveError::Failed("the save thread panicked".into()))
         );
+    }
+
+    /// A fresh, empty directory under the system temp dir, removed on drop.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("furikaerukoto-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Encoded bytes that block whoever frees them. The remux frees a packet
+    /// once it is written, so a clip with one of these is a save that runs
+    /// for as long as the test wants.
+    struct Blocking {
+        bytes: Vec<u8>,
+        reached: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl AsRef<[u8]> for Blocking {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+
+    impl Drop for Blocking {
+        fn drop(&mut self) {
+            let _ = self.reached.send(());
+            // Also returns when the test has failed and dropped the sender.
+            let _ = self.release.recv();
+        }
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            assert!(Instant::now() < deadline, "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// #140: the buffer is gone after a stop, so the running save is all
+    /// there is of the clip.
+    #[test]
+    fn a_start_during_a_save_keeps_its_files_and_does_not_wait_for_it() {
+        let dir = TestDir::new("restart");
+        let mut config = Config::default();
+        config.video.bitrate_kbps = 1000;
+        let setup = Setup {
+            config,
+            clip_dir: dir.0.clone(),
+            sources: Sources::Test {
+                width: 320,
+                height: 180,
+                frames: None,
+            },
+            token_file: None,
+        };
+        let recorder = CaptureRecorder::new(move || Ok(setup.clone()));
+        recorder.start_and_wait();
+        wait_until("a second in the buffer", || {
+            recorder.status().buffered >= Duration::from_secs(1)
+        });
+
+        // A failed assertion drops `release`, which ends the save; the scope
+        // then waits for the threads before `dir` is removed.
+        std::thread::scope(|scope| {
+            let (mut clip, clip_dir) = recorder.snapshot(Duration::MAX).unwrap();
+            let (reached, blocked) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            let payload = &mut clip.video.packets[0].payload.0;
+            let bytes = payload.map_readable().unwrap().to_vec();
+            *payload = gst::Buffer::from_slice(Blocking {
+                bytes,
+                reached,
+                release: released,
+            });
+            let write = recorder.write_in_turn(clip, clip_dir, local_now());
+            let save = scope.spawn(|| zbus::block_on(write));
+            blocked.recv_timeout(Duration::from_secs(15)).unwrap();
+            let written = file_names(&dir.0);
+            assert_eq!(written.len(), 1, "{written:?}");
+            assert!(parse_saving_file_name(&written[0]).is_some());
+
+            // Not on this thread: only this one can end the save, should the
+            // restart wait for it.
+            let restart = scope.spawn(|| {
+                recorder.stop();
+                recorder.start_and_wait();
+            });
+            wait_until("a restart during the save", || restart.is_finished());
+            assert_eq!(recorder.status().status.state(), State::Recording);
+            assert!(!save.is_finished());
+            assert_eq!(file_names(&dir.0), written, "the running save's file");
+
+            release.send(()).unwrap();
+            let path = save.join().unwrap().unwrap();
+            assert_eq!(
+                file_names(&dir.0),
+                [path.file_name().unwrap().to_str().unwrap()]
+            );
+        });
     }
 
     #[test]

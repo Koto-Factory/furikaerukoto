@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::{TempDir, probe};
 use furikaerukoto_capture::wake_phrase::{Detector, LoadError};
 use furikaerukoto_core::config::{AudioTracks, Codec, Config, EncoderKind, Resolution};
+use furikaerukoto_core::naming::{TempId, part_file_name, saving_file_name};
 use furikaerukoto_core::recorder::{Recorder, SaveError};
 use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::State;
@@ -291,12 +292,17 @@ fn capture_that_dies_puts_the_recorder_in_error() {
 #[test]
 fn leftovers_of_interrupted_saves_are_removed_at_start() {
     let dir = TempDir::new("daemon-recorder-leftovers");
-    for name in [
-        ".saving-1-0.mp4",
-        "..saving-1-0.mp4.1-0.part",
-        "Clip_2026-12-13_10-00-00.mp4",
-        ".hidden-other",
-    ] {
+    let mut names = vec![
+        "Clip_2026-12-13_10-00-00.mp4".to_owned(),
+        ".hidden-other".to_owned(),
+    ];
+    // A pid can come again, so the dead daemon may have had ours.
+    for pid in [1, std::process::id()] {
+        let id = TempId { pid, n: 0 };
+        let saving = saving_file_name(id);
+        names.extend([part_file_name(&saving, id), saving]);
+    }
+    for name in names {
         std::fs::write(dir.path().join(name), "x").unwrap();
     }
     let _recorder = started(small_config(), dir.path());
