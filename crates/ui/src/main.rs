@@ -50,6 +50,8 @@ mod screens_bridge;
 mod settings_bridge;
 #[cfg(test)]
 mod test_bus;
+#[cfg(test)]
+mod test_daemon;
 mod thumbs;
 mod time;
 mod trash;

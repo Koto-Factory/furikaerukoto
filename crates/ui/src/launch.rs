@@ -189,8 +189,11 @@ pub fn start(conn: &Connection) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::*;
     use crate::test_bus::PrivateBus;
+    use crate::test_daemon::{FakeRecorder, TestDaemon};
     use zbus::message::Message;
     use zbus::names::OwnedErrorName;
 
@@ -278,7 +281,7 @@ mod tests {
         let outcome = start_with(
             &conn,
             || {
-                // Stands in for the daemon: owns the name, then idles.
+                // Stands in for the daemon's process: only the name counts.
                 owner = Some(
                     zbus::block_on(
                         zbus::connection::Builder::address(address.as_str())
@@ -348,39 +351,18 @@ mod tests {
         assert!(reason.contains("did not appear"), "{reason}");
     }
 
-    /// The daemon's `Start`, remembered.
-    struct Fake(std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-    #[zbus::interface(name = "fyi.yoroi.Furikaerukoto1")]
-    impl Fake {
-        fn start(&self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    /// Against a served daemon: no spawn.
     #[test]
     fn a_running_daemon_is_just_started() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
-        let called = std::sync::Arc::default();
-        let _daemon = zbus::block_on(
-            zbus::connection::Builder::address(bus.address.as_str())
-                .name(BUS_NAME)
-                .serve_at(
-                    crate::dbus::OBJECT_PATH,
-                    Fake(std::sync::Arc::clone(&called)),
-                )
-                .build(),
-        )
-        .unwrap();
+        let daemon = TestDaemon::serve(&bus, FakeRecorder::default());
         let outcome = start_with(
             &bus.connect(),
             || panic!("spawned although the daemon runs"),
             Duration::from_secs(5),
         );
         assert_eq!(outcome, Outcome::Started);
-        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(daemon.recorder.starts.load(Ordering::SeqCst), 1);
     }
 }

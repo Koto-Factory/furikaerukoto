@@ -215,4 +215,10 @@ mod tests {
         zbus::block_on(daemon.release_name(crate::dbus::BUS_NAME)).unwrap();
         assert_eq!(popup.ended.recv_timeout(TIMEOUT).unwrap(), Ok(()));
     }
+
+    /// The daemon skips its notifications while this name is owned.
+    #[test]
+    fn the_daemon_looks_for_the_name_the_popup_owns() {
+        assert_eq!(POPUP_BUS_NAME, furikaerukoto_daemon::POPUP_BUS_NAME);
+    }
 }

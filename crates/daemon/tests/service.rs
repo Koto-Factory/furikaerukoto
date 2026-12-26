@@ -5,13 +5,13 @@ mod support;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use furikaerukoto_core::config::Codec;
 use furikaerukoto_core::levels::Levels;
-use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::recorder::{LiveBuffer, Recorder, SaveError};
 use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::Event;
 use furikaerukoto_core::wake_phrase::Listening;
@@ -19,6 +19,7 @@ use furikaerukoto_daemon::{
     BUS_NAME, IdleRecorder, OBJECT_PATH, Service, popup_present, refresh, save_and_signal, serve,
     set_notifications,
 };
+use support::fake_recorder::FakeRecorder;
 use support::{FakeNotifications, PrivateBus, next, run};
 use zbus::connection::Builder;
 use zbus::proxy::CacheProperties;
@@ -56,94 +57,6 @@ trait Furikaerukoto {
     fn save_failed(&self, reason: String) -> zbus::Result<()>;
     #[zbus(signal)]
     fn source_change_failed(&self, reason: String) -> zbus::Result<()>;
-}
-
-/// A recorder whose snapshot and save result the test sets. `start` and
-/// `stop` are counted and change the state as the real one does at once.
-#[derive(Default)]
-struct FakeRecorder {
-    status: Mutex<RecorderStatus>,
-    save_result: Mutex<Option<Result<PathBuf, SaveError>>>,
-    /// The spans `save_last` was called with.
-    spans: Mutex<Vec<Duration>>,
-    live: Mutex<Option<LiveBuffer>>,
-    starts: AtomicUsize,
-    stops: AtomicUsize,
-    /// What `change_source` waits for: the picker's result.
-    pick: Mutex<Option<mpsc::Receiver<Result<(), String>>>>,
-    /// While a save runs, the screen changes to this one.
-    change_during_save: Mutex<Option<Source>>,
-}
-
-impl FakeRecorder {
-    fn recording(seconds: f64, bytes: u64) -> Self {
-        let r = Self::default();
-        r.update(|s| {
-            s.status.apply(Event::StartRequested).unwrap();
-            s.status.apply(Event::CaptureStarted).unwrap();
-            s.buffered = Duration::from_secs_f64(seconds);
-            s.buffered_bytes = bytes;
-        });
-        r
-    }
-
-    fn update(&self, f: impl FnOnce(&mut RecorderStatus)) {
-        f(&mut self.status.lock().unwrap());
-    }
-
-    fn will_save(&self, result: Result<PathBuf, SaveError>) {
-        *self.save_result.lock().unwrap() = Some(result);
-    }
-}
-
-impl Recorder for FakeRecorder {
-    fn status(&self) -> RecorderStatus {
-        self.status.lock().unwrap().clone()
-    }
-
-    async fn save(&self) -> Result<PathBuf, SaveError> {
-        if let Some(source) = self.change_during_save.lock().unwrap().take() {
-            self.update(|s| s.source = Some(source));
-        }
-        self.save_result
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("test did not set a save result")
-    }
-
-    async fn save_last(&self, span: Duration) -> Result<PathBuf, SaveError> {
-        self.spans.lock().unwrap().push(span);
-        self.save().await
-    }
-
-    fn live_buffer(&self) -> Option<LiveBuffer> {
-        self.live.lock().unwrap().clone()
-    }
-
-    fn start(&self) {
-        self.starts.fetch_add(1, Ordering::SeqCst);
-        let _ = self
-            .status
-            .lock()
-            .unwrap()
-            .status
-            .apply(Event::StartRequested);
-    }
-
-    fn stop(&self) {
-        self.stops.fetch_add(1, Ordering::SeqCst);
-        self.update(|s| {
-            let _ = s.status.apply(Event::Stopped);
-            s.buffered = Duration::ZERO;
-            s.buffered_bytes = 0;
-        });
-    }
-
-    fn change_source(&self) -> Result<(), String> {
-        let pick = self.pick.lock().unwrap().take();
-        pick.map_or(Ok(()), |pick| pick.recv().unwrap())
-    }
 }
 
 /// The service on one connection, a client on another.
