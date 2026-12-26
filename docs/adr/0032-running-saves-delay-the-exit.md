@@ -23,7 +23,8 @@ is gone by then, so the clip was lost: in a test with a save requested
   to `Save`.
 - If the app is back when the saves are done, the daemon does not exit. The
   new app has reached this daemon with `Start()`, so exiting would end its
-  recording. The daemon goes on following the app.
+  recording. The daemon goes on following the app. If the app is back before
+  capture has been stopped, recording just goes on.
 - An app that is back and quits again during the wait stops capture at once
   again.
 

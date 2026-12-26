@@ -18,7 +18,7 @@ use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use furikaerukoto_core::config::Codec;
@@ -97,6 +97,9 @@ impl Recorder for IdleRecorder {
         Ok(())
     }
 }
+
+/// How long a notification server that does not answer may hold up the exit.
+const NOTIFY_LIMIT: Duration = Duration::from_secs(3);
 
 /// The served object. Property values come from the last snapshot taken by
 /// [`refresh`] (or at creation), so `PropertiesChanged` and `Get` agree.
@@ -198,13 +201,20 @@ impl<R: Recorder> Service<R> {
             return;
         }
         let conn = emitter.connection().clone();
-        let pending = save_result.then(|| self.saves.add());
+        let (answered, answer) = mpsc::channel();
         std::thread::spawn(move || {
-            let _pending = pending;
             if let Err(e) = zbus::block_on(notify::send(&conn, &notice)) {
                 eprintln!("furikaerukoto-daemon: cannot show a notification: {e}");
             }
+            let _ = answered.send(());
         });
+        if save_result {
+            let pending = self.saves.add();
+            std::thread::spawn(move || {
+                let _ = answer.recv_timeout(NOTIFY_LIMIT);
+                drop(pending);
+            });
+        }
     }
 
     /// Takes a new snapshot and emits `PropertiesChanged` for what changed.
@@ -664,12 +674,12 @@ pub fn follow_app(
                 }
                 eprintln!("furikaerukoto-daemon: the app quit; stopping");
                 recorder.stop_and_wait();
-                // Calls from before the quit have begun after this.
+                // Gives calls from before the quit time to begin.
                 round_trip(&conn);
                 if !saves.wait(limit) {
                     eprintln!("furikaerukoto-daemon: a save did not finish in time");
                 }
-                // The last reply is sent once its method has returned.
+                // A reply goes out just after its save stops counting.
                 round_trip(&conn);
                 if still_gone() {
                     exit();
@@ -680,8 +690,8 @@ pub fn follow_app(
     }))
 }
 
-/// Asks the bus something and waits for the answer. What the connection had
-/// to handle or send before that is through then.
+/// Asks the bus something and waits for the answer, so the connection gets to
+/// what it had to handle or send before.
 fn round_trip(conn: &Connection) {
     let _ = zbus::block_on(conn.call_method(
         Some("org.freedesktop.DBus"),

@@ -1185,13 +1185,23 @@ mod tests {
             })
         };
         // Returns once the save has its clip.
-        let save = || {
+        let save_last = |seconds: Option<u32>| {
             let before = recorder.shared.next_save.load(Ordering::Relaxed);
             let client = zbus::block_on(bus.connect());
             let call = std::thread::spawn(move || {
                 let (name, interface) = (Some(BUS_NAME), Some(INTERFACE));
-                let call = client.call_method(name, OBJECT_PATH, interface, "Save", &());
-                zbus::block_on(call).map(|_| ())
+                let reply = zbus::block_on(async {
+                    if let Some(seconds) = seconds {
+                        let body = (seconds,);
+                        let call =
+                            client.call_method(name, OBJECT_PATH, interface, "SaveLast", &body);
+                        call.await
+                    } else {
+                        let call = client.call_method(name, OBJECT_PATH, interface, "Save", &());
+                        call.await
+                    }
+                });
+                reply.map(|_| ())
             });
             wait_until("a save under way", || {
                 recorder.shared.next_save.load(Ordering::Relaxed) > before
@@ -1210,7 +1220,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
 
         let turn = lock(&recorder.shared.saves);
-        let calls = [save(), save()];
+        let calls = [save_last(None), save_last(Some(30))];
         drop(first);
         wait_until("a stop at the quit", || state() == State::Idle);
 
@@ -1235,7 +1245,7 @@ mod tests {
 
         // The last quit: exits once the clip is there and the user told.
         let turn = lock(&recorder.shared.saves);
-        let call = save();
+        let call = save_last(Some(30));
         drop(third);
         wait_until("a stop at the last quit", || state() == State::Idle);
         let early = exits.recv_timeout(Duration::from_millis(300));
@@ -1251,6 +1261,16 @@ mod tests {
         let names = file_names(&dir.0);
         assert_eq!(names.len(), 3, "{names:?}");
         assert!(names.iter().all(|n| n.starts_with("Clip_")), "{names:?}");
+
+        // A notification server that never answers holds it up only briefly.
+        drop(notes);
+        let mute = zbus::block_on(bus.connect());
+        zbus::block_on(mute.request_name("org.freedesktop.Notifications")).unwrap();
+        let fourth = app();
+        recorder.start_and_wait();
+        save_last(None).join().unwrap().unwrap();
+        drop(fourth);
+        exits.recv_timeout(Duration::from_secs(15)).unwrap();
     }
 
     #[test]
