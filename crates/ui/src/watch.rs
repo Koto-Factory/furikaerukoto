@@ -176,13 +176,17 @@ mod tests {
     use std::path::Path;
     use std::sync::mpsc;
 
+    use furikaerukoto_core::recorder::SaveError;
+    use furikaerukoto_core::source::Source;
+    use furikaerukoto_core::status;
+    use furikaerukoto_core::wake_phrase::Listening;
     use zbus::Variant;
-    use zbus::object_server::SignalEmitter;
 
     use super::*;
     use crate::dbus::INTERFACE;
     use crate::model::{PropertyUpdate, Status};
     use crate::test_bus::PrivateBus;
+    use crate::test_daemon::{FakeRecorder, TestDaemon, events};
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -196,63 +200,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         false
-    }
-
-    /// A stand-in for the daemon with the same interface.
-    struct FakeDaemon {
-        status: Status,
-    }
-
-    #[zbus::interface(name = "fyi.yoroi.Furikaerukoto1")]
-    impl FakeDaemon {
-        #[zbus(property)]
-        fn state(&self) -> String {
-            self.status.state.clone()
-        }
-        #[zbus(property)]
-        fn buffered_seconds(&self) -> f64 {
-            self.status.buffered_seconds
-        }
-        #[zbus(property)]
-        fn buffered_bytes(&self) -> u64 {
-            self.status.buffered_bytes
-        }
-        #[zbus(property)]
-        fn last_error(&self) -> String {
-            self.status.last_error.clone()
-        }
-        #[zbus(property)]
-        fn wake_phrase(&self) -> String {
-            self.status.wake_phrase.clone()
-        }
-        #[zbus(property)]
-        fn wake_phrase_model(&self) -> String {
-            self.status.wake_phrase_model.clone()
-        }
-        #[zbus(signal)]
-        async fn clip_saved(emitter: &SignalEmitter<'_>, path: &str) -> zbus::Result<()>;
-    }
-
-    fn starting() -> Status {
-        Status {
-            state: "starting".into(),
-            buffered_seconds: 12.5,
-            buffered_bytes: 2048,
-            last_error: String::new(),
-            wake_phrase: "off".into(),
-            wake_phrase_model: String::new(),
-            source: None,
-        }
-    }
-
-    fn start_fake(bus: &PrivateBus) -> Connection {
-        zbus::block_on(
-            zbus::connection::Builder::address(bus.address.as_str())
-                .name(BUS_NAME)
-                .serve_at(OBJECT_PATH, FakeDaemon { status: starting() })
-                .build(),
-        )
-        .expect("start fake daemon")
     }
 
     #[test]
@@ -288,56 +235,126 @@ mod tests {
         );
     }
 
+    /// Every property with a value the window does not fall back to.
+    fn recording() -> FakeRecorder {
+        let recorder = FakeRecorder::recording(12.5, 2048);
+        recorder.update(|s| {
+            s.wake_phrase = Listening::Listening;
+            s.wake_phrase_model = "hey_jarvis-2.2.0".into();
+            s.source = Some(screen());
+        });
+        recorder
+    }
+
+    fn screen() -> Source {
+        Source {
+            position: Some((1920, 0)),
+            size: Some((2560, 1440)),
+            mapping_id: Some("DP-2".into()),
+        }
+    }
+
     #[test]
     fn follows_the_daemon_coming_changing_and_going() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
-        let client = bus.connect();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = zbus::block_on(watch(&client, |event| tx.send(event).is_ok()));
-        });
+        let rx = events(&bus);
         let next = || rx.recv_timeout(TIMEOUT).expect("an event");
 
         assert_eq!(next(), Event::DaemonGone);
 
-        let daemon = start_fake(&bus);
-        assert_eq!(next(), Event::Snapshot(starting()));
-
-        zbus::block_on(async {
-            let iface = daemon
-                .object_server()
-                .interface::<_, FakeDaemon>(OBJECT_PATH)
-                .await
-                .expect("served");
-            iface.get_mut().await.status.state = "recording".into();
-            iface
-                .get()
-                .await
-                .state_changed(iface.signal_emitter())
-                .await
-                .expect("emit PropertiesChanged");
-            FakeDaemon::clip_saved(iface.signal_emitter(), "/clips/a.mp4")
-                .await
-                .expect("emit ClipSaved");
-        });
+        let daemon = TestDaemon::serve(&bus, recording());
         assert_eq!(
             next(),
-            Event::Changed(PropertyUpdate {
-                state: Some("recording".into()),
-                ..PropertyUpdate::default()
+            Event::Snapshot(Status {
+                state: "recording".into(),
+                buffered_seconds: 12.5,
+                buffered_bytes: 2048,
+                last_error: String::new(),
+                wake_phrase: "listening".into(),
+                wake_phrase_model: "hey_jarvis-2.2.0".into(),
+                source: Some(screen()),
             })
         );
-        assert_eq!(next(), Event::ClipSaved("/clips/a.mp4".into()));
 
-        zbus::block_on(daemon.close()).expect("close fake daemon");
+        let changed = |update| assert_eq!(next(), Event::Changed(update));
+        let none = PropertyUpdate::default;
+        daemon.change(|s| s.buffered = Duration::from_millis(13_500));
+        changed(PropertyUpdate {
+            buffered_seconds: Some(13.5),
+            ..none()
+        });
+        daemon.change(|s| s.buffered_bytes = 4096);
+        changed(PropertyUpdate {
+            buffered_bytes: Some(4096),
+            ..none()
+        });
+        daemon.change(|s| s.wake_phrase = Listening::Failed);
+        changed(PropertyUpdate {
+            wake_phrase: Some("failed".into()),
+            ..none()
+        });
+        daemon.change(|s| s.wake_phrase_model.clear());
+        changed(PropertyUpdate {
+            wake_phrase_model: Some(String::new()),
+            ..none()
+        });
+        let other = Source {
+            mapping_id: Some("DP-3".into()),
+            ..screen()
+        };
+        // Another screen, one the portal says nothing about, and none.
+        for source in [Some(other), Some(Source::default()), None] {
+            daemon.change(|s| s.source.clone_from(&source));
+            changed(PropertyUpdate {
+                source: Some(source),
+                ..none()
+            });
+        }
+        daemon.change(|s| {
+            s.status
+                .apply(status::Event::Failed("pipewire gone".into()))
+                .unwrap();
+        });
+        changed(PropertyUpdate {
+            state: Some("error".into()),
+            ..none()
+        });
+        changed(PropertyUpdate {
+            last_error: Some("pipewire gone".into()),
+            ..none()
+        });
+
+        daemon.close();
         assert_eq!(next(), Event::DaemonGone);
         assert!(!bus.activated().exists(), "the window activated the daemon");
     }
 
-    /// A daemon that owns the name and hangs: calls to it are only answered
-    /// when the test does it.
+    #[test]
+    fn saves_and_hears_of_the_result() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let daemon = TestDaemon::serve(&bus, recording());
+        let rx = events(&bus);
+        let next = || rx.recv_timeout(TIMEOUT).expect("an event");
+        let first = next();
+        assert!(matches!(first, Event::Snapshot(_)), "{first:?}");
+
+        let client = bus.connect();
+        daemon.recorder.will_save(Ok("/clips/a.mp4".into()));
+        assert_eq!(zbus::block_on(save(&client)), Ok("/clips/a.mp4".to_owned()));
+        assert_eq!(next(), Event::ClipSaved("/clips/a.mp4".into()));
+
+        daemon.recorder.will_save(Err(SaveError::NotRecording));
+        let reason = "recording is not running";
+        assert_eq!(zbus::block_on(save(&client)), Err(reason.to_owned()));
+        assert_eq!(next(), Event::SaveFailed(reason.into()));
+    }
+
+    /// A daemon that owns the name and hangs, which the real service cannot
+    /// do on demand: calls are only answered when the test does it.
     struct HungDaemon {
         conn: Connection,
         calls: MessageStream,
@@ -395,15 +412,21 @@ mod tests {
         }
     }
 
+    /// What the window makes of [`HungDaemon::answer`].
     fn snapshot(state: &str) -> Event {
         Event::Snapshot(Status {
             state: state.into(),
-            ..starting()
+            buffered_seconds: 12.5,
+            buffered_bytes: 2048,
+            last_error: String::new(),
+            wake_phrase: "off".into(),
+            wake_phrase_model: String::new(),
+            source: None,
         })
     }
 
     /// Follows the daemon on `bus`, waiting `read_timeout` for each read.
-    fn events(bus: &PrivateBus, read_timeout: Duration) -> mpsc::Receiver<Event> {
+    fn events_within(bus: &PrivateBus, read_timeout: Duration) -> mpsc::Receiver<Event> {
         let conn = bus.connect();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -421,7 +444,7 @@ mod tests {
         };
         let mut daemon = HungDaemon::start(&bus);
         let read_timeout = Duration::from_secs(1);
-        let rx = events(&bus, read_timeout);
+        let rx = events_within(&bus, read_timeout);
         let next = || rx.recv_timeout(TIMEOUT).expect("an event");
 
         let first = daemon.next_read();
@@ -459,7 +482,7 @@ mod tests {
             return;
         };
         let mut daemon = HungDaemon::start(&bus);
-        let rx = events(&bus, Duration::from_millis(200));
+        let rx = events_within(&bus, Duration::from_millis(200));
         let next = || rx.recv_timeout(TIMEOUT).expect("an event");
 
         let call = daemon.next_read();

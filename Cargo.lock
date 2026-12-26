@@ -624,6 +624,7 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "furikaerukoto-core",
+ "furikaerukoto-daemon",
  "gstreamer",
  "gstreamer-app",
  "jiff",

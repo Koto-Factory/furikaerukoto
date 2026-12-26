@@ -289,11 +289,13 @@ pub async fn stop_recording(conn: &Connection) -> zbus::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
     use super::*;
     use crate::test_bus::PrivateBus;
+    use crate::test_daemon::{FakeRecorder, TestDaemon};
     use zbus::names::BusName;
 
     const WAIT: Duration = Duration::from_secs(5);
@@ -460,36 +462,29 @@ mod tests {
         assert!(!bus.activated().exists(), "Stop activated the daemon");
     }
 
-    /// The daemon's `Start` and `Stop`, counted.
-    struct Fake(mpsc::Sender<&'static str>);
-    #[interface(name = "fyi.yoroi.Furikaerukoto1")]
-    impl Fake {
-        fn start(&self) {
-            let _ = self.0.send("start");
-        }
-        fn stop(&self) {
-            let _ = self.0.send("stop");
-        }
-    }
-
-    /// Against a served daemon interface: the calls arrive.
     #[test]
     fn start_and_stop_reach_a_running_daemon() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        let _daemon = block(
-            zbus::connection::Builder::address(bus.address.as_str())
-                .name(BUS_NAME)
-                .serve_at(OBJECT_PATH, Fake(tx))
-                .build(),
-        )
-        .unwrap();
+        let daemon = TestDaemon::serve(&bus, FakeRecorder::default());
+        let calls = || {
+            let count = |n: &AtomicUsize| n.load(Ordering::SeqCst);
+            (
+                count(&daemon.recorder.starts),
+                count(&daemon.recorder.stops),
+            )
+        };
         let client = bus.connect();
         block(start_recording(&client)).unwrap();
-        assert_eq!(rx.recv_timeout(WAIT), Ok("start"));
+        assert_eq!(calls(), (1, 0));
         block(stop_recording(&client)).unwrap();
-        assert_eq!(rx.recv_timeout(WAIT), Ok("stop"));
+        assert_eq!(calls(), (1, 1));
+    }
+
+    /// The daemon stops with the owner of this name (ADR 0014).
+    #[test]
+    fn the_daemon_follows_the_name_the_app_owns() {
+        assert_eq!(APP_BUS_NAME, furikaerukoto_daemon::APP_BUS_NAME);
     }
 }

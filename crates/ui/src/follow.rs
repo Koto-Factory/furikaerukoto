@@ -148,6 +148,9 @@ impl Follower {
 
 #[cfg(test)]
 mod tests {
+    //! With messages built by hand: the real service cannot be made to send
+    //! them in a chosen order. `watch` is tested against it.
+
     use std::collections::HashMap;
 
     use zbus::{OwnedVariant, Variant};

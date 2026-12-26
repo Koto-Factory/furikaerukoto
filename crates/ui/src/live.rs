@@ -129,37 +129,38 @@ fn live_from_dict(mut dict: HashMap<String, OwnedVariant>) -> Option<Live> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
 
+    use furikaerukoto_core::config::Codec;
+    use furikaerukoto_core::levels::Levels;
+    use furikaerukoto_core::recorder::{LiveBuffer, SaveError};
     use zbus::Variant;
 
     use super::*;
+    use crate::model::Event;
     use crate::test_bus::PrivateBus;
+    use crate::test_daemon::{FakeRecorder, TestDaemon, events};
 
-    fn value<'a>(v: impl Into<Variant<'a>>) -> OwnedVariant {
-        OwnedVariant::try_from(v.into()).unwrap()
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn buffer() -> LiveBuffer {
+        LiveBuffer {
+            window: Duration::from_secs(90),
+            codec: Codec::Hevc,
+            size: Some((2560, 1440)),
+            framerate: 60,
+            clip_dir: "/clips".into(),
+            levels: Levels {
+                first: 7,
+                tracks: vec![("system", vec![1, 2, 3]), ("microphone", vec![4, 5, 6])],
+            },
+        }
     }
 
-    fn dict() -> HashMap<String, OwnedVariant> {
-        let levels = HashMap::from([("system", vec![1_u8, 2, 3])]);
-        HashMap::from([
-            ("window_seconds".to_owned(), value(60_u32)),
-            ("codec".to_owned(), value("hevc")),
-            ("width".to_owned(), value(2560_u32)),
-            ("height".to_owned(), value(1440_u32)),
-            ("framerate".to_owned(), value(60_u32)),
-            ("directory".to_owned(), value("/clips")),
-            ("level_start".to_owned(), value(7_u64)),
-            ("level_milliseconds".to_owned(), value(100_u32)),
-            ("levels".to_owned(), value(levels)),
-            ("something_new".to_owned(), value(true)),
-        ])
-    }
-
+    /// [`buffer`], as the window reads it.
     fn live() -> Live {
         Live {
-            window_seconds: 60,
+            window_seconds: 90,
             codec: "hevc".into(),
             height: Some(1440),
             framerate: 60,
@@ -167,93 +168,108 @@ mod tests {
             level_start: 7,
             level_milliseconds: 100,
             system: Some(vec![1, 2, 3]),
-            microphone: None,
+            microphone: Some(vec![4, 5, 6]),
         }
     }
 
     #[test]
-    fn reads_the_reply() {
-        assert_eq!(live_from_dict(dict()), Some(live()));
-        assert_eq!(live_from_dict(HashMap::new()), None);
-
-        let mut early = dict();
-        early.remove("height");
-        assert_eq!(live_from_dict(early).unwrap().height, None);
-    }
-
-    struct FakeDaemon {
-        recording: bool,
-        saved: Mutex<Vec<u32>>,
-        changes: AtomicUsize,
-    }
-
-    #[zbus::interface(name = "fyi.yoroi.Furikaerukoto1")]
-    impl FakeDaemon {
-        fn save_last(&self, seconds: u32) -> String {
-            self.saved.lock().unwrap().push(seconds);
-            "/clips/short.mp4".into()
-        }
-
-        fn change_source(&self) {
-            self.changes.fetch_add(1, Ordering::SeqCst);
-        }
-
-        fn live_buffer(&self) -> HashMap<String, OwnedVariant> {
-            if self.recording {
-                dict()
-            } else {
-                HashMap::new()
-            }
-        }
-    }
-
-    fn serve(bus: &PrivateBus, recording: bool) -> Connection {
-        let daemon = FakeDaemon {
-            recording,
-            saved: Mutex::default(),
-            changes: AtomicUsize::new(0),
-        };
-        zbus::block_on(
-            zbus::connection::Builder::address(bus.address.as_str())
-                .name(BUS_NAME)
-                .serve_at(OBJECT_PATH, daemon)
-                .build(),
-        )
-        .expect("start fake daemon")
-    }
-
-    #[test]
-    fn calls_the_daemon() {
+    fn reads_the_live_buffer() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
-        let server = serve(&bus, true);
+        let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
         let client = bus.connect();
-        zbus::block_on(async {
-            assert_eq!(live_buffer(&client).await, Ok(Some(live())));
-            assert_eq!(
-                save_last(&client, 30).await,
-                Ok("/clips/short.mp4".to_owned())
-            );
-            let daemon = server
-                .object_server()
-                .interface::<_, FakeDaemon>(OBJECT_PATH)
-                .await
-                .unwrap();
-            assert_eq!(*daemon.get().await.saved.lock().unwrap(), [30]);
-            assert_eq!(change_source(&client).await, Ok(()));
-            assert_eq!(daemon.get().await.changes.load(Ordering::SeqCst), 1);
-        });
+        let read = |buffer| {
+            *daemon.recorder.live.lock().unwrap() = buffer;
+            zbus::block_on(live_buffer(&client))
+        };
+        assert_eq!(read(Some(buffer())), Ok(Some(live())));
+
+        // Before the encoder has reported the size, and without audio.
+        let early = LiveBuffer {
+            codec: Codec::H264,
+            size: None,
+            levels: Levels {
+                first: 7,
+                tracks: Vec::new(),
+            },
+            ..buffer()
+        };
+        assert_eq!(
+            read(Some(early)),
+            Ok(Some(Live {
+                codec: "h264".into(),
+                height: None,
+                system: None,
+                microphone: None,
+                ..live()
+            }))
+        );
+
+        // Nothing is recorded.
+        assert_eq!(read(None), Ok(None));
     }
 
+    /// A newer daemon; the real one's reply with an entry added.
     #[test]
-    fn an_idle_daemon_has_no_live_buffer() {
+    fn unknown_entries_are_skipped() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
-        let _server = serve(&bus, false);
+        let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
+        *daemon.recorder.live.lock().unwrap() = Some(buffer());
         let client = bus.connect();
-        assert_eq!(zbus::block_on(live_buffer(&client)), Ok(None));
+        let mut reply: HashMap<String, OwnedVariant> =
+            zbus::block_on(async { proxy(&client).await?.call("LiveBuffer", &()).await }).unwrap();
+        let new = OwnedVariant::try_from(Variant::from(true)).unwrap();
+        reply.insert("something_new".to_owned(), new);
+        assert_eq!(live_from_dict(reply), Some(live()));
+    }
+
+    #[test]
+    fn saves_the_last_seconds() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
+        let client = bus.connect();
+        let save = |result| {
+            daemon.recorder.will_save(result);
+            zbus::block_on(save_last(&client, 30))
+        };
+        assert_eq!(
+            save(Ok("/clips/short.mp4".into())),
+            Ok("/clips/short.mp4".to_owned())
+        );
+        assert_eq!(
+            *daemon.recorder.spans.lock().unwrap(),
+            [Duration::from_secs(30)]
+        );
+        assert_eq!(
+            save(Err(SaveError::Failed("disk full".into()))),
+            Err("disk full".to_owned())
+        );
+    }
+
+    #[test]
+    fn asks_for_another_screen_and_hears_why_it_failed() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
+        let (picker, pick) = mpsc::channel();
+        *daemon.recorder.pick.lock().unwrap() = Some(pick);
+        let rx = events(&bus);
+        let first = rx.recv_timeout(TIMEOUT).expect("an event");
+        assert!(matches!(first, Event::Snapshot(_)), "{first:?}");
+
+        // Returns while the picker is open.
+        assert_eq!(zbus::block_on(change_source(&bus.connect())), Ok(()));
+        picker.send(Err("no portal".into())).unwrap();
+        assert_eq!(
+            rx.recv_timeout(TIMEOUT).expect("an event"),
+            Event::SourceChangeFailed("no portal".into())
+        );
     }
 
     #[test]

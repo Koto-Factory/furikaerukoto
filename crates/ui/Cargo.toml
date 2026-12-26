@@ -24,3 +24,7 @@ zbus = { version = "6.6", default-features = false, features = ["default-rt", "p
 
 [build-dependencies]
 cxx-qt-build = "0.10"
+
+[dev-dependencies]
+# The real D-Bus service, for the tests of its readers (#144).
+furikaerukoto-daemon = { path = "../daemon" }

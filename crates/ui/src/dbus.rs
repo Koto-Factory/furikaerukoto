@@ -241,6 +241,10 @@ fn own_message(e: &zbus::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    //! What the real service does not send: an older or newer daemon's
+    //! messages, wrong types, other senders. `watch` and `live` are tested
+    //! against the real one.
+
     use super::*;
     use zbus::Variant;
     use zbus::names::OwnedErrorName;
@@ -249,14 +253,14 @@ mod tests {
         OwnedVariant::try_from(v.into()).unwrap()
     }
 
-    fn all_properties() -> HashMap<String, OwnedVariant> {
+    /// Of an older daemon that still runs after an update: no `WakePhrase`,
+    /// `WakePhraseModel` or `Source`.
+    fn old_properties() -> HashMap<String, OwnedVariant> {
         HashMap::from([
             ("State".to_owned(), value("recording")),
             ("BufferedSeconds".to_owned(), value(30.5_f64)),
             ("BufferedBytes".to_owned(), value(1024_u64)),
             ("LastError".to_owned(), value("")),
-            ("WakePhrase".to_owned(), value("listening")),
-            ("WakePhraseModel".to_owned(), value("hey_jarvis-2.2.0")),
         ])
     }
 
@@ -280,91 +284,49 @@ mod tests {
         )
     }
 
-    fn source_value() -> OwnedVariant {
-        value(HashMap::from([
-            ("type", Variant::from("monitor")),
-            ("position", Variant::from((1920, 0))),
-            ("size", Variant::from((1920, 1080))),
-            ("mapping_id", Variant::from("DP-2")),
-            ("something_new", Variant::from(true)),
-        ]))
-    }
-
-    fn source() -> Source {
-        Source {
-            position: Some((1920, 0)),
-            size: Some((1920, 1080)),
-            mapping_id: Some("DP-2".into()),
-        }
-    }
-
     #[test]
-    fn reads_the_source() {
-        let mut all = all_properties();
-        all.insert("Source".into(), source_value());
-        assert_eq!(status_from_all(all).unwrap().source, Some(source()));
-
-        let changed = |v| update_from_changed(HashMap::from([("Source".to_owned(), v)])).source;
-        assert_eq!(changed(source_value()), Some(Some(source())));
-        // Nothing is recorded any more.
-        let empty = HashMap::<&str, Variant<'_>>::new();
-        assert_eq!(changed(value(empty)), Some(None));
-        // The portal said nothing, but something is recorded.
-        let bare = HashMap::from([("type", Variant::from("monitor"))]);
-        assert_eq!(changed(value(bare)), Some(Some(Source::default())));
-    }
-
-    #[test]
-    fn reads_a_failed_source_change() {
-        let message = signal(
-            OBJECT_PATH,
-            INTERFACE,
-            "SourceChangeFailed",
-            &("no portal",),
-        );
+    fn an_older_daemon_is_fine() {
         assert_eq!(
-            classify(&message),
-            Some(Incoming::SourceChangeFailed("no portal".into()))
-        );
-    }
-
-    #[test]
-    fn reads_a_get_all_reply() {
-        assert_eq!(
-            status_from_all(all_properties()),
+            status_from_all(old_properties()),
             Ok(Status {
                 state: "recording".into(),
                 buffered_seconds: 30.5,
                 buffered_bytes: 1024,
                 last_error: String::new(),
-                wake_phrase: "listening".into(),
-                wake_phrase_model: "hey_jarvis-2.2.0".into(),
+                wake_phrase: "off".into(),
+                wake_phrase_model: String::new(),
                 source: None,
             })
         );
     }
 
-    /// After an update the old daemon may still run.
     #[test]
-    fn a_daemon_without_the_wake_phrase_is_fine() {
-        let mut all = all_properties();
-        all.remove("WakePhrase");
-        all.remove("WakePhraseModel");
-        let status = status_from_all(all).unwrap();
-        assert_eq!(status.wake_phrase, "off");
-        assert_eq!(status.wake_phrase_model, "");
+    fn skips_source_entries_that_are_unknown_or_of_the_wrong_type() {
+        let source = HashMap::from([
+            ("position", Variant::from("left")),
+            ("size", Variant::from((1920, 1080))),
+            ("something_new", Variant::from(true)),
+        ]);
+        let changed = HashMap::from([("Source".to_owned(), value(source))]);
+        assert_eq!(
+            update_from_changed(changed).source,
+            Some(Some(Source {
+                size: Some((1920, 1080)),
+                ..Source::default()
+            }))
+        );
     }
 
     #[test]
     fn a_get_all_reply_must_be_complete_and_well_typed() {
-        let mut missing = all_properties();
+        let mut missing = old_properties();
         missing.remove("BufferedBytes");
         assert_eq!(
             status_from_all(missing),
             Err("the daemon did not report BufferedBytes".into())
         );
 
-        let mut wrong = all_properties();
+        let mut wrong = old_properties();
         wrong.insert("State".into(), value(3_u32));
         assert_eq!(
             status_from_all(wrong),
@@ -377,41 +339,19 @@ mod tests {
         let changed = HashMap::from([
             ("BufferedSeconds".to_owned(), value(12.0_f64)),
             ("BufferedBytes".to_owned(), value("not a number")),
-            ("WakePhrase".to_owned(), value("bluetooth")),
-            ("WakePhraseModel".to_owned(), value("")),
             ("Unknown".to_owned(), value(1_u8)),
         ]);
         assert_eq!(
             update_from_changed(changed),
             PropertyUpdate {
                 buffered_seconds: Some(12.0),
-                wake_phrase: Some("bluetooth".into()),
-                wake_phrase_model: Some(String::new()),
                 ..PropertyUpdate::default()
             }
         );
     }
 
     #[test]
-    fn classifies_properties_changed() {
-        let changed = HashMap::from([("State".to_owned(), value("error"))]);
-        let msg = signal(
-            OBJECT_PATH,
-            PROPERTIES,
-            "PropertiesChanged",
-            &(INTERFACE, changed, Vec::<String>::new()),
-        );
-        assert_eq!(
-            classify(&msg),
-            Some(Incoming::PropertiesChanged {
-                update: PropertyUpdate {
-                    state: Some("error".into()),
-                    ..PropertyUpdate::default()
-                },
-                invalidated: false,
-            })
-        );
-
+    fn an_invalidated_property_must_be_read_again() {
         let msg = signal(
             OBJECT_PATH,
             PROPERTIES,
@@ -445,17 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_save_signals() {
-        let msg = signal(OBJECT_PATH, INTERFACE, "ClipSaved", &("/clips/a.mp4",));
-        assert_eq!(
-            classify(&msg),
-            Some(Incoming::ClipSaved("/clips/a.mp4".into()))
-        );
-        let msg = signal(OBJECT_PATH, INTERFACE, "SaveFailed", &("disk full",));
-        assert_eq!(
-            classify(&msg),
-            Some(Incoming::SaveFailed("disk full".into()))
-        );
+    fn ignores_signals_it_does_not_know() {
         let msg = signal(OBJECT_PATH, INTERFACE, "Other", &("x",));
         assert_eq!(classify(&msg), None);
     }
