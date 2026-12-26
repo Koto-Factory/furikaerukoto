@@ -320,6 +320,27 @@ pub enum Listening {
     Failed,
 }
 
+impl Listening {
+    /// All of them.
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::Listening,
+        Self::NoModel,
+        Self::NoMicrophone,
+        Self::Bluetooth,
+        Self::Failed,
+    ];
+
+    /// The one with this name on D-Bus; `None` for one that only a newer
+    /// daemon knows.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|state| state.to_string() == name)
+    }
+}
+
 impl fmt::Display for Listening {
     /// As on D-Bus.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -524,8 +545,27 @@ mod tests {
             (Listening::Failed, "failed"),
         ] {
             assert_eq!(listening.to_string(), name);
+            assert_eq!(Listening::from_name(name), Some(listening));
+        }
+        for unknown in ["", "Off", "napping"] {
+            assert_eq!(Listening::from_name(unknown), None, "{unknown:?}");
         }
         assert_eq!(Listening::default(), Listening::Off);
+    }
+
+    /// One that is missing in `ALL` could not be read from D-Bus.
+    #[test]
+    fn all_has_every_state_of_listening() {
+        // A new state does not compile here; it belongs in `ALL` too.
+        let place = |state| match state {
+            Listening::Off => 0,
+            Listening::Listening => 1,
+            Listening::NoModel => 2,
+            Listening::NoMicrophone => 3,
+            Listening::Bluetooth => 4,
+            Listening::Failed => 5,
+        };
+        assert_eq!(Listening::ALL.map(place), [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
