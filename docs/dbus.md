@@ -28,6 +28,7 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Property | `BufferedBytes` | `t` | Bytes held by the buffer. Read-only. |
 | Property | `LastError` | `s` | Why `State` is `error`; empty otherwise. Read-only. |
 | Property | `WakePhrase` | `s` | Whether the wake phrase is listened for, and why not; see below. Read-only. |
+| Property | `WakePhraseModel` | `s` | The model it is listened for with; see below. Read-only. |
 | Signal | `ClipSaved` | `(s path)` | A clip was saved and is in place at `path`. |
 | Signal | `SaveFailed` | `(s reason)` | A save failed. |
 
@@ -78,13 +79,21 @@ A detected phrase saves like the hotkey, with the same signals.
 |---|---|
 | `off` | Switched off (`[wake_phrase] enabled`), not recording, or the model is still loading. |
 | `listening` | The microphone is being listened to. |
-| `no_model` | The model is missing or not the expected file. The window downloads it; the daemon never does. |
+| `no_model` | The model for the chosen phrase is missing or damaged. The window downloads it; the daemon never does. |
 | `no_microphone` | The recording has no microphone, or it failed. |
 | `bluetooth` | The microphone was left out because it is a Bluetooth one (ADR 0021). |
 | `failed` | Detection failed; the log says why. |
 
 Anything but `listening` stays until recording next starts. Recording itself is
 never affected. Clients must treat values they don't know as not listening.
+
+### `WakePhraseModel`
+
+ID and version of the model the daemon is listening with (ADR 0025), for
+example `hey_clip_that-0.0.1` or `hey_jarvis-2.2.0`; empty unless `WakePhrase`
+is `listening`. The version follows the last `-`. It can differ from
+`[wake_phrase] model` in `config.toml` until recording next starts. Clients
+must expect IDs they don't know.
 
 ### `Save`
 

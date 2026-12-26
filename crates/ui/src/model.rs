@@ -14,6 +14,8 @@ pub struct Status {
     pub last_error: String,
     /// `WakePhrase`: `off`, `listening` or why it is not listened for.
     pub wake_phrase: String,
+    /// `WakePhraseModel`: ID and version of the model it listens with.
+    pub wake_phrase_model: String,
 }
 
 /// The properties a `PropertiesChanged` signal carried; `None` for those it
@@ -30,6 +32,8 @@ pub struct PropertyUpdate {
     pub last_error: Option<String>,
     /// `WakePhrase`
     pub wake_phrase: Option<String>,
+    /// `WakePhraseModel`
+    pub wake_phrase_model: Option<String>,
 }
 
 impl Status {
@@ -49,6 +53,9 @@ impl Status {
         }
         if let Some(wake_phrase) = update.wake_phrase {
             self.wake_phrase = wake_phrase;
+        }
+        if let Some(model) = update.wake_phrase_model {
+            self.wake_phrase_model = model;
         }
     }
 }
@@ -152,6 +159,8 @@ pub struct View {
     pub error_text: String,
     /// `WakePhrase`; empty when the daemon is not running.
     pub wake_phrase: String,
+    /// `WakePhraseModel`; empty when the daemon is not running.
+    pub wake_phrase_model: String,
     /// A save from this window is in flight.
     pub saving: bool,
     /// The last saved clip's path; empty if none or the last save failed.
@@ -199,6 +208,7 @@ pub fn view(state: &UiState) -> View {
             view.buffered_size = format_bytes(status.buffered_bytes);
             view.error_text.clone_from(&status.last_error);
             view.wake_phrase.clone_from(&status.wake_phrase);
+            view.wake_phrase_model.clone_from(&status.wake_phrase_model);
         }
     }
     (view.tray_text, view.active) = tray_line(&state.daemon);
@@ -278,6 +288,7 @@ mod tests {
             buffered_bytes: 432_340_000,
             last_error: String::new(),
             wake_phrase: "off".into(),
+            wake_phrase_model: String::new(),
         }
     }
 
@@ -296,6 +307,7 @@ mod tests {
             buffered_bytes: 1,
             last_error: error.into(),
             wake_phrase: "off".into(),
+            wake_phrase_model: String::new(),
         })])
     }
 
@@ -375,11 +387,14 @@ mod tests {
         assert_eq!(view(&state).wake_phrase, "off");
         state.apply(Event::Changed(PropertyUpdate {
             wake_phrase: Some("no_model".into()),
+            wake_phrase_model: Some("hey_jarvis-2.2.0".into()),
             ..PropertyUpdate::default()
         }));
         assert_eq!(view(&state).wake_phrase, "no_model");
+        assert_eq!(view(&state).wake_phrase_model, "hey_jarvis-2.2.0");
         state.apply(Event::DaemonGone);
         assert_eq!(view(&state).wake_phrase, "");
+        assert_eq!(view(&state).wake_phrase_model, "");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 31] = [
+const QML: [&str; 32] = [
     "qml/App.qml",
     "qml/Main.qml",
     "qml/AppHeader.qml",
@@ -31,6 +31,7 @@ const QML: [&str; 31] = [
     "qml/NumberField.qml",
     "qml/SettingsBanner.qml",
     "qml/WakePhraseSection.qml",
+    "qml/WakePhraseRow.qml",
     "qml/SaveToast.qml",
     "qml/PopupPreview.qml",
     "qml/SaveOverlay.qml",
@@ -42,7 +43,7 @@ fn main() {
         .qml_files(QML.map(QmlFile::from))
         .qml_file(QmlFile::from("qml/Theme.qml").singleton(true));
     CxxQtBuilder::new_qml_module(module)
-        // The wake phrase's model is downloaded with it (ADR 0024).
+        // The wake phrases' models are downloaded with it (ADRs 0024, 0025).
         .qt_module("Network")
         .files([
             "src/bridge.rs",

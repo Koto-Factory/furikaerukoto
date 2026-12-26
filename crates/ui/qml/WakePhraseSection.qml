@@ -1,8 +1,7 @@
-// Saving a clip by voice (#110, ADR 0024): the switch, and the detection
-// model, which has to be downloaded first. Nothing is downloaded and nothing
-// listens unless the user asks for it here.
+// Saving a clip by voice (#110, #122, ADRs 0024 and 0025): the switch, the
+// phrases to choose from with their models, and looking for newer models.
+// Nothing is downloaded and nothing listens unless the user asks for it here.
 import QtQuick
-import QtQuick.Controls.Basic as Controls
 import fyi.yoroi.Furikaerukoto
 
 SettingsSection {
@@ -11,33 +10,55 @@ SettingsSection {
     // `[wake_phrase] enabled`; like SwitchRow, this only reports clicks.
     property bool active: false
     property string error: ""
+    // `[wake_phrase] model`: the ID of the chosen phrase.
+    property string chosen: ""
+    property string choiceError: ""
     // Whether the microphone is recorded; only what is recorded is heard.
     property bool microphone: false
-    // The daemon's `WakePhrase`.
+    // The daemon's `WakePhrase` and `WakePhraseModel` (ID-version).
     property string listening: ""
+    property string loaded: ""
+    // Whether the page can be seen.
+    property bool shown: false
 
     signal switched(bool on)
+    signal picked(string id)
 
-    readonly property bool ready: model.state === "ready"
-    readonly property string said: "“" + model.phrase + "”"
+    property var rows: []
+    readonly property var chosenRow: rows.find(row => row.phraseId === chosen) ?? null
+    readonly property bool ready: chosenRow !== null && chosenRow.ready
+    readonly property bool anyReady: rows.some(row => row.ready)
+    // One of our models is here, so a newer one matters.
+    readonly property bool oursHere: rows.some(row => row.ours && row.ready)
 
-    function megabytes(bytes) {
-        return (bytes / 1e6).toFixed(1);
+    readonly property string loadedId: loaded.slice(0, Math.max(0, loaded.lastIndexOf("-")))
+    readonly property string loadedVersion: loaded.slice(loaded.lastIndexOf("-") + 1)
+
+    function said(id) {
+        return "“" + catalogue.words(id) + "”";
     }
 
     // What the switch does now, or why it does nothing.
     readonly property string status: {
+        const phrase = section.said(section.chosen);
+        const missing = "Not listening: " + phrase + " is not downloaded. Download it below, or choose another phrase.";
         if (!section.active)
             return section.ready
-                ? "Say " + section.said + " while recording to save the whole replay, like the hotkey does."
-                : "Say " + section.said + " to save the whole replay. Download the detection model below first.";
+                ? "Say " + phrase + " while recording to save the whole replay, like the hotkey does."
+                : section.anyReady
+                    ? "Choose one of the downloaded phrases below first."
+                    : "Say a phrase to save the whole replay. Download one below first.";
         switch (section.listening) {
         case "listening":
-            return "Listening. Say " + section.said + " to save the whole replay.";
+            // An older daemon that still runs after an update names none.
+            if (section.loadedId !== "" && section.loadedId !== section.chosen)
+                return "Listening for " + section.said(section.loadedId) + ". " + phrase
+                    + " is used once recording restarts.";
+            return "Listening. Say " + phrase + " to save the whole replay.";
         case "no_model":
             return section.ready
                 ? "Not listening yet. Pause and resume recording to start."
-                : "Not listening: the detection model is missing. Download it below.";
+                : missing;
         case "no_microphone":
             return section.microphone
                 ? "Not listening: no microphone is being recorded."
@@ -47,30 +68,31 @@ SettingsSection {
         case "failed":
             return "Not listening: detection failed. Pause and resume recording to try again.";
         }
-        return "Say " + section.said + " while recording to save the whole replay.";
+        return section.ready ? "Say " + phrase + " while recording to save the whole replay." : missing;
     }
 
     title: "wake phrase"
 
-    WakeModel {
-        id: model
-        onStateChanged: {
-            Qt.callLater(modelButtons.keepFocus);
-            if (state === "running")
-                modelRow.Accessible.announce("Downloading the detection model");
-            else if (state === "ready" && modelRow.asked)
-                modelRow.Accessible.announce("The detection model is ready");
-            else if (state === "failed")
-                modelRow.Accessible.announce("The download failed: " + failure);
+    // Once per window, and only for those who use our models.
+    property bool looked: false
+    function look() {
+        if (!looked && shown && oursHere) {
+            looked = true;
+            catalogue.check();
         }
     }
-    // The daemon looked too; the file may have been deleted by hand.
-    onListeningChanged: model.refresh()
-    Component.onCompleted: model.refresh()
+    onShownChanged: look()
+    onOursHereChanged: look()
+
+    WakePhrases {
+        id: catalogue
+    }
+    // The daemon looked too; a file may have been deleted by hand.
+    onListeningChanged: rows.forEach(row => row.refresh())
     Connections {
         target: Qt.application
         function onAboutToQuit() {
-            model.cancel();
+            section.rows.forEach(row => row.cancel());
         }
     }
 
@@ -88,105 +110,46 @@ SettingsSection {
         }
     }
 
-    SettingRow {
-        id: modelRow
+    Repeater {
+        model: catalogue.ids
 
-        // A download was started here, so its end is news.
-        property bool asked: false
+        WakePhraseRow {
+            required property string modelData
 
-        width: parent.width
-        text: "Detection model"
-        note: model.state === "running"
-            ? section.megabytes(model.received) + " of " + section.megabytes(model.total) + " MB"
-            : section.ready
-                ? "Downloaded, " + section.megabytes(model.total) + " MB. It runs on this computer; what your microphone hears never leaves it."
-                : "Needed to recognise " + section.said + ": " + section.megabytes(model.total)
-                    + " MB from LiveKit on github.com. It runs on this computer; what your microphone hears never leaves it."
-        error: model.failure === "" ? ""
-            : model.state === "failed" ? "The download failed: " + model.failure : model.failure
-
-        Controls.ProgressBar {
-            id: progress
-            anchors.verticalCenter: parent.verticalCenter
-            visible: model.state === "running"
-            width: Theme.progressWidth
-            to: model.total
-            value: model.received
-            Accessible.name: "Downloading the detection model"
-            Accessible.description: modelRow.note
-
-            background: Rectangle {
-                implicitHeight: Theme.progressHeight
-                radius: height / 2
-                color: Theme.ink
-                border.width: Theme.borderWidth
-                border.color: Theme.accentSoft
-            }
-            contentItem: Item {
-                implicitHeight: Theme.progressHeight
-                Rectangle {
-                    // Never narrower than round.
-                    width: Math.max(height, progress.visualPosition * parent.width)
-                    height: parent.height
-                    radius: height / 2
-                    color: Theme.accent
-                    border.width: Theme.borderWidth
-                    border.color: Theme.text
-                }
+            width: section.width
+            phraseId: modelData
+            phrases: catalogue
+            chosen: section.chosen === modelData
+            loaded: section.loadedId === modelData ? section.loadedVersion : ""
+            error: chosen ? section.choiceError : ""
+            onPicked: section.picked(modelData)
+            onRemoveClicked: {
+                // Without the model the switch would promise too much.
+                if (chosen && section.active)
+                    section.switched(false);
+                if (!chosen || !section.active)
+                    remove();
             }
         }
+        onItemAdded: (index, item) => section.rows = section.rows.concat([item])
+        onItemRemoved: (index, item) => section.rows = section.rows.filter(row => row !== item)
+    }
 
-        // Another button takes the place of the one pressed; the keyboard
-        // stays with them.
-        FocusScope {
-            id: modelButtons
+    SettingRow {
+        width: parent.width
+        text: "Updates"
+        note: catalogue.checking ? "Asking github.com for newer models…"
+            : catalogue.asked ? "Checked: " + (section.rows.some(row => row.updatable)
+                ? "a newer model is available above." : section.oursHere ? "your models are up to date." : "downloads get the newest version.")
+            : "Models get better over time. When you use one of ours, this page asks github.com for newer ones. Everything runs on this computer; what your microphone hears never leaves it."
+        error: catalogue.checking || catalogue.failure === "" ? "" : "Could not look for newer models: " + catalogue.failure
 
-            function keepFocus() {
-                if (!activeFocus)
-                    return;
-                for (const pills of buttons.children) {
-                    if (pills.visible)
-                        pills.focusFirst();
-                }
-            }
-
-            width: buttons.width
-            height: buttons.height
-
-            Row {
-                id: buttons
-
-                ChoicePills {
-                    visible: model.state === "missing" || model.state === "failed"
-                    name: "Detection model"
-                    actions: true
-                    options: [{ text: model.state === "failed" ? "try again" : "download", value: "download" }]
-                    onChosen: {
-                        modelRow.asked = true;
-                        model.download();
-                    }
-                }
-                ChoicePills {
-                    visible: model.state === "running"
-                    name: "Detection model"
-                    actions: true
-                    options: [{ text: "cancel", value: "cancel" }]
-                    onChosen: model.cancel()
-                }
-                ChoicePills {
-                    visible: section.ready
-                    name: "Detection model"
-                    actions: true
-                    options: [{ text: "remove", value: "remove" }]
-                    onChosen: {
-                        // Without the model the switch would promise too much.
-                        if (section.active)
-                            section.switched(false);
-                        if (!section.active)
-                            model.remove();
-                    }
-                }
-            }
+        ChoicePills {
+            name: "Updates"
+            actions: true
+            enabled: !catalogue.checking
+            options: [{ text: "check for updates", value: "check" }]
+            onChosen: catalogue.check()
         }
     }
 }

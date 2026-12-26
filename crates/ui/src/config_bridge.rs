@@ -50,6 +50,7 @@ pub mod qobject {
         #[qproperty(bool, notifications, READ, NOTIFY)]
         #[qproperty(bool, popup, READ, NOTIFY)]
         #[qproperty(bool, wake_phrase, READ, NOTIFY)]
+        #[qproperty(QString, wake_phrase_model, READ, NOTIFY)]
         #[qproperty(QString, file_error, READ, NOTIFY)]
         #[qproperty(QString, failed_key, READ, NOTIFY)]
         #[qproperty(QString, failure, READ, NOTIFY)]
@@ -118,6 +119,8 @@ pub struct SettingsRust {
     notifications: bool,
     popup: bool,
     wake_phrase: bool,
+    /// ID of the chosen phrase (ADR 0025).
+    wake_phrase_model: QString,
     /// Why the file cannot be used; empty otherwise.
     file_error: QString,
     /// The key the last change failed for, and why; empty otherwise.
@@ -230,6 +233,8 @@ impl qobject::Settings {
         set!(self, popup, popup_changed, c.popup.enabled);
         let on = c.wake_phrase.enabled;
         set!(self, wake_phrase, wake_phrase_changed, on);
+        let id = QString::from(c.wake_phrase.model.id());
+        set!(self, wake_phrase_model, wake_phrase_model_changed, id);
     }
 
     fn set_number(self: Pin<&mut Self>, key: &QString, value: i32) {

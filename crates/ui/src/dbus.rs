@@ -72,6 +72,7 @@ pub fn status_from_all(mut all: HashMap<String, OwnedVariant>) -> Result<Status,
         last_error: take(&mut all, "LastError")?,
         // An older daemon that still runs after an update has none.
         wake_phrase: take(&mut all, "WakePhrase").unwrap_or_else(|_| "off".into()),
+        wake_phrase_model: take(&mut all, "WakePhraseModel").unwrap_or_default(),
     })
 }
 
@@ -87,6 +88,7 @@ pub fn update_from_changed(changed: HashMap<String, OwnedVariant>) -> PropertyUp
             "BufferedBytes" => update.buffered_bytes = value.try_into().ok(),
             "LastError" => update.last_error = value.try_into().ok(),
             "WakePhrase" => update.wake_phrase = value.try_into().ok(),
+            "WakePhraseModel" => update.wake_phrase_model = value.try_into().ok(),
             _ => {}
         }
     }
@@ -226,6 +228,7 @@ mod tests {
             ("BufferedBytes".to_owned(), value(1024_u64)),
             ("LastError".to_owned(), value("")),
             ("WakePhrase".to_owned(), value("listening")),
+            ("WakePhraseModel".to_owned(), value("hey_jarvis-2.2.0")),
         ])
     }
 
@@ -259,6 +262,7 @@ mod tests {
                 buffered_bytes: 1024,
                 last_error: String::new(),
                 wake_phrase: "listening".into(),
+                wake_phrase_model: "hey_jarvis-2.2.0".into(),
             })
         );
     }
@@ -268,7 +272,10 @@ mod tests {
     fn a_daemon_without_the_wake_phrase_is_fine() {
         let mut all = all_properties();
         all.remove("WakePhrase");
-        assert_eq!(status_from_all(all).unwrap().wake_phrase, "off");
+        all.remove("WakePhraseModel");
+        let status = status_from_all(all).unwrap();
+        assert_eq!(status.wake_phrase, "off");
+        assert_eq!(status.wake_phrase_model, "");
     }
 
     #[test]
@@ -294,6 +301,7 @@ mod tests {
             ("BufferedSeconds".to_owned(), value(12.0_f64)),
             ("BufferedBytes".to_owned(), value("not a number")),
             ("WakePhrase".to_owned(), value("bluetooth")),
+            ("WakePhraseModel".to_owned(), value("")),
             ("Unknown".to_owned(), value(1_u8)),
         ]);
         assert_eq!(
@@ -301,6 +309,7 @@ mod tests {
             PropertyUpdate {
                 buffered_seconds: Some(12.0),
                 wake_phrase: Some("bluetooth".into()),
+                wake_phrase_model: Some(String::new()),
                 ..PropertyUpdate::default()
             }
         );

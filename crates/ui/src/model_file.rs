@@ -1,88 +1,116 @@
-//! The wake phrase's model on disk (#110, ADR 0024): a download is written
-//! next to the final place and moved there only once size and checksum are
-//! right, so what lies there is always the whole model.
+//! The wake phrases' models on disk (#110, ADRs 0024 and 0025): a download is
+//! written next to the final place and moved there only once size and
+//! checksum are right, so what lies there is always a whole model.
 
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use furikaerukoto_core::wake_phrase::Model;
+use furikaerukoto_core::wake_phrase::{Model, Phrase, Version};
 use gstreamer::glib::{Checksum, ChecksumType};
 
 fn sha256() -> Checksum {
     Checksum::new(ChecksumType::Sha256).expect("GLib has SHA-256")
 }
 
-/// Whether the file at `path` is `model`. Reads all of it.
+/// The names of the files in `dir`; none if it cannot be read.
+fn names(dir: &Path) -> Vec<String> {
+    let files = fs::read_dir(dir).into_iter().flatten();
+    files
+        .filter_map(|file| file.ok()?.file_name().into_string().ok())
+        .collect()
+}
+
+/// The newest usable model for `phrase` in `dir`, as the daemon would find
+/// it. Reads all of the file.
 #[must_use]
-pub fn usable(path: &Path, model: &Model) -> bool {
-    let right_size = fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == model.size);
-    right_size
-        && fs::read(path).is_ok_and(|bytes| {
+pub fn installed(dir: &Path, phrase: Phrase) -> Option<Version> {
+    let names = names(dir);
+    let stored = phrase.stored(names.iter().map(String::as_str));
+    let usable = stored.into_iter().find(|model| {
+        fs::read(dir.join(&model.file)).is_ok_and(|bytes| {
             let mut sum = sha256();
             sum.update(&bytes);
-            let sum = sum.string().unwrap_or_default();
-            model.check(bytes.len() as u64, &sum).is_ok()
+            sum.string().is_some_and(|sum| sum == model.sha256)
         })
+    });
+    usable.map(|model| model.version)
 }
 
-/// Deletes the file; one that is not there is fine.
+/// Deletes the models for `phrase` in `dir`; it is fine if there are none.
 ///
 /// # Errors
-/// Why it is still there, for the user.
-pub fn remove(path: &Path) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(format!("cannot delete {}: {e}", path.display()))
+/// Why one is still there, for the user.
+pub fn remove(dir: &Path, phrase: Phrase) -> Result<(), String> {
+    remove_except(dir, phrase, None)
+}
+
+fn remove_except(dir: &Path, phrase: Phrase, keep: Option<&str>) -> Result<(), String> {
+    let names = names(dir);
+    for model in phrase.stored(names.iter().map(String::as_str)) {
+        if keep == Some(model.file.as_str()) {
+            continue;
         }
-        _ => Ok(()),
+        let path = dir.join(&model.file);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(format!("cannot delete {}: {e}", path.display()));
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
-/// Where the download for `target` is written.
-fn part_path(target: &Path) -> PathBuf {
-    let mut name = OsString::from(".");
-    name.push(target.file_name().unwrap_or_default());
-    name.push(".part");
-    target.with_file_name(name)
+/// Where the download for `file` is written.
+fn part_name(file: &str) -> String {
+    format!(".{file}.part")
 }
 
-/// Deletes what a download that was killed left behind.
-pub fn remove_leftover(target: &Path) {
-    let _ = fs::remove_file(part_path(target));
+/// Deletes what a download for `phrase` that was killed left behind.
+pub fn remove_leftovers(dir: &Path, phrase: Phrase) {
+    for name in names(dir) {
+        let file = name.strip_prefix('.').and_then(|n| n.strip_suffix(".part"));
+        if file.is_some_and(|file| !phrase.stored([file]).is_empty()) {
+            let _ = fs::remove_file(dir.join(name));
+        }
+    }
 }
 
 /// A download in progress. Dropping it deletes what has arrived.
 pub struct Partial {
+    model: Model,
+    dir: PathBuf,
     file: fs::File,
     part: PathBuf,
-    target: PathBuf,
     sum: Checksum,
     size: u64,
 }
 
 impl Partial {
-    /// Starts an empty one for `target`, creating its folder.
+    /// Starts an empty one for `model` in `dir`, creating the folder.
     ///
     /// # Errors
     /// Why it cannot be written, for the user.
-    pub fn create(target: &Path) -> Result<Self, String> {
-        let part = part_path(target);
-        let create = || {
-            if let Some(dir) = target.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            fs::File::create(&part)
-        };
-        let file = create().map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+    pub fn create(dir: &Path, model: &Model) -> Result<Self, String> {
+        let part = dir.join(part_name(&model.file()));
+        let file = fs::create_dir_all(dir)
+            .and_then(|()| fs::File::create(&part))
+            .map_err(|e| format!("cannot write {}: {e}", part.display()))?;
         Ok(Self {
+            model: model.clone(),
+            dir: dir.to_owned(),
             file,
             part,
-            target: target.to_owned(),
             sum: sha256(),
             size: 0,
         })
+    }
+
+    /// Exact size of the whole model in bytes.
+    #[must_use]
+    pub fn expected(&self) -> u64 {
+        self.model.size
     }
 
     /// Appends `data`; returns the bytes so far.
@@ -98,17 +126,26 @@ impl Partial {
         Ok(self.size)
     }
 
-    /// Moves the file into place if it is `model`.
+    /// Moves the file into place if it is the model, and then deletes older
+    /// ones. Returns the version that is there now.
     ///
     /// # Errors
-    /// What is wrong, for the user; nothing is left on disk then.
-    pub fn finish(mut self, model: &Model) -> Result<(), String> {
+    /// What is wrong, for the user; what was there before stays.
+    pub fn finish(mut self) -> Result<Version, String> {
         let sum = std::mem::replace(&mut self.sum, sha256());
-        model.check(self.size, &sum.string().unwrap_or_default())?;
+        self.model
+            .check(self.size, &sum.string().unwrap_or_default())?;
+        let name = self.model.file();
+        let target = self.dir.join(&name);
         self.file
             .sync_all()
-            .and_then(|()| fs::rename(&self.part, &self.target))
-            .map_err(|e| format!("cannot write {}: {e}", self.target.display()))
+            .and_then(|()| fs::rename(&self.part, &target))
+            .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+        // The newest one counts, so an old one that stays does no harm.
+        if let Err(e) = remove_except(&self.dir, self.model.phrase, Some(&name)) {
+            eprintln!("furikaerukoto-ui: wake phrase: {e}");
+        }
+        Ok(self.model.version)
     }
 }
 
@@ -125,13 +162,25 @@ mod tests {
 
     use super::*;
 
-    const ABC: Model = Model {
-        phrase: "abc",
-        file: "abc.onnx",
-        url: "https://example.org/abc.onnx",
-        size: 3,
-        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-    };
+    const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn v(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
+    /// A model with the content `abc`.
+    fn abc(version: &str) -> Model {
+        Model {
+            phrase: Phrase::HeyClipThat,
+            version: v(version),
+            size: 3,
+            sha256: SHA.into(),
+        }
+    }
+
+    fn name(version: &str) -> String {
+        format!("hey_clip_that-{version}-{SHA}.onnx")
+    }
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);
@@ -148,15 +197,24 @@ mod tests {
             Self(dir)
         }
 
-        fn target(&self) -> PathBuf {
-            self.0.join("models/abc.onnx")
+        fn models(&self) -> PathBuf {
+            self.0.join("models")
+        }
+
+        fn download(&self, version: &str) {
+            let model = abc(version);
+            let mut partial = Partial::create(&self.models(), &model).unwrap();
+            partial.write(b"abc").unwrap();
+            partial.finish().unwrap();
         }
 
         fn files(&self) -> Vec<String> {
-            fs::read_dir(self.0.join("models"))
+            let mut names: Vec<_> = fs::read_dir(self.models())
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect()
+                .collect();
+            names.sort();
+            names
         }
     }
 
@@ -166,36 +224,59 @@ mod tests {
         }
     }
 
+    const PHRASE: Phrase = Phrase::HeyClipThat;
+
     #[test]
     fn a_complete_download_is_put_in_place() {
         let dir = TempDir::new();
-        let mut partial = Partial::create(&dir.target()).unwrap();
+        let mut partial = Partial::create(&dir.models(), &abc("0.0.1")).unwrap();
         assert_eq!(partial.write(b"a"), Ok(1));
-        assert!(!dir.target().exists(), "not before it is complete");
+        assert_eq!(installed(&dir.models(), PHRASE), None, "not complete");
         assert_eq!(partial.write(b"bc"), Ok(3));
-        partial.finish(&ABC).unwrap();
-        assert_eq!(dir.files(), ["abc.onnx"]);
-        assert!(usable(&dir.target(), &ABC));
+        assert_eq!(partial.finish(), Ok(v("0.0.1")));
+        assert_eq!(dir.files(), [name("0.0.1")]);
+        assert_eq!(installed(&dir.models(), PHRASE), Some(v("0.0.1")));
     }
 
     #[test]
-    fn a_wrong_or_short_download_leaves_nothing() {
+    fn a_wrong_or_short_download_leaves_only_the_old_model() {
         let dir = TempDir::new();
+        dir.download("0.0.1");
         for (data, why) in [(b"abd".as_slice(), "checksum"), (b"ab", "2 bytes")] {
-            let mut partial = Partial::create(&dir.target()).unwrap();
+            let mut partial = Partial::create(&dir.models(), &abc("0.0.2")).unwrap();
             partial.write(data).unwrap();
-            let e = partial.finish(&ABC).unwrap_err();
+            let e = partial.finish().unwrap_err();
             assert!(e.contains(why), "{e}");
-            assert_eq!(dir.files(), [""; 0]);
+            assert_eq!(dir.files(), [name("0.0.1")]);
         }
+    }
+
+    #[test]
+    fn an_update_replaces_the_old_model_and_no_other() {
+        let dir = TempDir::new();
+        dir.download("0.0.1");
+        fs::write(dir.models().join("hey_jarvis.onnx"), "other").unwrap();
+        fs::write(dir.models().join("notes.txt"), "mine").unwrap();
+        let mut partial = Partial::create(&dir.models(), &abc("0.0.2")).unwrap();
+        partial.write(b"abc").unwrap();
+        assert_eq!(installed(&dir.models(), PHRASE), Some(v("0.0.1")));
+        partial.finish().unwrap();
+        assert_eq!(
+            dir.files(),
+            [
+                name("0.0.2"),
+                "hey_jarvis.onnx".to_owned(),
+                "notes.txt".to_owned()
+            ]
+        );
     }
 
     #[test]
     fn a_dropped_download_leaves_nothing() {
         let dir = TempDir::new();
-        let mut partial = Partial::create(&dir.target()).unwrap();
+        let mut partial = Partial::create(&dir.models(), &abc("0.0.1")).unwrap();
         partial.write(b"ab").unwrap();
-        assert_eq!(dir.files(), [".abc.onnx.part"]);
+        assert_eq!(dir.files(), [format!(".{}.part", name("0.0.1"))]);
         drop(partial);
         assert_eq!(dir.files(), [""; 0]);
     }
@@ -203,40 +284,42 @@ mod tests {
     #[test]
     fn a_killed_download_is_cleared_and_never_usable() {
         let dir = TempDir::new();
-        let mut partial = Partial::create(&dir.target()).unwrap();
+        let mut partial = Partial::create(&dir.models(), &abc("0.0.1")).unwrap();
         partial.write(b"abc").unwrap();
         std::mem::forget(partial);
-        assert!(!usable(&dir.target(), &ABC));
-        remove_leftover(&dir.target());
+        assert_eq!(installed(&dir.models(), PHRASE), None);
+        remove_leftovers(&dir.models(), Phrase::VideoAufzeichnen);
+        assert_eq!(dir.files().len(), 1, "another phrase's may be running");
+        remove_leftovers(&dir.models(), PHRASE);
         assert_eq!(dir.files(), [""; 0]);
     }
 
     #[test]
     fn a_changed_file_is_not_usable() {
         let dir = TempDir::new();
-        fs::create_dir_all(dir.target().parent().unwrap()).unwrap();
-        for wrong in ["abd", "abcd", ""] {
-            fs::write(dir.target(), wrong).unwrap();
-            assert!(!usable(&dir.target(), &ABC), "{wrong:?}");
-        }
+        dir.download("0.0.2");
+        fs::write(dir.models().join(name("0.0.3")), "abd").unwrap();
+        assert_eq!(installed(&dir.models(), PHRASE), Some(v("0.0.2")));
+        fs::write(dir.models().join(name("0.0.2")), "").unwrap();
+        assert_eq!(installed(&dir.models(), PHRASE), None);
     }
 
     #[test]
-    fn removing_works_with_and_without_the_file() {
+    fn removing_deletes_every_version_of_that_phrase_only() {
         let dir = TempDir::new();
-        assert_eq!(remove(&dir.target()), Ok(()));
-        let mut partial = Partial::create(&dir.target()).unwrap();
-        partial.write(b"abc").unwrap();
-        partial.finish(&ABC).unwrap();
-        assert_eq!(remove(&dir.target()), Ok(()));
-        assert!(!usable(&dir.target(), &ABC));
+        assert_eq!(remove(&dir.models(), PHRASE), Ok(()), "nothing there");
+        dir.download("0.0.1");
+        fs::write(dir.models().join(name("0.0.0")), "old").unwrap();
+        fs::write(dir.models().join("hey_jarvis.onnx"), "other").unwrap();
+        assert_eq!(remove(&dir.models(), PHRASE), Ok(()));
+        assert_eq!(dir.files(), ["hey_jarvis.onnx"]);
     }
 
     #[test]
     fn a_folder_that_cannot_be_written_is_reported() {
         let dir = TempDir::new();
-        fs::write(dir.0.join("models"), "a file, not a folder").unwrap();
-        let e = Partial::create(&dir.target()).err().unwrap();
+        fs::write(dir.models(), "a file, not a folder").unwrap();
+        let e = Partial::create(&dir.models(), &abc("0.0.1")).err().unwrap();
         assert!(e.starts_with("cannot write"), "{e}");
     }
 }
