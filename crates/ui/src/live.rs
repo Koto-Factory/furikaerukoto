@@ -263,8 +263,13 @@ mod tests {
         let first = rx.recv_timeout(TIMEOUT).expect("an event");
         assert!(matches!(first, Event::Snapshot(_)), "{first:?}");
 
-        // Returns while the picker is open.
-        assert_eq!(zbus::block_on(change_source(&bus.connect())), Ok(()));
+        // Returns while the picker is open. On a thread: a daemon that waits
+        // for the picker would hang the test.
+        let client = bus.connect();
+        let (tx, called) = mpsc::channel();
+        std::thread::spawn(move || tx.send(zbus::block_on(change_source(&client))));
+        let result = called.recv_timeout(TIMEOUT).expect("a reply");
+        assert_eq!(result, Ok(()));
         picker.send(Err("no portal".into())).unwrap();
         assert_eq!(
             rx.recv_timeout(TIMEOUT).expect("an event"),
