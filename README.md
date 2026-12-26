@@ -164,11 +164,13 @@ Building needs the Rust version in `rust-toolchain.toml`, GStreamer and Qt 6
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+scripts/check-ui
 ```
 
 The tests need no GPU, portal or session bus, but do need the software encoders in
-`gst-plugins-bad` and `gst-plugins-ugly`, and `dbus-daemon`. To run a development build, see
-[docs/dbus.md](docs/dbus.md#trying-it).
+`gst-plugins-bad` and `gst-plugins-ugly`, and `dbus-daemon`. `scripts/check-ui` opens the
+window and the save popup without a display, fails on any QML warning and leaves pictures in
+`target/check-ui`. To run a development build, see [docs/dbus.md](docs/dbus.md#trying-it).
 
 Found a bug? [Open an issue](https://github.com/Koto-Factory/furikaerukoto/issues) with your
 desktop, GPU and the output of `furikaerukoto status`.
