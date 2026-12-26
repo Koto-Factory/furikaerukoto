@@ -20,8 +20,8 @@ locally?
    at most half of the takes.
 3. **Listening cannot hurt the recording** when audio is dropped instead of
    queued.
-4. **Our own phrase was not trained.** Daniel decided to ship "hey jarvis"
-   first and to look at an own phrase afterwards.
+4. **Our own phrase was not trained in the spike.** Daniel decided to ship
+   "hey jarvis" first. It was done afterwards, see the update below.
 
 ## Detection
 
@@ -75,4 +75,25 @@ recording kept 300 of 300 video frames and its audio; only the tap dropped.
   0.5 per hour at the default threshold.
 - **Game sound from speakers.** No game sound reached the microphone in the
   "game" takes.
-- CPU use during a game, other voices, and training a phrase.
+- CPU use during a game, and other voices.
+
+## Update, 2026-12-26
+
+Saving by voice shipped in 0.2.0 ("hey jarvis") and 0.3.0 (own phrases, ADR
+0025). Daniel reports that it works well in both releases.
+
+**Own phrases can be trained locally** on the AMD GPU: "hey clip that" and
+"video aufzeichnen" with Piper voices (0.0.1), then "hey clip that" again with
+LiveKit's paid voices (0.0.2). None of the three has a false hit on the 41
+recordings above, at any threshold from 0.5 down to 0.2. There are no
+recordings of our own phrases, so their hit rate is not measured.
+
+**Cost in the installed daemon:** about 4 % of a core over 30 s of recording,
+as measured in the spike. Not during a game, and other builds were running.
+The detector's thread has no name of its own; it was picked out by its load.
+
+### Still not measured
+
+False alarms per hour, game sound from speakers, and CPU use during a game.
+Accepted as known limits; the user guide and the 0.3.0 release notes name the
+false alarms.
