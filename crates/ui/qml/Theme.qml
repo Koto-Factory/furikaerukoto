@@ -194,6 +194,7 @@ QtObject {
     readonly property int buttonHeight: 52
     readonly property int rowPadding: 8
     readonly property int rowRule: 2
+    readonly property int dialogWidth: 420
 
     // The live buffer. "Compact" values are for the lowest window; pages
     // between the two heights mix them.

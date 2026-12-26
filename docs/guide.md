@@ -130,6 +130,7 @@ rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
   The clip library shows your clips with thumbnails and details and follows the
   folder as it changes. Play, copy file (to paste into a chat or upload), show in
   folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
+  "delete forever" asks first, and can't be undone.
   Clips play in the window: Space pauses, Left and Right skip 5 seconds, F is full
   screen, Esc closes. "open in default player" opens the clip in your usual player
   instead. A clip with separate tracks plays one at a time; switch between "game" and

@@ -140,6 +140,7 @@ Window {
                 LibraryPage {
                     id: library
                     active: root.currentTab === 1 && root.active
+                    windowRadius: root.radius
                     onPlayRequested: entry => root.playing = entry
                 }
                 SettingsPage {

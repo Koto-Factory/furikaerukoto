@@ -6,7 +6,7 @@ use std::process::Command;
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 34] = [
+const QML: [&str; 36] = [
     "qml/App.qml",
     "qml/Main.qml",
     "qml/AppHeader.qml",
@@ -14,6 +14,7 @@ const QML: [&str; 34] = [
     "qml/WindowButton.qml",
     "qml/ResizeEdges.qml",
     "qml/PillButton.qml",
+    "qml/TextButton.qml",
     "qml/GlassPanel.qml",
     "qml/DotBackground.qml",
     "qml/Logo.qml",
@@ -22,6 +23,7 @@ const QML: [&str; 34] = [
     "qml/ClipCard.qml",
     "qml/DetailsPanel.qml",
     "qml/DetailRow.qml",
+    "qml/ConfirmDelete.qml",
     "qml/LibraryPage.qml",
     "qml/ClipPlayer.qml",
     "qml/PlayerButton.qml",

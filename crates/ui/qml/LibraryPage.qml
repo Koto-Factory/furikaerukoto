@@ -14,8 +14,10 @@ FocusScope {
 
     // The user wants to watch `entry`; the window shows the player.
     signal playRequested(var entry)
+    // The window's corner radius, for the scrim behind the confirmation.
+    property int windowRadius: 0
     property string selectedPath: ""
-    // The clip the last failed rename or trash was about.
+    // The clip the last failed rename, trash or delete was about.
     property string errorPath: ""
 
     // Both guard against teardown: the bindings run once more while
@@ -41,6 +43,12 @@ FocusScope {
 
     ClipLibrary {
         id: library
+    }
+
+    ConfirmDelete {
+        id: confirmDelete
+        windowRadius: page.windowRadius
+        onConfirmed: path => page.deleteConfirmed(path)
     }
 
     // Opens the clip in the default player.
@@ -72,15 +80,30 @@ FocusScope {
         }
     }
 
+    // The clip to select once the one at `path` is gone.
+    function neighbour(path) {
+        const i = flat.findIndex(c => c.path === path);
+        return flat[i + 1] ? flat[i + 1].path : (i > 0 ? flat[i - 1].path : "");
+    }
+
     // Moves the selected clip to the trash and selects its neighbour.
     function trashSelected() {
-        const i = flat.findIndex(c => c.path === selectedPath);
-        const next = flat[i + 1] ? flat[i + 1].path : (i > 0 ? flat[i - 1].path : "");
         const path = selectedPath;
+        const next = neighbour(path);
         if (library.trash(path))
             selectedPath = next;
         else
             errorPath = path;
+    }
+
+    // Deletes the clip for good, after ConfirmDelete (ADR 0030).
+    function deleteConfirmed(path) {
+        const next = path === selectedPath ? neighbour(path) : selectedPath;
+        if (library.deleteForever(path))
+            selectedPath = next;
+        else
+            errorPath = path;
+        page.forceActiveFocus();
     }
 
     function renameSelected(path, name) {
@@ -236,6 +259,7 @@ FocusScope {
             onShowRequested: path => library.showInFolder(path)
             onRenameRequested: (path, name) => page.renameSelected(path, name)
             onTrashRequested: path => page.trashSelected()
+            onDeleteRequested: confirmDelete.ask(page.selectedClip)
             errorText: page.errorPath === page.selectedPath ? library.actionError : ""
         }
     }

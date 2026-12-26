@@ -1,6 +1,6 @@
 //! `furikaerukoto-ui`: furikaerukoto. A thin client of the daemon (ADR 0001);
-//! it never captures clips. It reads the clip folder itself and renames or
-//! trashes clips the user picks (ADR 0009).
+//! it never captures clips. It reads the clip folder itself and renames,
+//! trashes or deletes the clips the user picks (ADRs 0009 and 0030).
 //!
 //! Without arguments it is the app (ADR 0014): it lives in the tray, keeps
 //! recording on while it runs, shows the save popup (ADR 0013) and opens
