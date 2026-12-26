@@ -2,7 +2,7 @@
 //! are, whether our releases have newer models, and each one's model on this
 //! computer, downloaded, updated or removed when the user asks (#110, #122,
 //! ADRs 0024 and 0025). The only place in furikaerukoto that uses the
-//! network.
+//! network. What the page says about it comes from [`crate::wake_view`].
 
 // cxx-qt generates `unsafe` FFI glue; see `bridge.rs`. No hand-written
 // unsafe code here.
@@ -15,13 +15,18 @@ use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QByteArray, QString, QStringList};
+use cxx_qt_lib::{QByteArray, QString, QStringList, QVariant};
 
 use furikaerukoto_core::wake_phrase::{
-    Asset, Model, OnDisk, Phrase, RELEASES_URL, Version, models_dir,
+    Asset, Listening, Model, ModelState, OnDisk, Phrase, RELEASES_URL, Version, models_dir,
 };
 
+use crate::config_bridge::choices;
 use crate::model_file::{self, Partial};
+use crate::wake_view::{
+    Loaded, RowInput, SwitchInput, UpdatesInput, look_first, news, ours_here, row_view,
+    switch_view, updates_view,
+};
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -32,6 +37,8 @@ pub mod qobject {
         type QStringList = cxx_qt_lib::QStringList;
         include!("cxx-qt-lib/qbytearray.h");
         type QByteArray = cxx_qt_lib::QByteArray;
+        include!("cxx-qt-lib/qvariant.h");
+        type QVariant = cxx_qt_lib::QVariant;
     }
 
     #[auto_cxx_name]
@@ -39,9 +46,22 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QStringList, ids, READ, CONSTANT)]
+        // What the section knows, see `SwitchInput` and `UpdatesInput`.
+        #[qproperty(bool, enabled)]
+        #[qproperty(QString, chosen)]
+        #[qproperty(bool, microphone)]
+        #[qproperty(QString, listening)]
+        #[qproperty(QString, loaded)]
+        #[qproperty(QStringList, ready)]
+        #[qproperty(QStringList, updatable)]
+        // What it shows.
+        #[qproperty(QString, status, READ, NOTIFY)]
+        #[qproperty(bool, usable, READ, NOTIFY)]
+        #[qproperty(bool, can_turn_on, READ, NOTIFY)]
+        #[qproperty(bool, ours_here, READ, NOTIFY)]
         #[qproperty(bool, checking, READ, NOTIFY)]
-        #[qproperty(bool, asked, READ, NOTIFY)]
-        #[qproperty(QString, failure, READ, NOTIFY)]
+        #[qproperty(QString, updates_note, READ, NOTIFY)]
+        #[qproperty(QString, updates_error, READ, NOTIFY)]
         type WakePhrases = super::WakePhrasesRust;
 
         /// What to say for the phrase `id`; empty if there is none.
@@ -50,9 +70,9 @@ pub mod qobject {
         /// The language to say it in.
         #[qinvokable]
         fn language(self: &WakePhrases, id: &QString) -> QString;
-        /// Whether our releases may have a newer model for it.
+        /// Whether to `check` before its model is downloaded.
         #[qinvokable]
-        fn ours(self: &WakePhrases, id: &QString) -> bool;
+        fn look_first(self: &WakePhrases, id: &QString) -> bool;
 
         /// Asks GitHub for newer models, unless it is being asked already.
         /// `finished` follows.
@@ -77,18 +97,39 @@ pub mod qobject {
         fn checked(self: Pin<&mut WakePhrases>, error: &QString);
     }
 
+    impl cxx_qt::Initialize for WakePhrases {}
+
     #[auto_cxx_name]
     extern "RustQt" {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, phrase_id)]
-        #[qproperty(QString, state, READ, NOTIFY)]
-        #[qproperty(QString, version, READ, NOTIFY)]
-        #[qproperty(QString, offered, READ, NOTIFY)]
+        // What the row knows, see `RowInput`.
+        #[qproperty(bool, waiting)]
+        #[qproperty(bool, chosen)]
+        #[qproperty(QString, choice_error)]
+        #[qproperty(QString, loaded)]
+        // What it shows, see `RowView`.
+        #[qproperty(QString, note, READ, NOTIFY)]
+        #[qproperty(QString, problem, READ, NOTIFY)]
+        #[qproperty(QString, badge, READ, NOTIFY)]
+        #[qproperty(bool, in_use, READ, NOTIFY)]
+        #[qproperty(bool, usable, READ, NOTIFY)]
+        #[qproperty(QVariant, actions, READ, NOTIFY)]
+        #[qproperty(bool, ready, READ, NOTIFY)]
+        #[qproperty(bool, updatable, READ, NOTIFY)]
+        #[qproperty(bool, running, READ, NOTIFY)]
         #[qproperty(i32, total, READ, NOTIFY)]
         #[qproperty(i32, received, READ, NOTIFY)]
-        #[qproperty(QString, failure, READ, NOTIFY)]
         type WakeModel = super::WakeModelRust;
+
+        /// The model got into another state; the properties show it already.
+        #[qsignal]
+        fn state_changed(self: Pin<&mut WakeModel>);
+        /// What a screen reader is told about the state; empty: nothing.
+        /// `asked`: the download was started here.
+        #[qinvokable]
+        fn news(self: &WakeModel, asked: bool) -> QString;
 
         /// Looks which model is there and which could be.
         #[qinvokable]
@@ -123,6 +164,7 @@ pub mod qobject {
     }
 
     impl cxx_qt::Threading for WakeModel {}
+    impl cxx_qt::Initialize for WakeModel {}
 }
 
 /// The files of our releases, as last heard from GitHub.
@@ -147,15 +189,41 @@ macro_rules! set {
     }};
 }
 
+/// The phrases with these IDs.
+fn phrases(ids: &QStringList) -> Vec<Phrase> {
+    ids.iter().filter_map(phrase).collect()
+}
+
 /// Backing data of [`qobject::WakePhrases`].
+#[allow(clippy::struct_excessive_bools)] // independent properties
 pub struct WakePhrasesRust {
     /// [`Phrase::id`] of all of them.
     ids: QStringList,
+    /// `[wake_phrase] enabled`
+    enabled: bool,
+    /// `[wake_phrase] model`; empty until the file was read.
+    chosen: QString,
+    /// Whether the microphone is recorded.
+    microphone: bool,
+    /// The daemon's `WakePhrase`; empty if it is not running.
+    listening: QString,
+    /// The daemon's `WakePhraseModel`.
+    loaded: QString,
+    /// IDs of the phrases with a usable model.
+    ready: QStringList,
+    /// IDs of the phrases with a newer model.
+    updatable: QStringList,
+    status: QString,
+    usable: bool,
+    can_turn_on: bool,
+    ours_here: bool,
     checking: bool,
+    updates_note: QString,
+    updates_error: QString,
     /// GitHub has answered in this window.
     asked: bool,
     /// Why the last check failed; empty otherwise.
-    failure: QString,
+    failure: String,
     /// What has been reported by the running check.
     found: Vec<Asset>,
 }
@@ -168,11 +236,37 @@ impl Default for WakePhrasesRust {
         }
         Self {
             ids,
+            enabled: false,
+            chosen: QString::default(),
+            microphone: false,
+            listening: QString::default(),
+            loaded: QString::default(),
+            ready: QStringList::default(),
+            updatable: QStringList::default(),
+            status: QString::default(),
+            usable: false,
+            can_turn_on: false,
+            ours_here: false,
             checking: false,
+            updates_note: QString::default(),
+            updates_error: QString::default(),
             asked: false,
-            failure: QString::default(),
+            failure: String::new(),
             found: Vec::new(),
         }
+    }
+}
+
+impl cxx_qt::Initialize for qobject::WakePhrases {
+    fn initialize(mut self: Pin<&mut Self>) {
+        self.as_mut().on_enabled_changed(Self::show).release();
+        self.as_mut().on_chosen_changed(Self::show).release();
+        self.as_mut().on_microphone_changed(Self::show).release();
+        self.as_mut().on_listening_changed(Self::show).release();
+        self.as_mut().on_loaded_changed(Self::show).release();
+        self.as_mut().on_ready_changed(Self::show).release();
+        self.as_mut().on_updatable_changed(Self::show).release();
+        self.show();
     }
 }
 
@@ -186,8 +280,39 @@ impl qobject::WakePhrases {
         QString::from(phrase(id).map_or("", Phrase::language))
     }
 
-    fn ours(&self, id: &QString) -> bool {
-        phrase(id).is_some_and(Phrase::ours)
+    fn look_first(&self, id: &QString) -> bool {
+        phrase(id).is_some_and(|phrase| look_first(phrase, self.rust().asked))
+    }
+
+    /// Copies the views to the properties.
+    fn show(mut self: Pin<&mut Self>) {
+        let rust = self.rust();
+        let ready = phrases(&rust.ready);
+        let updatable = phrases(&rust.updatable);
+        let switch = switch_view(SwitchInput {
+            enabled: rust.enabled,
+            chosen: phrase(&rust.chosen),
+            microphone: rust.microphone,
+            listening: Listening::from_name(&rust.listening.to_string()),
+            loaded: Loaded::parse(&rust.loaded.to_string()),
+            ready: &ready,
+        });
+        let updates = updates_view(UpdatesInput {
+            checking: rust.checking,
+            asked: rust.asked,
+            failure: &rust.failure,
+            ready: &ready,
+            updatable: &updatable,
+        });
+        set!(self, status, status_changed, QString::from(&switch.status));
+        set!(self, usable, usable_changed, switch.usable);
+        set!(self, can_turn_on, can_turn_on_changed, switch.can_turn_on);
+        let note = QString::from(updates.note);
+        set!(self, updates_note, updates_note_changed, note);
+        let error = QString::from(&updates.error);
+        set!(self, updates_error, updates_error_changed, error);
+        // Last: it may start a check.
+        set!(self, ours_here, ours_here_changed, ours_here(&ready));
     }
 
     fn check(mut self: Pin<&mut Self>) {
@@ -196,6 +321,7 @@ impl qobject::WakePhrases {
         }
         self.as_mut().rust_mut().found.clear();
         set!(self, checking, checking_changed, true);
+        self.as_mut().show();
         qobject::start_release_check(self, &QString::from(RELEASES_URL));
     }
 
@@ -220,32 +346,48 @@ impl qobject::WakePhrases {
         if error.is_empty() {
             let found = std::mem::take(&mut self.as_mut().rust_mut().found);
             *RELEASED.lock().unwrap_or_else(PoisonError::into_inner) = found;
-            set!(self, asked, asked_changed, true);
+            self.as_mut().rust_mut().asked = true;
         } else {
             eprintln!("furikaerukoto-ui: wake phrase: no look for new models: {error}");
         }
-        set!(self, failure, failure_changed, error.clone());
+        self.as_mut().rust_mut().failure = error.to_string();
         set!(self, checking, checking_changed, false);
+        self.as_mut().show();
         self.finished();
     }
 }
 
 /// Backing data of [`qobject::WakeModel`].
+#[allow(clippy::struct_excessive_bools)] // independent properties
 pub struct WakeModelRust {
     /// [`Phrase::id`]; set once.
     phrase_id: QString,
-    /// [`OnDisk::kind`]
-    state: QString,
-    /// The installed version; empty if there is none.
-    version: QString,
-    /// The newest version that can be downloaded.
-    offered: QString,
-    /// Size of that one in bytes.
+    /// A download waits for the answer which model is the newest.
+    waiting: bool,
+    /// The config file says this phrase.
+    chosen: bool,
+    /// Why the phrase could not be chosen; empty otherwise.
+    choice_error: QString,
+    /// The daemon's `WakePhraseModel`, perhaps of another phrase.
+    loaded: QString,
+    note: QString,
+    problem: QString,
+    badge: QString,
+    in_use: bool,
+    usable: bool,
+    actions: QVariant,
+    /// A usable model is there, also while an update runs or has failed.
+    ready: bool,
+    updatable: bool,
+    running: bool,
+    /// Size in bytes of the model that can be downloaded.
     total: i32,
     /// Bytes so far.
     received: i32,
+    /// The state last shown.
+    state: ModelState,
     /// Why the last download failed, or the model cannot be removed.
-    failure: QString,
+    failure: String,
     on_disk: OnDisk,
     partial: Option<Partial>,
     /// Counts what changes the files or looks at them, so that a slow look
@@ -263,12 +405,23 @@ impl Default for WakeModelRust {
         let on_disk = OnDisk::default();
         Self {
             phrase_id: QString::default(),
-            state: QString::from(on_disk.kind()),
-            version: QString::default(),
-            offered: QString::default(),
+            waiting: false,
+            chosen: false,
+            choice_error: QString::default(),
+            loaded: QString::default(),
+            note: QString::default(),
+            problem: QString::default(),
+            badge: QString::default(),
+            in_use: false,
+            usable: false,
+            actions: QVariant::default(),
+            ready: false,
+            updatable: false,
+            running: false,
             total: 0,
             received: 0,
-            failure: QString::default(),
+            state: on_disk.state(),
+            failure: String::new(),
             on_disk,
             partial: None,
             looks: 0,
@@ -279,6 +432,18 @@ impl Default for WakeModelRust {
 fn dir() -> Result<PathBuf, String> {
     models_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
         .ok_or_else(|| "cannot find the data folder: HOME is not set".to_owned())
+}
+
+impl cxx_qt::Initialize for qobject::WakeModel {
+    fn initialize(mut self: Pin<&mut Self>) {
+        self.as_mut().on_phrase_id_changed(Self::show_row).release();
+        self.as_mut().on_waiting_changed(Self::show_row).release();
+        self.as_mut().on_chosen_changed(Self::show_row).release();
+        self.as_mut()
+            .on_choice_error_changed(Self::show_row)
+            .release();
+        self.as_mut().on_loaded_changed(Self::show_row).release();
+    }
 }
 
 impl qobject::WakeModel {
@@ -322,8 +487,6 @@ impl qobject::WakeModel {
         }
         self.as_mut().rust_mut().on_disk.offer(model.version);
         set!(self, total, total_changed, int(model.size));
-        let version = QString::from(&model.version.to_string());
-        set!(self, offered, offered_changed, version);
         self.show();
     }
 
@@ -363,7 +526,8 @@ impl qobject::WakeModel {
             }
             Err(e) => {
                 eprintln!("furikaerukoto-ui: wake phrase: {e}");
-                set!(self, failure, failure_changed, QString::from(&e));
+                self.as_mut().rust_mut().failure = e;
+                self.show_row();
             }
         }
     }
@@ -411,16 +575,52 @@ impl qobject::WakeModel {
         self.show();
     }
 
-    /// Copies the state to the properties, the state itself last.
+    fn news(&self, asked: bool) -> QString {
+        let rust = self.rust();
+        let news = self
+            .phrase()
+            .map(|phrase| news(phrase, rust.state, &rust.failure, asked));
+        QString::from(&news.unwrap_or_default())
+    }
+
+    /// Shows the model, and says so if its state is another one.
     fn show(mut self: Pin<&mut Self>) {
-        let on_disk = self.rust().on_disk.clone();
-        set!(self, received, received_changed, int(on_disk.received()));
-        let failure = QString::from(on_disk.failure());
-        set!(self, failure, failure_changed, failure);
-        let version = on_disk.installed().map(|v| v.to_string());
-        let version = QString::from(&version.unwrap_or_default());
-        set!(self, version, version_changed, version);
-        let state = QString::from(on_disk.kind());
-        set!(self, state, state_changed, state);
+        let on_disk = &self.rust().on_disk;
+        let state = on_disk.state();
+        let received = int(on_disk.received());
+        let ready = on_disk.installed().is_some();
+        self.as_mut().rust_mut().failure = self.rust().on_disk.failure().to_owned();
+        set!(self, received, received_changed, received);
+        self.as_mut().show_row();
+        set!(self, ready, ready_changed, ready);
+        let updatable = state == ModelState::Update;
+        set!(self, updatable, updatable_changed, updatable);
+        set!(self, running, running_changed, state == ModelState::Running);
+        if self.rust().state != state {
+            self.as_mut().rust_mut().state = state;
+            self.state_changed();
+        }
+    }
+
+    /// Copies the view of the row to the properties.
+    fn show_row(mut self: Pin<&mut Self>) {
+        let Some(phrase) = self.phrase() else { return };
+        let rust = self.rust();
+        let view = row_view(RowInput {
+            phrase,
+            on_disk: &rust.on_disk,
+            size: u64::try_from(rust.total).unwrap_or(0),
+            failure: &rust.failure,
+            waiting: rust.waiting,
+            chosen: rust.chosen,
+            choice_error: &rust.choice_error.to_string(),
+            loaded: Loaded::parse(&rust.loaded.to_string()),
+        });
+        set!(self, note, note_changed, QString::from(&view.note));
+        set!(self, problem, problem_changed, QString::from(&view.problem));
+        set!(self, badge, badge_changed, QString::from(view.badge));
+        set!(self, in_use, in_use_changed, view.in_use);
+        set!(self, usable, usable_changed, view.usable);
+        set!(self, actions, actions_changed, choices(&view.actions));
     }
 }

@@ -13,20 +13,17 @@ GlassPanel {
     required property WakePhrases phrases
     // What the config file says.
     property bool chosen: false
-    // The version the daemon is listening with; empty if with another phrase
-    // or not at all.
+    // The daemon's `WakePhraseModel`, perhaps of another phrase.
     property string loaded: ""
-    property string error: ""
+    property string choiceError: ""
 
     signal picked()
     signal removeClicked()
 
     readonly property string words: phrases.words(phraseId)
     // There and usable, also while an update runs or has failed.
-    readonly property bool ready: model.version !== ""
-    readonly property bool updatable: model.state === "update"
-    readonly property bool inUse: loaded !== ""
-    readonly property bool ours: phrases.ours(phraseId)
+    readonly property bool ready: model.ready
+    readonly property bool updatable: model.updatable
 
     // A download was started here: its end is news.
     property bool asked: false
@@ -46,44 +43,13 @@ GlassPanel {
     }
     function download() {
         asked = true;
-        if (ours && !phrases.asked) {
+        if (phrases.lookFirst(phraseId)) {
             waiting = true;
             phrases.check();
         } else {
             model.download();
         }
     }
-
-    function megabytes(bytes) {
-        return (bytes / 1e6).toFixed(1);
-    }
-
-    readonly property string note: {
-        const size = megabytes(model.total) + " MB";
-        if (waiting)
-            return "Looking for the newest version…";
-        switch (model.state) {
-        case "running":
-            return "Downloading version " + model.offered + ": " + megabytes(model.received) + " of " + size;
-        case "missing":
-            return "Not downloaded · " + size + " from " + (ours ? "our" : "LiveKit's") + " releases on github.com";
-        case "update":
-            return "Version " + model.version + " · version " + model.offered + " is available, " + size;
-        }
-        if (inUse && loaded !== model.version)
-            return "Version " + model.version + " downloaded · used once recording restarts";
-        return "Version " + model.version + " downloaded";
-    }
-    readonly property string problem: error !== "" ? error
-        : model.failure === "" ? ""
-        : model.state === "failed" ? "The download failed: " + model.failure
-            + (ready ? ". Version " + model.version + " still works." : "")
-        : model.failure
-    // One word for the state, next to the phrase.
-    readonly property string badge: inUse ? "listening"
-        : model.state === "running" || waiting ? ""
-        : model.state === "update" ? "update available"
-        : ""
 
     implicitHeight: content.implicitHeight + 2 * Theme.sectionGap
     border.color: radio.visualFocus ? Theme.text
@@ -93,14 +59,15 @@ GlassPanel {
     WakeModel {
         id: model
         phraseId: row.phraseId
+        waiting: row.waiting
+        chosen: row.chosen
+        choiceError: row.choiceError
+        loaded: row.loaded
         onStateChanged: {
             Qt.callLater(buttons.keepFocus);
-            if (state === "running")
-                row.Accessible.announce("Downloading the model for " + row.words);
-            else if (state === "ready" && row.asked)
-                row.Accessible.announce("The model for " + row.words + " is ready");
-            else if (state === "failed")
-                row.Accessible.announce("The download failed: " + failure);
+            const news = model.news(row.asked);
+            if (news !== "")
+                row.Accessible.announce(news);
         }
     }
     Connections {
@@ -135,8 +102,7 @@ GlassPanel {
                 anchors.right: buttons.left
                 anchors.rightMargin: Theme.sectionGap
                 anchors.verticalCenter: parent.verticalCenter
-                // Without its model it could not be heard.
-                enabled: row.ready || row.chosen
+                enabled: model.usable
                 activeFocusOnTab: true
                 hoverEnabled: true
                 onClicked: if (!row.chosen) row.picked()
@@ -201,22 +167,22 @@ GlassPanel {
                             Text {
                                 anchors.baseline: wordsText.baseline
                                 visible: text !== ""
-                                text: row.badge === "" ? "" : "· " + row.badge
+                                text: model.badge === "" ? "" : "· " + model.badge
                                 font.family: Theme.textFamily
                                 font.pixelSize: Theme.sizeLabel
                                 font.weight: Theme.weightHeavy
-                                color: row.inUse ? Theme.inUse : Theme.text
+                                color: model.inUse ? Theme.inUse : Theme.text
                             }
                         }
                         Text {
                             id: noteText
                             width: parent.width
-                            text: row.problem !== "" ? row.problem : row.note
+                            text: model.problem !== "" ? model.problem : model.note
                             wrapMode: Text.Wrap
                             font.family: Theme.textFamily
                             font.pixelSize: Theme.sizeBody
                             font.weight: Theme.weightMedium
-                            color: row.problem !== "" ? Theme.danger : Theme.textMuted
+                            color: model.problem !== "" ? Theme.danger : Theme.textMuted
                         }
                     }
                 }
@@ -242,18 +208,7 @@ GlassPanel {
 
                     name: "Model for " + row.words
                     actions: true
-                    options: {
-                        if (row.waiting || model.state === "running")
-                            return [{ text: "cancel", value: "cancel" }];
-                        const all = [];
-                        if (model.state === "missing")
-                            all.push({ text: "download", value: "download" });
-                        else if (model.state === "failed")
-                            all.push({ text: "try again", value: "download" });
-                        else if (model.state === "update")
-                            all.push({ text: "update", value: "download" });
-                        return row.ready ? all.concat([{ text: "remove", value: "remove" }]) : all;
-                    }
+                    options: model.actions
                     onChosen: what => {
                         if (what === "download") {
                             row.download();
@@ -269,12 +224,12 @@ GlassPanel {
 
         Controls.ProgressBar {
             id: progress
-            visible: model.state === "running"
+            visible: model.running
             width: parent.width
             to: Math.max(1, model.total)
             value: model.received
             Accessible.name: "Downloading the model for " + row.words
-            Accessible.description: row.note
+            Accessible.description: model.note
 
             background: Rectangle {
                 implicitHeight: Theme.progressHeight

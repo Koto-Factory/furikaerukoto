@@ -55,6 +55,7 @@ mod thumbs;
 mod time;
 mod trash;
 mod wake_bridge;
+mod wake_view;
 mod watch;
 mod window_slot;
 

@@ -393,6 +393,21 @@ enum Download {
     Failed(String),
 }
 
+/// What the settings page says about a phrase's model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelState {
+    /// Not there.
+    Missing,
+    /// Being downloaded, also as an update.
+    Running,
+    /// The last download failed; an older version may be there.
+    Failed,
+    /// There, and a newer one can be downloaded.
+    Update,
+    /// The newest one is there.
+    Ready,
+}
+
 /// One phrase's model on this computer, as the settings page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OnDisk {
@@ -404,16 +419,15 @@ pub struct OnDisk {
 }
 
 impl OnDisk {
-    /// Short key for the page: `missing`, `running`, `failed`, `update` or
-    /// `ready`.
+    /// What to say about it.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
+    pub fn state(&self) -> ModelState {
         match (&self.download, self.installed) {
-            (Download::Running(_), _) => "running",
-            (Download::Failed(_), _) => "failed",
-            (Download::Idle, None) => "missing",
-            (Download::Idle, Some(_)) if self.wanted() => "update",
-            (Download::Idle, Some(_)) => "ready",
+            (Download::Running(_), _) => ModelState::Running,
+            (Download::Failed(_), _) => ModelState::Failed,
+            (Download::Idle, None) => ModelState::Missing,
+            (Download::Idle, Some(_)) if self.wanted() => ModelState::Update,
+            (Download::Idle, Some(_)) => ModelState::Ready,
         }
     }
 
@@ -421,6 +435,12 @@ impl OnDisk {
     #[must_use]
     pub fn installed(&self) -> Option<Version> {
         self.installed
+    }
+
+    /// The newest version that can be downloaded, once known.
+    #[must_use]
+    pub fn offered(&self) -> Option<Version> {
+        self.offered
     }
 
     /// Bytes so far; 0 unless running.
@@ -778,15 +798,15 @@ mod tests {
     fn a_download_runs_and_ends_ready() {
         let mut m = OnDisk::default();
         m.offer(v("0.0.1"));
-        assert_eq!((m.kind(), m.received()), ("missing", 0));
+        assert_eq!((m.state(), m.received()), (ModelState::Missing, 0));
         assert!(m.start());
-        assert_eq!((m.kind(), m.received()), ("running", 0));
+        assert_eq!((m.state(), m.received()), (ModelState::Running, 0));
         assert!(m.arrived(5000, 6000));
         assert_eq!(m.received(), 5000);
         assert!(!m.start(), "a second one");
         assert!(m.arrived(6000, 6000));
         m.finished(Ok(v("0.0.1")));
-        assert_eq!((m.kind(), m.received()), ("ready", 0));
+        assert_eq!((m.state(), m.received()), (ModelState::Ready, 0));
         assert_eq!(m.installed(), Some(v("0.0.1")));
         assert!(!m.start(), "it is there");
     }
@@ -796,16 +816,19 @@ mod tests {
         let mut m = OnDisk::default();
         m.found(Some(v("0.0.1")));
         m.offer(v("0.0.1"));
-        assert_eq!(m.kind(), "ready");
+        assert_eq!(m.state(), ModelState::Ready);
         m.offer(v("0.0.2"));
-        assert_eq!(m.kind(), "update");
+        assert_eq!(m.state(), ModelState::Update);
         assert!(m.start());
-        assert_eq!(m.kind(), "running");
+        assert_eq!(m.state(), ModelState::Running);
         assert_eq!(m.installed(), Some(v("0.0.1")), "usable all the time");
         m.finished(Ok(v("0.0.2")));
-        assert_eq!((m.kind(), m.installed()), ("ready", Some(v("0.0.2"))));
+        assert_eq!(
+            (m.state(), m.installed()),
+            (ModelState::Ready, Some(v("0.0.2")))
+        );
         m.offer(v("0.0.1"));
-        assert_eq!(m.kind(), "ready", "never back to an older one");
+        assert_eq!(m.state(), ModelState::Ready, "never back to an older one");
     }
 
     #[test]
@@ -815,11 +838,14 @@ mod tests {
         m.offer(v("0.0.2"));
         m.start();
         m.finished(Err("no network".into()));
-        assert_eq!((m.kind(), m.failure()), ("failed", "no network"));
+        assert_eq!((m.state(), m.failure()), (ModelState::Failed, "no network"));
         assert_eq!(m.installed(), Some(v("0.0.1")));
         assert!(m.start());
         assert!(m.cancel());
-        assert_eq!((m.kind(), m.installed()), ("update", Some(v("0.0.1"))));
+        assert_eq!(
+            (m.state(), m.installed()),
+            (ModelState::Update, Some(v("0.0.1")))
+        );
     }
 
     #[test]
@@ -827,11 +853,11 @@ mod tests {
         let mut m = OnDisk::default();
         m.start();
         m.finished(Err("no network".into()));
-        assert_eq!((m.kind(), m.failure()), ("failed", "no network"));
+        assert_eq!((m.state(), m.failure()), (ModelState::Failed, "no network"));
         m.found(None);
-        assert_eq!(m.kind(), "failed", "the reason stays");
+        assert_eq!(m.state(), ModelState::Failed, "the reason stays");
         assert!(m.start());
-        assert_eq!((m.kind(), m.failure()), ("running", ""));
+        assert_eq!((m.state(), m.failure()), (ModelState::Running, ""));
     }
 
     #[test]
@@ -841,7 +867,7 @@ mod tests {
         m.start();
         m.finished(Err("no network".into()));
         m.found(Some(v("0.0.1")));
-        assert_eq!((m.kind(), m.failure()), ("ready", ""));
+        assert_eq!((m.state(), m.failure()), (ModelState::Ready, ""));
     }
 
     #[test]
@@ -858,23 +884,23 @@ mod tests {
         m.start();
         m.arrived(5000, 6000);
         assert!(m.cancel());
-        assert_eq!(m.kind(), "missing");
+        assert_eq!(m.state(), ModelState::Missing);
         // What the network still reports afterwards changes nothing.
         assert!(!m.arrived(5500, 6000));
         m.finished(Err("aborted".into()));
         m.finished(Ok(v("0.0.1")));
-        assert_eq!(m.kind(), "missing");
+        assert_eq!(m.state(), ModelState::Missing);
     }
 
     #[test]
     fn the_disk_decides_unless_a_download_runs() {
         let mut m = OnDisk::default();
         m.found(Some(v("0.0.1")));
-        assert_eq!(m.kind(), "ready");
+        assert_eq!(m.state(), ModelState::Ready);
         m.found(None);
-        assert_eq!(m.kind(), "missing");
+        assert_eq!(m.state(), ModelState::Missing);
         m.start();
         m.found(None);
-        assert_eq!(m.kind(), "running");
+        assert_eq!(m.state(), ModelState::Running);
     }
 }
