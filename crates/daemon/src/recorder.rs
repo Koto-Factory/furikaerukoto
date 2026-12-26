@@ -602,17 +602,10 @@ impl Recorder for CaptureRecorder {
 
     fn save_last(&self, span: Duration) -> impl Future<Output = Result<PathBuf, SaveError>> + Send {
         let time = local_now();
-        let prepared = self.snapshot(span);
-        let id = self.next_save_id();
-        let saves = Arc::clone(&self.shared.saves);
-        async move {
-            let (clip, dir) = prepared?;
-            run_blocking(move || {
-                let _serial = lock(&saves);
-                write_clip(clip, &dir, time, id)
-            })
-            .await
-        }
+        let write = self
+            .snapshot(span)
+            .map(|(clip, dir)| self.write_in_turn(clip, dir, time));
+        async move { write?.await }
     }
 
     fn live_buffer(&self) -> Option<LiveBuffer> {
@@ -714,11 +707,25 @@ impl CaptureRecorder {
         Some((ticket, take_capture(&mut inner)))
     }
 
-    /// For the temporary file of one save.
-    fn next_save_id(&self) -> TempId {
-        TempId {
+    /// Writes `clip` into `dir` on a thread of its own, after the saves
+    /// before it.
+    fn write_in_turn(
+        &self,
+        clip: Clip,
+        dir: PathBuf,
+        time: LocalDateTime,
+    ) -> impl Future<Output = Result<PathBuf, SaveError>> + Send + use<> {
+        let id = TempId {
             pid: std::process::id(),
             n: self.shared.next_save.fetch_add(1, Ordering::Relaxed),
+        };
+        let saves = Arc::clone(&self.shared.saves);
+        async move {
+            run_blocking(move || {
+                let _serial = lock(&saves);
+                write_clip(clip, &dir, time, id)
+            })
+            .await
         }
     }
 
@@ -1022,6 +1029,25 @@ mod tests {
         );
     }
 
+    /// A fresh, empty directory under the system temp dir, removed on drop.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("furikaerukoto-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// Encoded bytes that block whoever frees them. The remux frees a packet
     /// once it is written, so a clip with one of these is a save that runs
     /// for as long as the test wants.
@@ -1066,14 +1092,12 @@ mod tests {
     /// there is of the clip.
     #[test]
     fn a_start_during_a_save_keeps_its_files_and_does_not_wait_for_it() {
-        let dir =
-            std::env::temp_dir().join(format!("furikaerukoto-restart-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("restart");
         let mut config = Config::default();
         config.video.bitrate_kbps = 1000;
         let setup = Setup {
             config,
-            clip_dir: dir.clone(),
+            clip_dir: dir.0.clone(),
             sources: Sources::Test {
                 width: 320,
                 height: 180,
@@ -1087,42 +1111,44 @@ mod tests {
             recorder.status().buffered >= Duration::from_secs(1)
         });
 
-        let (mut clip, clip_dir) = recorder.snapshot(Duration::MAX).unwrap();
-        let (reached, blocked) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        let payload = &mut clip.video.packets[0].payload.0;
-        let bytes = payload.map_readable().unwrap().to_vec();
-        *payload = gst::Buffer::from_slice(Blocking {
-            bytes,
-            reached,
-            release: released,
-        });
-        let id = recorder.next_save_id();
-        let saves = Arc::clone(&recorder.shared.saves);
-        let save = std::thread::spawn(move || {
-            let _serial = lock(&saves);
-            write_clip(clip, &clip_dir, local_now(), id)
-        });
-        blocked.recv_timeout(Duration::from_secs(15)).unwrap();
-        let written = file_names(&dir);
-        assert_eq!(written.len(), 1, "{written:?}");
-        assert_eq!(parse_saving_file_name(&written[0]), Some(id));
+        // A failed assertion drops `release`, which ends the save; the scope
+        // then waits for the threads before `dir` is removed.
+        std::thread::scope(|scope| {
+            let (mut clip, clip_dir) = recorder.snapshot(Duration::MAX).unwrap();
+            let (reached, blocked) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            let payload = &mut clip.video.packets[0].payload.0;
+            let bytes = payload.map_readable().unwrap().to_vec();
+            *payload = gst::Buffer::from_slice(Blocking {
+                bytes,
+                reached,
+                release: released,
+            });
+            let write = recorder.write_in_turn(clip, clip_dir, local_now());
+            let save = scope.spawn(|| zbus::block_on(write));
+            blocked.recv_timeout(Duration::from_secs(15)).unwrap();
+            let written = file_names(&dir.0);
+            assert_eq!(written.len(), 1, "{written:?}");
+            assert!(parse_saving_file_name(&written[0]).is_some());
 
-        recorder.stop();
-        recorder.start();
-        wait_until("recording again during the save", || {
-            recorder.status().status.state() == State::Recording
-        });
-        assert!(!save.is_finished());
-        assert_eq!(file_names(&dir), written, "the running save's file");
+            // Not on this thread: only this one can end the save, should the
+            // restart wait for it.
+            let restart = scope.spawn(|| {
+                recorder.stop();
+                recorder.start_and_wait();
+            });
+            wait_until("a restart during the save", || restart.is_finished());
+            assert_eq!(recorder.status().status.state(), State::Recording);
+            assert!(!save.is_finished());
+            assert_eq!(file_names(&dir.0), written, "the running save's file");
 
-        release.send(()).unwrap();
-        let path = save.join().unwrap().unwrap();
-        assert_eq!(
-            file_names(&dir),
-            [path.file_name().unwrap().to_str().unwrap()]
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+            release.send(()).unwrap();
+            let path = save.join().unwrap().unwrap();
+            assert_eq!(
+                file_names(&dir.0),
+                [path.file_name().unwrap().to_str().unwrap()]
+            );
+        });
     }
 
     #[test]
