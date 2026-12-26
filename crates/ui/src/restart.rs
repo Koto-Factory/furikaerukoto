@@ -115,11 +115,12 @@ mod tests {
     }
 
     #[test]
-    fn the_colours_need_no_restart() {
+    fn the_appearance_needs_no_restart() {
         let mut r = after(&["recording"]);
         r.changed(Config::default());
         let mut now = Config::default();
-        now.appearance.color_scheme = ColorScheme::Monochrome;
+        now.appearance.color_scheme = ColorScheme::Mono;
+        now.appearance.background_pattern = false;
         assert_eq!(r.offer(&now), Offer::None);
     }
 

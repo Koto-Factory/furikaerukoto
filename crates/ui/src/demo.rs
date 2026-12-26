@@ -349,8 +349,8 @@ mod tests {
         assert_eq!(args(&["--tab", "trim"]), Err("trim".to_owned()));
         assert_eq!(args(&["--tab"]), Err("--tab".to_owned()));
         assert_eq!(
-            args(&["--scheme", "monochrome"]).unwrap().scheme,
-            Some(ColorScheme::Monochrome)
+            args(&["--scheme", "mono"]).unwrap().scheme,
+            Some(ColorScheme::Mono)
         );
         assert_eq!(args(&["--scheme", "pink"]), Err("pink".to_owned()));
         assert_eq!(args(&["--scheme"]), Err("--scheme".to_owned()));

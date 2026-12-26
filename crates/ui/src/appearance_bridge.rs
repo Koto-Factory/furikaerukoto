@@ -14,7 +14,7 @@ use std::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 
-use furikaerukoto_core::config::ColorScheme;
+use furikaerukoto_core::config::{AppearanceConfig, ColorScheme};
 use furikaerukoto_core::locations::{config_path, load};
 
 use crate::demo::Mode;
@@ -35,6 +35,7 @@ pub mod qobject {
         // As in the file. Right from the start, so nothing is ever drawn in
         // another scheme first.
         #[qproperty(QString, scheme, READ, NOTIFY)]
+        #[qproperty(bool, background_pattern, READ, NOTIFY)]
         type Appearance = super::AppearanceRust;
 
         /// Reads the file and follows it from now on; also called on every
@@ -67,14 +68,16 @@ const ICONS: &str = ":/qt/qml/fyi/yoroi/Furikaerukoto/icons/";
 /// Backing data of [`qobject::Appearance`].
 pub struct AppearanceRust {
     scheme: QString,
+    background_pattern: bool,
     keeps_icon: bool,
 }
 
 impl Default for AppearanceRust {
     fn default() -> Self {
-        let scheme = Mode::current().scheme.or_else(read).unwrap_or_default();
+        let look = forced().or_else(read).unwrap_or_default();
         Self {
-            scheme: QString::from(scheme.id()),
+            scheme: QString::from(look.color_scheme.id()),
+            background_pattern: look.background_pattern,
             keeps_icon: false,
         }
     }
@@ -89,24 +92,36 @@ fn file() -> Option<PathBuf> {
 
 /// What the file says; `None` if it cannot be used. Who shows or acts on the
 /// rest of the file reports why.
-fn read() -> Option<ColorScheme> {
-    let config = load(&file()?).ok()?;
-    Some(config.appearance.color_scheme)
+fn read() -> Option<AppearanceConfig> {
+    Some(load(&file()?).ok()?.appearance)
+}
+
+/// What `--scheme` asks for, with its pattern. It holds, whatever the file
+/// says.
+fn forced() -> Option<AppearanceConfig> {
+    Mode::current().scheme.map(|color_scheme| AppearanceConfig {
+        color_scheme,
+        ..AppearanceConfig::default()
+    })
 }
 
 impl qobject::Appearance {
     fn refresh(mut self: Pin<&mut Self>) {
-        // `--scheme` holds, whatever the file says.
-        let scheme = if let Some(scheme) = Mode::current().scheme {
-            Some(scheme)
+        let look = if let Some(look) = forced() {
+            Some(look)
         } else {
             // Aimed before reading, so a change right after the read is seen.
             self.as_mut().watch();
             read()
         };
-        let Some(scheme) = scheme else {
+        let Some(look) = look else {
             return;
         };
+        if self.rust().background_pattern != look.background_pattern {
+            self.as_mut().rust_mut().background_pattern = look.background_pattern;
+            self.as_mut().background_pattern_changed();
+        }
+        let scheme = look.color_scheme;
         let id = QString::from(scheme.id());
         if self.rust().scheme != id {
             self.as_mut().rust_mut().scheme = id;
@@ -114,7 +129,7 @@ impl qobject::Appearance {
         }
         let icon = match scheme {
             ColorScheme::Indigo => "tray.png",
-            ColorScheme::Monochrome => "tray-monochrome.png",
+            ColorScheme::Mono => "tray-mono.png",
             ColorScheme::Forest => "tray-forest.png",
         };
         qobject::set_window_icon(
