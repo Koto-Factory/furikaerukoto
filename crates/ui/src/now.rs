@@ -4,15 +4,13 @@
 
 use std::path::Path;
 
+use furikaerukoto_core::status::RETRY_HINT;
+
 use crate::library::{format_length, format_size};
 use crate::model::{Daemon, SaveOutcome, Status, UiState};
 
 /// Length of the short clip, in seconds.
 pub const SHORT_SECONDS: u32 = 30;
-
-/// The hint the daemon ends every failure with (ADR 0014); the page has a
-/// button for it.
-const RETRY_HINT: &str = "; start recording again to retry";
 
 const CHANGE_SCREEN: &str = "change screen";
 
@@ -221,7 +219,8 @@ fn clock(seconds: u32) -> String {
     format_length(u64::from(seconds) * 1000)
 }
 
-/// The daemon's reason without its "start again" hint.
+/// The daemon's reason without its "start again" hint: the page has a button
+/// for it.
 fn without_hint(error: &str) -> &str {
     error.strip_suffix(RETRY_HINT).unwrap_or(error)
 }

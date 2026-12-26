@@ -114,6 +114,10 @@ impl Changes {
 /// [`State::Error`].
 pub const UNKNOWN_ERROR: &str = "unknown error";
 
+/// How every reason the daemon reports in `LastError` ends: how to try again
+/// (ADR 0014).
+pub const RETRY_HINT: &str = "; start recording again to retry";
+
 /// State plus the last error; starts idle and healthy.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Status {
