@@ -1,6 +1,6 @@
 # 0016. The daemon unit requires a Wayland display; the app starts the daemon when systemd cannot
 
-- **Status:** Proposed; amended by 0032 (proposed)
+- **Status:** Proposed; amended by 0032
 - **Date:** 2026-12-20
 - **Issue:** #90
 - **Amends:** 0005 (unit gating; "the UI never forks the daemon"), 0014 ("Lifetimes")
