@@ -16,7 +16,7 @@ const QML: [&str; 36] = [
     "qml/PillButton.qml",
     "qml/TextButton.qml",
     "qml/GlassPanel.qml",
-    "qml/DotBackground.qml",
+    "qml/PatternBackground.qml",
     "qml/Logo.qml",
     "qml/PlayBadge.qml",
     "qml/Thumbnail.qml",
@@ -140,8 +140,8 @@ fn main() {
             // data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
             // (`rsvg-convert -w 128 -h 128`): a PNG needs no qt6-svg.
             "icons/tray.png",
-            // The same from icons/monochrome.svg and forest.svg (ADR 0028).
-            "icons/tray-monochrome.png",
+            // The same from icons/mono.svg and forest.svg (ADR 0028).
+            "icons/tray-mono.png",
             "icons/tray-forest.png",
         ])
         .build();

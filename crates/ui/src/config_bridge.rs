@@ -52,6 +52,7 @@ pub mod qobject {
         #[qproperty(bool, wake_phrase, READ, NOTIFY)]
         #[qproperty(QString, wake_phrase_model, READ, NOTIFY)]
         #[qproperty(QString, color_scheme, READ, NOTIFY)]
+        #[qproperty(bool, background_pattern, READ, NOTIFY)]
         #[qproperty(QString, file_error, READ, NOTIFY)]
         #[qproperty(QString, failed_key, READ, NOTIFY)]
         #[qproperty(QString, failure, READ, NOTIFY)]
@@ -124,6 +125,8 @@ pub struct SettingsRust {
     wake_phrase_model: QString,
     /// ID of the colour scheme (ADR 0028).
     color_scheme: QString,
+    /// Whether the window shows the scheme's pattern (ADR 0031).
+    background_pattern: bool,
     /// Why the file cannot be used; empty otherwise.
     file_error: QString,
     /// The key the last change failed for, and why; empty otherwise.
@@ -240,6 +243,8 @@ impl qobject::Settings {
         set!(self, wake_phrase_model, wake_phrase_model_changed, id);
         let id = QString::from(c.appearance.color_scheme.id());
         set!(self, color_scheme, color_scheme_changed, id);
+        let on = c.appearance.background_pattern;
+        set!(self, background_pattern, background_pattern_changed, on);
     }
 
     fn set_number(self: Pin<&mut Self>, key: &QString, value: i32) {

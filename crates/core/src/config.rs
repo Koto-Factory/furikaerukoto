@@ -222,19 +222,22 @@ pub enum ColorScheme {
     /// `"indigo"`: the design concept's blue and purple.
     #[default]
     Indigo,
-    /// `"monochrome"`: greys.
-    Monochrome,
+    /// `"mono"`: greys. Was `"monochrome"` in 0.3.0 (ADR 0031).
+    Mono,
     /// `"forest"`: greens and amber (#139).
     Forest,
 }
 
 impl ColorScheme {
     /// Every scheme, in the order they are offered.
-    pub const ALL: [Self; 3] = [Self::Indigo, Self::Monochrome, Self::Forest];
+    pub const ALL: [Self; 3] = [Self::Indigo, Self::Mono, Self::Forest];
 
-    /// The scheme called `id` in the file.
+    /// The scheme called `id` in the file, by its old name too.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
+        if id == "monochrome" {
+            return Some(Self::Mono);
+        }
         Self::ALL.into_iter().find(|scheme| scheme.id() == id)
     }
 
@@ -243,7 +246,7 @@ impl ColorScheme {
     pub fn id(self) -> &'static str {
         match self {
             Self::Indigo => "indigo",
-            Self::Monochrome => "monochrome",
+            Self::Mono => "mono",
             Self::Forest => "forest",
         }
     }
@@ -257,10 +260,21 @@ impl fmt::Display for ColorScheme {
 }
 
 /// `[appearance]`: how the app looks (#129, ADR 0028).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppearanceConfig {
     /// The colours of the window, the save popup and the icon.
     pub color_scheme: ColorScheme,
+    /// Whether the window shows the scheme's pattern (#157, ADR 0031).
+    pub background_pattern: bool,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            color_scheme: ColorScheme::default(),
+            background_pattern: true,
+        }
+    }
 }
 
 impl Default for BufferConfig {
@@ -561,6 +575,9 @@ impl Config {
             ("wake_phrase", "enabled") => self.wake_phrase.enabled = boolean(v)?,
             ("wake_phrase", "model") => self.wake_phrase.model = phrase(v)?,
             ("appearance", "color_scheme") => self.appearance.color_scheme = color_scheme(v)?,
+            ("appearance", "background_pattern") => {
+                self.appearance.background_pattern = boolean(v)?;
+            }
             _ => return Err(UNKNOWN.into()),
         }
         Ok(())
@@ -943,11 +960,12 @@ mod tests {
             "model",
             Value::String("hey_clip_that"),
         );
+        set(&mut c, "appearance", "color_scheme", Value::String("mono"));
         set(
             &mut c,
             "appearance",
-            "color_scheme",
-            Value::String("monochrome"),
+            "background_pattern",
+            Value::Boolean(false),
         );
         assert_eq!(
             c,
@@ -982,7 +1000,8 @@ mod tests {
                     model: Phrase::HeyClipThat
                 },
                 appearance: AppearanceConfig {
-                    color_scheme: ColorScheme::Monochrome
+                    color_scheme: ColorScheme::Mono,
+                    background_pattern: false,
                 },
             }
         );
@@ -1121,7 +1140,7 @@ enabled = false
             let config = Config::from_toml(&text).unwrap();
             assert_eq!(config.appearance.color_scheme, scheme);
         }
-        assert_eq!(ColorScheme::Monochrome.to_string(), "monochrome");
+        assert_eq!(ColorScheme::Mono.to_string(), "mono");
         assert_eq!(
             ColorScheme::from_id("forest").map(ColorScheme::id),
             Some("forest")
@@ -1131,8 +1150,26 @@ enabled = false
         assert_eq!(e.line, Some(2));
         assert_eq!(
             e.reason,
-            r#"must be one of "indigo", "monochrome", "forest", got "pink""#
+            r#"must be one of "indigo", "mono", "forest", got "pink""#
         );
+    }
+
+    #[test]
+    fn the_name_mono_had_in_0_3_is_still_read() {
+        let old = Config::from_toml("[appearance]\ncolor_scheme = \"monochrome\"\n").unwrap();
+        assert_eq!(old.appearance.color_scheme.id(), "mono");
+    }
+
+    #[test]
+    fn the_background_pattern_is_on_unless_turned_off() {
+        assert!(Config::default().appearance.background_pattern);
+        let config = |value: &str| {
+            Config::from_toml(&format!("[appearance]\nbackground_pattern = {value}\n")).unwrap()
+        };
+        assert!(!config("false").appearance.background_pattern);
+        assert!(config("true").appearance.background_pattern);
+        let e = err("[appearance]\nbackground_pattern = \"stars\"\n");
+        assert_eq!(e.key.as_deref(), Some("appearance.background_pattern"));
     }
 
     #[test]

@@ -108,7 +108,7 @@ Window {
             maskSpreadAtMin: 1.0
         }
 
-        DotBackground {
+        PatternBackground {
             anchors.fill: parent
         }
 

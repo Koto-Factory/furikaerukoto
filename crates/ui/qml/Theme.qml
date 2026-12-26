@@ -43,7 +43,9 @@ QtObject {
     // on dark fills; components rely on that.
     component Palette: QtObject {
         required property color background
-        required property color backgroundDot
+        required property color backgroundPattern
+        // What PatternBackground draws.
+        required property string pattern
         required property color panel
         required property color accent
         required property color accentSoft
@@ -61,10 +63,12 @@ QtObject {
         required property color logoDot
     }
 
-    // The design concept's.
+    // The design concept's, but with stars for its dots, and those in a blue of
+    // their own: its #1E1D2B looks grey here (ADR 0031).
     readonly property Palette _indigo: Palette {
         background: "#0F142B"
-        backgroundDot: "#1E1D2B"
+        backgroundPattern: "#1D2348"
+        pattern: "stars"
         panel: "#141C35"
         accent: "#504C7F"
         accentSoft: "#776D8F"
@@ -82,9 +86,10 @@ QtObject {
         logoDot: "#6fd49a"
     }
     // Greys, but errors keep their colour so that they stand out.
-    readonly property Palette _monochrome: Palette {
+    readonly property Palette _mono: Palette {
         background: "#121212"
-        backgroundDot: "#202020"
+        backgroundPattern: "#202020"
+        pattern: "dots"
         panel: "#1C1C1C"
         accent: "#4F4F4F"
         accentSoft: "#858585"
@@ -105,7 +110,8 @@ QtObject {
     // too (#139).
     readonly property Palette _forest: Palette {
         background: "#0F1A14"
-        backgroundDot: "#1B2A20"
+        backgroundPattern: "#1B2A20"
+        pattern: "sprigs"
         panel: "#16241B"
         accent: "#3F6B4A"
         accentSoft: "#7F9F7A"
@@ -128,8 +134,8 @@ QtObject {
     Component.onCompleted: appearance.refresh()
     readonly property Palette palette: {
         switch (appearance.scheme) {
-        case "monochrome":
-            return _monochrome;
+        case "mono":
+            return _mono;
         case "forest":
             return _forest;
         default:
@@ -138,8 +144,8 @@ QtObject {
     }
     readonly property string trayIcon: {
         switch (appearance.scheme) {
-        case "monochrome":
-            return "../icons/tray-monochrome.png";
+        case "mono":
+            return "../icons/tray-mono.png";
         case "forest":
             return "../icons/tray-forest.png";
         default:
@@ -148,7 +154,9 @@ QtObject {
     }
 
     readonly property color background: palette.background
-    readonly property color backgroundDot: palette.backgroundDot
+    readonly property color backgroundPattern: palette.backgroundPattern
+    // Empty while the user has patterns turned off.
+    readonly property string pattern: appearance.backgroundPattern ? palette.pattern : ""
     readonly property color panel: palette.panel
     readonly property color accent: palette.accent
     readonly property color accentSoft: palette.accentSoft
@@ -169,17 +177,23 @@ QtObject {
     readonly property color panelGlass: Qt.alpha(panel, 0.6)
     // Glass without a blur behind it (ADR 0026).
     readonly property color panelNearSolid: Qt.alpha(panel, 0.92)
-    // The glass over the blurred dot grid. Blurred by the concept's 14 px,
-    // the grid is one even colour (ADR 0026): the background with the dots'
-    // share of its area mixed in.
-    readonly property real dotShare: Math.PI * dotRadius * dotRadius / (dotSpacing * dotSpacing)
-    readonly property color backgroundBlurred: Qt.tint(background, Qt.alpha(backgroundDot, dotShare))
+    // The glass over the blurred pattern. Blurred by the concept's 14 px, a
+    // small pattern is one even colour (ADR 0026, 0031): the background with
+    // the pattern's share of the area mixed in.
+    readonly property var patternShares: ({
+            dots: 0.027,
+            sprigs: 0.08,
+            stars: 0.045
+        })
+    readonly property real patternShare: patternShares[pattern] ?? 0
+    readonly property color backgroundBlurred: Qt.tint(background, Qt.alpha(backgroundPattern, patternShare))
     readonly property color panelOverBlur: Qt.tint(backgroundBlurred, panelGlass)
     readonly property color glassBorder: Qt.alpha(text, 0.18)
     readonly property color glassBorderStrong: Qt.alpha(text, 0.3)
     readonly property color badgeGlass: Qt.alpha(background, 0.5)
 
-    // Dotted background.
+    // Background patterns. Tiles above 64 px no longer blur to one colour.
+    readonly property int patternTile: 64
     readonly property int dotSpacing: 32
     readonly property real dotRadius: 3
 

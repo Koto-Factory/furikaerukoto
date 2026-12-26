@@ -11,7 +11,7 @@
 //! `--demo` fills the "now" tab and the library with samples, `--demo-popup`
 //! shows a preview of the save popup, `--screenshot PATH` saves what the
 //! window shows as a PNG and quits, `--tab now|clips|settings` picks the tab
-//! shown first, `--scheme indigo|monochrome|forest` the colours. These run the window alone, without the app.
+//! shown first, `--scheme indigo|mono|forest` the colours. These run the window alone, without the app.
 
 #![warn(clippy::pedantic)]
 
@@ -72,7 +72,7 @@ fn main() {
         Ok(mode) => mode,
         Err(arg) => {
             eprintln!(
-                "furikaerukoto-ui: unknown argument {arg:?} (known: --background, --window, --demo, --demo-popup, --tab now|clips|settings, --scheme indigo|monochrome|forest, --screenshot PATH)"
+                "furikaerukoto-ui: unknown argument {arg:?} (known: --background, --window, --demo, --demo-popup, --tab now|clips|settings, --scheme indigo|mono|forest, --screenshot PATH)"
             );
             std::process::exit(2);
         }

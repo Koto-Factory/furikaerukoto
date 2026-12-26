@@ -9,14 +9,14 @@ use std::{fs, io};
 use furikaerukoto_core::config::ColorScheme;
 
 /// The icon in greys, as it is written.
-const MONOCHROME: &str = include_str!("../icons/monochrome.svg");
+const MONO: &str = include_str!("../icons/mono.svg");
 
 /// The icon in greens, as it is written.
 const FOREST: &str = include_str!("../icons/forest.svg");
 
 /// Every icon a release has written, so an old one is still known as ours.
 /// When one of the files changes, its old content belongs here too.
-const OURS: [&str; 2] = [MONOCHROME, FOREST];
+const OURS: [&str; 2] = [MONO, FOREST];
 
 /// Where the user's own icon for the app is looked up. `None` without an
 /// absolute `XDG_DATA_HOME` or `HOME`.
@@ -49,7 +49,7 @@ pub fn sync(path: &Path, scheme: ColorScheme) -> io::Result<bool> {
     };
     let wanted = match scheme {
         ColorScheme::Indigo => None,
-        ColorScheme::Monochrome => Some(MONOCHROME),
+        ColorScheme::Mono => Some(MONO),
         ColorScheme::Forest => Some(FOREST),
     };
     if ours == wanted {
@@ -81,7 +81,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use ColorScheme::{Forest, Indigo, Monochrome};
+    use ColorScheme::{Forest, Indigo, Mono};
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);
@@ -111,14 +111,14 @@ mod tests {
     }
 
     #[test]
-    fn it_comes_with_monochrome_and_goes_with_indigo() {
+    fn it_comes_with_mono_and_goes_with_indigo() {
         let dir = TempDir::new();
         let path = dir.icon();
         assert!(!sync(&path, Indigo).unwrap());
         assert!(!path.parent().unwrap().exists());
-        assert!(sync(&path, Monochrome).unwrap());
-        assert_eq!(fs::read_to_string(&path).unwrap(), MONOCHROME);
-        assert!(!sync(&path, Monochrome).unwrap());
+        assert!(sync(&path, Mono).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), MONO);
+        assert!(!sync(&path, Mono).unwrap());
         // Nothing else is left in the folder.
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         assert!(sync(&path, Indigo).unwrap());
@@ -129,7 +129,7 @@ mod tests {
     fn each_scheme_replaces_the_icon_of_the_other() {
         let dir = TempDir::new();
         let path = dir.icon();
-        for (scheme, icon) in [(Forest, FOREST), (Monochrome, MONOCHROME), (Forest, FOREST)] {
+        for (scheme, icon) in [(Forest, FOREST), (Mono, MONO), (Forest, FOREST)] {
             assert!(sync(&path, scheme).unwrap());
             assert_eq!(fs::read_to_string(&path).unwrap(), icon);
             assert!(!sync(&path, scheme).unwrap());
@@ -156,7 +156,7 @@ mod tests {
         let path = dir.icon();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let target = dir.0.join("mine.svg");
-        fs::write(&target, MONOCHROME).unwrap();
+        fs::write(&target, MONO).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert!(!sync(&path, Indigo).unwrap());
         assert!(path.is_symlink() && target.exists());
@@ -166,7 +166,7 @@ mod tests {
     fn a_failed_write_is_an_error() {
         let dir = TempDir::new();
         fs::write(dir.0.join("apps"), "in the way").unwrap();
-        assert!(sync(&dir.icon(), Monochrome).is_err());
+        assert!(sync(&dir.icon(), Mono).is_err());
     }
 
     #[test]
@@ -209,8 +209,8 @@ mod tests {
     }
 
     #[test]
-    fn the_monochrome_icon_has_no_colour_but_greys() {
-        let (_, colours) = split(MONOCHROME);
+    fn the_mono_icon_has_no_colour_but_greys() {
+        let (_, colours) = split(MONO);
         for c in colours {
             assert!(c[..2] == c[2..4] && c[2..4] == c[4..], "#{c} is not grey");
         }

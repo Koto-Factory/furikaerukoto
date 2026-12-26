@@ -134,10 +134,18 @@ Item {
                     error: page.errorOf("appearance.color_scheme")
                     ChoicePills {
                         name: "Colours"
-                        options: [{ text: "indigo", value: "indigo" }, { text: "monochrome", value: "monochrome" }, { text: "forest", value: "forest" }]
+                        options: [{ text: "indigo", value: "indigo" }, { text: "mono", value: "mono" }, { text: "forest", value: "forest" }]
                         value: settings.colorScheme
                         onChosen: scheme => settings.setText("appearance.color_scheme", scheme)
                     }
+                }
+                SwitchRow {
+                    width: parent.width
+                    text: "Background pattern"
+                    note: "Each set of colours has its own."
+                    active: settings.backgroundPattern
+                    error: page.errorOf("appearance.background_pattern")
+                    onSwitched: on => settings.setSwitch("appearance.background_pattern", on)
                 }
             }
 
