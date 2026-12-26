@@ -28,7 +28,7 @@ use crate::demo::{Mode, sample_clips};
 use crate::file_manager;
 use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
 use crate::model::Event;
-use crate::scan::{scan, watch_target};
+use crate::scan::{Scan, scan, watch_target};
 use crate::thumbs::{self, cache_file, frame_at_ms, prune};
 use crate::time::{local_time, local_time_now, today};
 use crate::trash::{home_trash, trash_file};
@@ -457,23 +457,24 @@ fn groups_variant(groups: &[DayGroup], thumbnails: &HashMap<String, PathBuf>) ->
 }
 
 /// Scans `folder` and finds each clip's thumbnail file in `cache`. After a
-/// successful scan, thumbnails of clips that are gone are removed.
+/// complete scan, thumbnails of clips that are gone are removed.
 fn scan_with_thumbnails(folder: Option<&Path>, cache: Option<&Path>) -> Scanned {
-    let clips = folder.map_or_else(
-        || Ok(Vec::new()),
-        |dir| {
-            scan(dir, &local_time).map_err(|e| {
-                eprintln!("furikaerukoto-ui: cannot read {}: {e}", dir.display());
-            })
-        },
-    );
-    let scanned_ok = clips.is_ok() && folder.is_some();
-    let clips = clips.unwrap_or_default();
+    let scan = folder.and_then(|dir| {
+        scan(dir, &local_time)
+            .map_err(|e| eprintln!("furikaerukoto-ui: cannot read {}: {e}", dir.display()))
+            .ok()
+    });
+    // A skipped clip may still be there and needs its thumbnail.
+    let complete = scan.as_ref().is_some_and(|s| s.skipped.is_empty());
+    let Scan { clips, skipped } = scan.unwrap_or_default();
+    for reason in &skipped {
+        eprintln!("furikaerukoto-ui: skipped an entry of the clip folder: {reason}");
+    }
     let thumbnails: Vec<Option<PathBuf>> = clips
         .iter()
         .map(|c| cache.and_then(|cache| cache_file(cache, Path::new(&c.path))))
         .collect();
-    if scanned_ok && let Some(cache) = cache {
+    if complete && let Some(cache) = cache {
         prune(cache, &thumbnails.iter().flatten().cloned().collect());
     }
     let ready = thumbnails
@@ -484,5 +485,35 @@ fn scan_with_thumbnails(folder: Option<&Path>, cache: Option<&Path>) -> Scanned 
         clips,
         thumbnails,
         ready,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn an_incomplete_scan_removes_no_thumbnails() {
+        let dir =
+            std::env::temp_dir().join(format!("furikaerukoto-library-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (folder, cache) = (dir.join("Clips"), dir.join("cache"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let thumbnail = cache.join("0123456789abcdef.jpg");
+        fs::write(&thumbnail, "").unwrap();
+        let looped = folder.join("loop.mp4");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+
+        scan_with_thumbnails(Some(&folder), Some(&cache));
+        let kept = thumbnail.exists();
+        fs::remove_file(&looped).unwrap();
+        scan_with_thumbnails(Some(&folder), Some(&cache));
+        let removed = !thumbnail.exists();
+
+        let _ = fs::remove_dir_all(&dir);
+        assert!(kept, "the skipped clip may be the thumbnail's");
+        assert!(removed, "the clip is gone");
     }
 }

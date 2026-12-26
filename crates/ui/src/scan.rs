@@ -12,33 +12,57 @@ use furikaerukoto_core::naming::LocalDateTime;
 
 use crate::library::{ClipInfo, VideoInfo};
 
-/// The clips in `dir`, in no particular order. A missing folder has no clips
+/// What [`scan`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// The clips, in no particular order.
+    pub clips: Vec<ClipInfo>,
+    /// Why entries were skipped, one message each: there may be more clips.
+    pub skipped: Vec<String>,
+}
+
+/// The clips in `dir`. A missing folder has no clips
 /// (the daemon creates it with the first save). `local` turns Unix seconds
 /// into local time.
 ///
 /// The save time is the MP4's creation time, which survives copies and
 /// renames; files without one use their modification time. A file that is
 /// not a readable MP4 is still listed, with length 0 and no streams, so it
-/// can be played or deleted.
+/// can be played or deleted. An entry that cannot be read at all is skipped.
 ///
 /// # Errors
 /// Any error listing `dir` other than its absence.
-pub fn scan(dir: &Path, local: &dyn Fn(i64) -> Option<LocalDateTime>) -> io::Result<Vec<ClipInfo>> {
+pub fn scan(dir: &Path, local: &dyn Fn(i64) -> Option<LocalDateTime>) -> io::Result<Scan> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Scan::default()),
         Err(e) => return Err(e),
     };
-    let mut clips = Vec::new();
+    Ok(read_entries(entries.map(|e| e.map(|e| e.path())), local))
+}
+
+fn read_entries(
+    entries: impl Iterator<Item = io::Result<PathBuf>>,
+    local: &dyn Fn(i64) -> Option<LocalDateTime>,
+) -> Scan {
+    let mut scan = Scan::default();
     for entry in entries {
-        let path = entry?.path();
-        if is_clip_name(&path)
-            && let Some(clip) = read_clip(&path, local)
-        {
-            clips.push(clip);
+        let path = match entry {
+            Ok(path) => path,
+            Err(e) => {
+                scan.skipped.push(e.to_string());
+                continue;
+            }
+        };
+        if !is_clip_name(&path) {
+            continue;
+        }
+        match read_clip(&path, local) {
+            Ok(clip) => scan.clips.extend(clip),
+            Err(e) => scan.skipped.push(format!("{}: {e}", path.display())),
         }
     }
-    Ok(clips)
+    scan
 }
 
 /// A visible file name ending in `.mp4` (any case), valid UTF-8: QML and the
@@ -55,8 +79,24 @@ fn is_clip_name(path: &Path) -> bool {
 }
 
 /// One clip, or `None` if it is not a regular file (or vanished meanwhile).
-fn read_clip(path: &Path, local: &dyn Fn(i64) -> Option<LocalDateTime>) -> Option<ClipInfo> {
-    let meta = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+fn read_clip(
+    path: &Path,
+    local: &dyn Fn(i64) -> Option<LocalDateTime>,
+) -> io::Result<Option<ClipInfo>> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(clip_info(path, &meta, local)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `None` if no local time can be told for the clip.
+fn clip_info(
+    path: &Path,
+    meta: &fs::Metadata,
+    local: &dyn Fn(i64) -> Option<LocalDateTime>,
+) -> Option<ClipInfo> {
     let mtime = meta
         .modified()
         .ok()
@@ -189,7 +229,8 @@ mod tests {
     }
 
     fn scan_sorted(dir: &Path) -> Vec<ClipInfo> {
-        let mut clips = scan(dir, &fake_local).unwrap();
+        let Scan { mut clips, skipped } = scan(dir, &fake_local).unwrap();
+        assert_eq!(skipped, Vec::<String>::new());
         clips.sort_by(|a, b| a.path.cmp(&b.path));
         clips
     }
@@ -218,7 +259,42 @@ mod tests {
     #[test]
     fn missing_folder_has_no_clips() {
         let dir = TempDir::new();
-        assert_eq!(scan(&dir.0.join("Clips"), &fake_local).unwrap(), []);
+        assert_eq!(
+            scan(&dir.0.join("Clips"), &fake_local).unwrap(),
+            Scan::default()
+        );
+    }
+
+    #[test]
+    fn an_unreadable_entry_does_not_hide_the_other_clips() {
+        let dir = TempDir::new();
+        let a = dir.write("a.mp4", &mp4(DAY, 1000), DAY);
+        let b = dir.write("b.mp4", &mp4(DAY, 1000), DAY);
+        let entries = [
+            Ok(PathBuf::from(&a)),
+            Err(io::Error::other("bad sector")),
+            Ok(PathBuf::from(&b)),
+        ];
+        let scan = read_entries(entries.into_iter(), &fake_local);
+        let paths: Vec<String> = scan.clips.into_iter().map(|c| c.path).collect();
+        assert_eq!(paths, [a, b]);
+        assert_eq!(scan.skipped, ["bad sector"]);
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_looked_at_is_skipped_with_its_name() {
+        let dir = TempDir::new();
+        let a = dir.write("a.mp4", &mp4(DAY, 1000), DAY);
+        // A link to itself: looking at it fails, for root too.
+        let looped = dir.0.join("loop.mp4");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        // Dangling, as if the clip had just been deleted: nothing to report.
+        std::os::unix::fs::symlink(dir.0.join("gone"), dir.0.join("gone.mp4")).unwrap();
+        let scan = scan(&dir.0, &fake_local).unwrap();
+        let paths: Vec<String> = scan.clips.into_iter().map(|c| c.path).collect();
+        assert_eq!(paths, [a]);
+        assert_eq!(scan.skipped.len(), 1);
+        assert!(scan.skipped[0].starts_with(looped.to_str().unwrap()));
     }
 
     #[test]
