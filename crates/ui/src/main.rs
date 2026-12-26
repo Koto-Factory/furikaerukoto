@@ -39,6 +39,7 @@ mod now;
 mod now_bridge;
 mod popup;
 mod popup_bridge;
+mod popup_follow;
 mod popup_host;
 mod program;
 mod read_timer;

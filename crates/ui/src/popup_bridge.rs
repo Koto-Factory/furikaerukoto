@@ -12,6 +12,7 @@
 
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::mpsc;
 
 use cxx_qt::{CxxQtType, Threading};
 
@@ -22,15 +23,11 @@ use furikaerukoto_core::locations::{config_path, load};
 use crate::blur_region::rounded_region;
 use crate::demo::{sample_results, sample_screens, sample_source};
 use crate::popup::{SaveResult, popup_view};
+use crate::popup_follow::{Heard, follow};
 use crate::popup_host::{Host, NameChange, save_result};
 use crate::recorded::Recorded;
 use crate::scan::{clip_facts, watch_target};
 use crate::screens_bridge::screens;
-use crate::watch;
-
-/// Owned while the popup can show; the daemon then skips save
-/// notifications (ADR 0013).
-const POPUP_BUS_NAME: &str = "fyi.yoroi.Furikaerukoto.Popup";
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -125,10 +122,10 @@ pub struct SaveNoticeRust {
     place: QString,
     /// The screen the next result's clip shows.
     recorded: Recorded,
-    /// `[popup] enabled`, as last read.
+    /// Whether saves are shown.
     host: Host,
-    /// The session bus, once `follow` ran; holds the popup's bus name.
-    conn: Option<zbus::Connection>,
+    /// Takes and gives up the popup's bus name; set once `follow` ran.
+    names: Option<mpsc::Sender<NameChange>>,
 }
 
 macro_rules! set {
@@ -166,22 +163,23 @@ impl qobject::SaveNotice {
 
 impl qobject::SaveNotice {
     fn follow(mut self: Pin<&mut Self>) {
-        if self.rust().conn.is_some() {
+        if self.rust().names.is_some() {
             return;
         }
-        let conn = match zbus::block_on(zbus::Connection::session()) {
-            Ok(conn) => conn,
-            Err(e) => {
-                eprintln!("furikaerukoto-ui: popup: cannot connect to the session bus: {e}");
-                std::process::exit(1);
-            }
-        };
-        self.as_mut().rust_mut().conn = Some(conn.clone());
+        let (names, changes) = mpsc::channel();
+        self.as_mut().rust_mut().names = Some(names);
         self.as_mut().config_changed();
 
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let result = zbus::block_on(watch::watch(&conn, |event| {
+            let connect = zbus::Connection::session();
+            let followed = zbus::block_on(follow(connect, changes, |heard| {
+                let event = match heard {
+                    Heard::Following => {
+                        return thread.queue(|notice| notice.set_following(true)).is_ok();
+                    }
+                    Heard::Event(event) => event,
+                };
                 // Queued in the order of the signals: the last source before
                 // a clip is the clip's (ADR 0029).
                 if let Some(source) = event.source() {
@@ -199,11 +197,27 @@ impl qobject::SaveNotice {
                     None => true,
                 }
             }));
-            if let Err(e) = result {
-                eprintln!("furikaerukoto-ui: popup: cannot follow the daemon: {e}");
-                std::process::exit(1);
+            // The app and its recording go on without the popup (ADR 0014).
+            if let Err(reason) = followed {
+                eprintln!(
+                    "furikaerukoto-ui: popup: {reason}; no popup, notifications report saves"
+                );
+                let _ = thread.queue(|notice| notice.set_following(false));
             }
         });
+    }
+
+    fn set_following(mut self: Pin<&mut Self>, following: bool) {
+        let change = self.as_mut().rust_mut().host.following(following);
+        self.change_name(change);
+    }
+
+    /// Has the popup's bus name taken or given up, off the Qt thread.
+    fn change_name(&self, change: Option<NameChange>) {
+        if let (Some(change), Some(names)) = (change, &self.rust().names) {
+            // Fails only without a connection, and then nobody owns the name.
+            let _ = names.send(change);
+        }
     }
 
     #[allow(clippy::unused_self)]
@@ -262,41 +276,9 @@ impl qobject::SaveNotice {
         };
 
         let change = self.as_mut().rust_mut().host.config(enabled);
-        let Some(conn) = self.rust().conn.clone() else {
-            return;
-        };
-        match change {
-            Some(NameChange::Take) => take_name(&conn),
-            Some(NameChange::Release) => {
-                if let Err(e) = zbus::block_on(conn.release_name(POPUP_BUS_NAME)) {
-                    eprintln!("furikaerukoto-ui: popup: cannot release {POPUP_BUS_NAME}: {e}");
-                }
-                eprintln!("furikaerukoto-ui: popup off ([popup] enabled = false)");
-            }
-            None => {}
+        if change == Some(NameChange::Release) {
+            eprintln!("furikaerukoto-ui: popup off ([popup] enabled = false)");
         }
-    }
-}
-
-/// Takes the popup's bus name. Another owner (an old popup process left
-/// from before ADR 0014) shows the popups itself: this app shows none, so a
-/// save never shows two, and keeps running.
-fn take_name(conn: &zbus::Connection) {
-    use zbus::fdo::{RequestNameFlags, RequestNameReply};
-    match zbus::block_on(
-        conn.request_name_with_flags(POPUP_BUS_NAME, RequestNameFlags::DO_NOT_QUEUE),
-    ) {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
-            eprintln!("furikaerukoto-ui: popup on");
-        }
-        Ok(_) | Err(zbus::Error::NameTaken) => {
-            eprintln!(
-                "furikaerukoto-ui: popup: another process owns {POPUP_BUS_NAME} (an old furikaerukoto-popup.service?); it shows the popups"
-            );
-        }
-        Err(e) => {
-            // Without the name the daemon keeps notifying: both report.
-            eprintln!("furikaerukoto-ui: popup: cannot own {POPUP_BUS_NAME}: {e}");
-        }
+        self.change_name(change);
     }
 }

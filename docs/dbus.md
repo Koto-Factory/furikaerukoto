@@ -413,7 +413,7 @@ both are gone.)
 | | |
 |---|---|
 | Bus name | `fyi.yoroi.Furikaerukoto.Popup` (a marker: no object, no interface) |
-| Owned | while `[popup] enabled` is on and the overlay can show |
+| Owned | while `[popup] enabled` is on, the overlay can show and the app follows the daemon |
 
 The daemon follows that name's `NameOwnerChanged` and skips save
 notifications while it has an owner. So each save is reported once: by the
@@ -430,7 +430,8 @@ At start the app asks the compositor once whether it offers
 `zwlr_layer_shell_v1` (a Wayland registry roundtrip). Without it (GNOME, an
 X11 session), or without `layer-shell-qt`, it logs why and shows no popup:
 layer-shell-qt would otherwise open the overlay as an ordinary window. The
-daemon then keeps notifying.
+daemon then keeps notifying. The same goes if the app cannot follow the
+daemon's signals: it logs why, gives the name up and keeps running.
 
 ## Trying it
 
