@@ -165,5 +165,5 @@ fn main() {
     println!("dropped samples: {}", capture.dropped());
     drop(b);
     drop(capture);
-    cast.close();
+    cast.close(Duration::from_secs(2));
 }
