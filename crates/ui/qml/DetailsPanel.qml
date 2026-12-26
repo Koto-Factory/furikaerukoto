@@ -13,7 +13,6 @@ GlassPanel {
     property bool editing: false
 
     signal playRequested(string path)
-    signal trimRequested(string path)
     signal copyRequested(string path)
     signal showRequested(string path)
     signal renameRequested(string path, string name)
@@ -144,12 +143,6 @@ GlassPanel {
             Layout.topMargin: Theme.smallSpacing
             spacing: Theme.spacing
 
-            PillButton {
-                Layout.fillWidth: true
-                text: "trim"
-                fill: Theme.accent
-                onClicked: panel.trimRequested(panel.entry.path)
-            }
             PillButton {
                 Layout.fillWidth: true
                 text: "copy file"

@@ -26,9 +26,9 @@ use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 use crate::clip_ops::{delete_clip, rename_clip};
 use crate::demo::{Mode, sample_clips};
 use crate::file_manager;
-use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
+use crate::library::{ClipCard, ClipInfo, DayGroup, RowCursor, library_view};
 use crate::model::Event;
-use crate::scan::{scan, watch_target};
+use crate::scan::{Scan, scan, watch_target};
 use crate::thumbs::{self, cache_file, frame_at_ms, prune};
 use crate::time::{local_time, local_time_now, today};
 use crate::trash::{home_trash, trash_file};
@@ -56,6 +56,21 @@ pub mod qobject {
         #[qinvokable]
         fn refresh(self: Pin<&mut ClipLibrary>);
 
+        /// The clip Up or Down selects from the one at `path` in a grid of
+        /// `columns`. Empty without clips.
+        #[qinvokable]
+        fn clip_in_next_row(
+            self: Pin<&mut ClipLibrary>,
+            path: &QString,
+            columns: i32,
+            down: bool,
+        ) -> QString;
+
+        /// The user selected a clip in another way: Up and Down go on from
+        /// its own column.
+        #[qinvokable]
+        fn forget_column(self: Pin<&mut ClipLibrary>);
+
         /// Opens the clip in the default player.
         #[qinvokable]
         fn open_external(self: &ClipLibrary, path: &QString);
@@ -81,10 +96,6 @@ pub mod qobject {
         /// `false` and `actionError` on failure.
         #[qinvokable]
         fn delete_forever(self: Pin<&mut ClipLibrary>, path: &QString) -> bool;
-
-        /// Opens the trim editor.
-        #[qinvokable]
-        fn trim(self: &ClipLibrary, path: &QString);
     }
 
     unsafe extern "C++" {
@@ -115,6 +126,9 @@ pub struct ClipLibraryRust {
     generation: u64,
     /// The clips shown.
     clips: Vec<ClipInfo>,
+    /// The same clips by day, as published in `groups`.
+    days: Vec<DayGroup>,
+    cursor: RowCursor,
     /// Clip path → its finished thumbnail.
     thumbnails: HashMap<String, PathBuf>,
     /// Thumbnails already handed to the thumbnailer (made or failed): each
@@ -283,15 +297,29 @@ impl qobject::ClipLibrary {
 
     /// Publishes the clips and thumbnails held to QML.
     fn render(mut self: Pin<&mut Self>) {
-        let view = library_view(&self.rust().clips, today());
+        let days = library_view(&self.rust().clips, today());
         let count = i32::try_from(self.rust().clips.len()).unwrap_or(i32::MAX);
-        let groups = groups_variant(&view, &self.rust().thumbnails);
+        let groups = groups_variant(&days, &self.rust().thumbnails);
+        self.as_mut().rust_mut().days = days;
         self.as_mut().rust_mut().groups = groups;
         self.as_mut().groups_changed();
         if self.rust().count != count {
             self.as_mut().rust_mut().count = count;
             self.as_mut().count_changed();
         }
+    }
+
+    fn clip_in_next_row(self: Pin<&mut Self>, path: &QString, columns: i32, down: bool) -> QString {
+        let columns = usize::try_from(columns).unwrap_or(0);
+        let mut rust = self.rust_mut();
+        let ClipLibraryRust { days, cursor, .. } = &mut *rust;
+        cursor
+            .step(days, columns, &path.to_string(), down)
+            .map_or_else(QString::default, QString::from)
+    }
+
+    fn forget_column(self: Pin<&mut Self>) {
+        self.rust_mut().cursor.forget();
     }
 
     /// Opens the clip in the default player (ADR 0027).
@@ -385,15 +413,6 @@ impl qobject::ClipLibrary {
             self.as_mut().action_error_changed();
         }
     }
-
-    #[allow(clippy::unused_self)]
-    fn trim(&self, path: &QString) {
-        not_yet("trim", path);
-    }
-}
-
-fn not_yet(action: &str, path: &QString) {
-    eprintln!("furikaerukoto-ui: {action} is not implemented yet (#69, #21): {path}");
 }
 
 /// Not `QHash`: QML in Qt 6.8 (Debian 13) cannot read a `QVariantHash`.
@@ -457,23 +476,24 @@ fn groups_variant(groups: &[DayGroup], thumbnails: &HashMap<String, PathBuf>) ->
 }
 
 /// Scans `folder` and finds each clip's thumbnail file in `cache`. After a
-/// successful scan, thumbnails of clips that are gone are removed.
+/// complete scan, thumbnails of clips that are gone are removed.
 fn scan_with_thumbnails(folder: Option<&Path>, cache: Option<&Path>) -> Scanned {
-    let clips = folder.map_or_else(
-        || Ok(Vec::new()),
-        |dir| {
-            scan(dir, &local_time).map_err(|e| {
-                eprintln!("furikaerukoto-ui: cannot read {}: {e}", dir.display());
-            })
-        },
-    );
-    let scanned_ok = clips.is_ok() && folder.is_some();
-    let clips = clips.unwrap_or_default();
+    let scan = folder.and_then(|dir| {
+        scan(dir, &local_time)
+            .map_err(|e| eprintln!("furikaerukoto-ui: cannot read {}: {e}", dir.display()))
+            .ok()
+    });
+    // A skipped clip may still be there and needs its thumbnail.
+    let complete = scan.as_ref().is_some_and(|s| s.skipped.is_empty());
+    let Scan { clips, skipped } = scan.unwrap_or_default();
+    for reason in &skipped {
+        eprintln!("furikaerukoto-ui: skipped an entry of the clip folder: {reason}");
+    }
     let thumbnails: Vec<Option<PathBuf>> = clips
         .iter()
         .map(|c| cache.and_then(|cache| cache_file(cache, Path::new(&c.path))))
         .collect();
-    if scanned_ok && let Some(cache) = cache {
+    if complete && let Some(cache) = cache {
         prune(cache, &thumbnails.iter().flatten().cloned().collect());
     }
     let ready = thumbnails
@@ -484,5 +504,35 @@ fn scan_with_thumbnails(folder: Option<&Path>, cache: Option<&Path>) -> Scanned 
         clips,
         thumbnails,
         ready,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn an_incomplete_scan_removes_no_thumbnails() {
+        let dir =
+            std::env::temp_dir().join(format!("furikaerukoto-library-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (folder, cache) = (dir.join("Clips"), dir.join("cache"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let thumbnail = cache.join("0123456789abcdef.jpg");
+        fs::write(&thumbnail, "").unwrap();
+        let looped = folder.join("loop.mp4");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+
+        scan_with_thumbnails(Some(&folder), Some(&cache));
+        let kept = thumbnail.exists();
+        fs::remove_file(&looped).unwrap();
+        scan_with_thumbnails(Some(&folder), Some(&cache));
+        let removed = !thumbnail.exists();
+
+        let _ = fs::remove_dir_all(&dir);
+        assert!(kept, "the skipped clip may be the thumbnail's");
+        assert!(removed, "the clip is gone");
     }
 }

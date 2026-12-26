@@ -6,6 +6,8 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -72,16 +74,63 @@ pub fn generate(clip: &Path, at_ms: u64, out: &Path) -> Result<(), String> {
     let name = out
         .file_name()
         .ok_or("the thumbnail path has no file name")?;
-    let temp = dir.join(format!(
-        ".{}.{}.part",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let written = fs::write(&temp, &jpeg).and_then(|()| fs::rename(&temp, out));
+    let temp = dir.join(part_name(&name.to_string_lossy(), std::process::id()));
+    let written = create_part(&temp).and_then(|mut part| {
+        part.write_all(&jpeg)?;
+        fs::rename(&temp, out)
+    });
     written.map_err(|e| {
         let _ = fs::remove_file(&temp);
         format!("cannot write {}: {e}", out.display())
     })
+}
+
+/// The name of the half-written thumbnail `name` of process `pid`.
+fn part_name(name: &str, pid: u32) -> String {
+    format!(".{name}.{pid}.part")
+}
+
+/// Whether `name` is one [`part_name`] gives.
+fn is_part_name(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".part"))
+        .and_then(|n| n.rsplit_once('.'))
+        .is_some_and(|(jpg, pid)| jpg.strip_suffix(".jpg").is_some() && pid.parse::<u32>().is_ok())
+}
+
+/// Creates a half-written thumbnail, locked while the returned file is open.
+/// The kernel drops the lock with the process, so [`remove_stale_part`] can
+/// tell; the process id cannot, it may be in use again.
+fn create_part(path: &Path) -> io::Result<fs::File> {
+    loop {
+        let part = fs::File::create(path)?;
+        // Without locks on this file system, part files are never removed.
+        let _ = part.lock();
+        // Removed between the two steps above: make it again.
+        if path.exists() {
+            return Ok(part);
+        }
+    }
+}
+
+/// Removes the part file at `path` unless a process is still writing it.
+fn remove_stale_part(path: &Path) {
+    if let Ok(part) = fs::File::options().write(true).open(path) {
+        remove_if_stale(&part, path);
+    }
+}
+
+/// `part` is the file that was at `path` when it was opened. Another prune may
+/// have removed it since, and a writer made a new one.
+fn remove_if_stale(part: &fs::File, path: &Path) {
+    let id = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    if part.try_lock().is_ok()
+        && let (Ok(opened), Ok(there)) = (part.metadata(), fs::symlink_metadata(path))
+        && id(opened) == id(there)
+    {
+        // Still locked here, so `create_part` sees that it is gone.
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// The cache file for the clip at `clip` (by its size and modification
@@ -93,16 +142,19 @@ pub fn cache_file(cache: &Path, clip: &Path) -> Option<PathBuf> {
 }
 
 /// Removes every thumbnail in `cache` whose name is not in `keep`: the clips
-/// were deleted, renamed or changed. Other files are left alone.
+/// were deleted, renamed or changed. Also removes the part files of processes
+/// that ended while writing one. Other files are left alone.
 pub fn prune(cache: &Path, keep: &HashSet<PathBuf>) {
     let Ok(entries) = fs::read_dir(cache) else {
         return;
     };
     for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-        let ours = path.extension().is_some_and(|e| e == "jpg")
-            && !path
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if is_part_name(&name) {
+            remove_stale_part(&path);
+            continue;
+        }
+        let ours = path.extension().is_some_and(|e| e == "jpg") && !name.starts_with('.');
         if ours && !keep.contains(&path) {
             let _ = fs::remove_file(&path);
         }
@@ -424,12 +476,75 @@ mod tests {
         #[test]
         fn prune_keeps_listed_thumbnails_and_foreign_files() {
             let dir = TempDir::new();
-            for name in ["keep.jpg", "old.jpg", "notes.txt", ".x.jpg.1.part"] {
+            for name in [
+                "keep.jpg",
+                "old.jpg",
+                "notes.txt",
+                ".x.part",
+                ".x.jpg.y.part",
+            ] {
                 fs::write(dir.0.join(name), b"").unwrap();
             }
             prune(&dir.0, &HashSet::from([dir.0.join("keep.jpg")]));
-            assert_eq!(entries(&dir.0), [".x.jpg.1.part", "keep.jpg", "notes.txt"]);
+            let foreign = [".x.jpg.y.part", ".x.part"];
+            assert_eq!(
+                entries(&dir.0),
+                [&foreign[..], &["keep.jpg", "notes.txt"]].concat()
+            );
             prune(&dir.0.join("missing"), &HashSet::new()); // no panic
+        }
+
+        #[test]
+        fn prune_removes_part_files_nobody_writes_any_more() {
+            let dir = TempDir::new();
+            // Ours too: a process id can be used again after a crash.
+            for pid in [1, std::process::id(), u32::MAX] {
+                fs::write(dir.0.join(part_name("a.jpg", pid)), b"half").unwrap();
+            }
+            prune(&dir.0, &HashSet::new());
+            assert_eq!(entries(&dir.0), Vec::<String>::new());
+        }
+
+        #[test]
+        fn prune_keeps_a_part_file_that_is_being_written() {
+            let dir = TempDir::new();
+            // The other process's id does not matter, only that it writes.
+            let name = part_name("a.jpg", u32::MAX);
+            let part = create_part(&dir.0.join(&name)).unwrap();
+            prune(&dir.0, &HashSet::new());
+            assert_eq!(entries(&dir.0), [name]);
+            drop(part); // as when the process is killed
+            prune(&dir.0, &HashSet::new());
+            assert_eq!(entries(&dir.0), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_part_file_made_after_another_prune_is_kept() {
+            let dir = TempDir::new();
+            let path = dir.0.join(part_name("a.jpg", 1));
+            // Two prunes open the stale file, the other one removes it.
+            let stale = fs::File::create(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            let _part = create_part(&path).unwrap();
+            remove_if_stale(&stale, &path);
+            assert!(path.exists());
+        }
+
+        #[test]
+        fn a_part_file_removed_before_its_lock_is_made_again() {
+            let dir = TempDir::new();
+            let path = dir.0.join(part_name("a.jpg", 1));
+            // Another process prunes: it holds the lock while it removes.
+            let pruning = fs::File::create(&path).unwrap();
+            pruning.lock().unwrap();
+            let writer = {
+                let path = path.clone();
+                std::thread::spawn(move || create_part(&path).map(|_part| path.exists()))
+            };
+            std::thread::sleep(Duration::from_millis(100));
+            fs::remove_file(&path).unwrap();
+            drop(pruning);
+            assert!(writer.join().unwrap().unwrap());
         }
 
         #[test]

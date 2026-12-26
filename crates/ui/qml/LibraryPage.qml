@@ -61,13 +61,22 @@ FocusScope {
             return;
         let i = flat.findIndex(c => c.path === selectedPath);
         i = Math.max(0, Math.min(flat.length - 1, (i < 0 ? 0 : i + step)));
-        selectedPath = flat[i].path;
+        select(flat[i].path);
+    }
+
+    function moveRow(down) {
+        selectedPath = library.clipInNextRow(selectedPath, columns, down);
+    }
+
+    function select(path) {
+        selectedPath = path;
+        library.forgetColumn();
     }
 
     Keys.onLeftPressed: moveSelection(-1)
     Keys.onRightPressed: moveSelection(1)
-    Keys.onUpPressed: moveSelection(-columns)
-    Keys.onDownPressed: moveSelection(columns)
+    Keys.onUpPressed: moveRow(false)
+    Keys.onDownPressed: moveRow(true)
     Keys.onPressed: event => {
         if (!selectedClip)
             return;
@@ -204,11 +213,11 @@ FocusScope {
                                     entry: modelData
                                     selected: modelData.path === page.selectedPath
                                     onClicked: {
-                                        page.selectedPath = modelData.path;
+                                        page.select(modelData.path);
                                         page.forceActiveFocus();
                                     }
                                     onPlayRequested: {
-                                        page.selectedPath = modelData.path;
+                                        page.select(modelData.path);
                                         page.playRequested(modelData);
                                     }
                                 }
@@ -254,7 +263,6 @@ FocusScope {
             visible: page.selectedClip !== null
             entry: page.selectedClip
             onPlayRequested: page.playRequested(page.selectedClip)
-            onTrimRequested: path => library.trim(path)
             onCopyRequested: path => library.copyFile(path)
             onShowRequested: path => library.showInFolder(path)
             onRenameRequested: (path, name) => page.renameSelected(path, name)

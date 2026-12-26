@@ -29,19 +29,25 @@ pub fn home_trash(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Op
 /// # Errors
 /// Any I/O error; the file stays where it was then.
 pub fn trash_file(file: &Path, home_trash: &Path, now: LocalDateTime) -> io::Result<PathBuf> {
-    let device = fs::symlink_metadata(file)?.dev();
-    let home_device = home_trash
-        .ancestors()
-        .find_map(|dir| fs::metadata(dir).ok())
-        .map(|m| m.dev());
+    trash_on(file, home_trash, now, &|path| Ok(fs::metadata(path)?.dev()))
+}
+
+/// [`trash_file`] with the lookup of a folder's device, which tests replace.
+fn trash_on(
+    file: &Path,
+    home_trash: &Path,
+    now: LocalDateTime,
+    device_of: &dyn Fn(&Path) -> io::Result<u64>,
+) -> io::Result<PathBuf> {
+    fs::symlink_metadata(file)?; // nothing is created for a missing file
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    // A file is on its folder's file system, also if it is a link elsewhere.
+    let device = device_of(file.parent().ok_or_else(invalid)?)?;
+    let home_device = home_trash.ancestors().find_map(|dir| device_of(dir).ok());
     let (trash, info_path) = if home_device == Some(device) {
         (home_trash.to_path_buf(), file.to_path_buf())
     } else {
-        let top = mount_point(file)?;
-        let relative = file
-            .strip_prefix(&top)
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?
-            .to_path_buf();
+        let (top, relative) = place_on_disk(file, device, device_of)?;
         (
             topdir_trash(&top, fs::metadata("/proc/self")?.uid()),
             relative,
@@ -52,12 +58,11 @@ pub fn trash_file(file: &Path, home_trash: &Path, now: LocalDateTime) -> io::Res
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(dir)?;
+            .create(dir)
+            .map_err(|e| in_folder(dir, &e))?;
     }
 
-    let name = file
-        .file_name()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let name = file.file_name().ok_or_else(invalid)?;
     let contents = trash_info(&info_path, now);
     for candidate in candidates(Path::new(name)) {
         let info_file = info.join(format!("{}.trashinfo", candidate.display()));
@@ -73,6 +78,7 @@ pub fn trash_file(file: &Path, home_trash: &Path, now: LocalDateTime) -> io::Res
                 } else {
                     Some(
                         io::Write::write_all(&mut f, contents.as_bytes())
+                            .map_err(|e| in_folder(&info, &e))
                             .and_then(|()| fs::rename(file, &target)),
                     )
                 };
@@ -89,10 +95,16 @@ pub fn trash_file(file: &Path, home_trash: &Path, now: LocalDateTime) -> io::Res
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+            Err(e) => return Err(in_folder(&info, &e)),
         }
     }
     unreachable!("candidates never ends")
+}
+
+/// `e` with the folder it is about: the user may not know where a disk's
+/// trash is.
+fn in_folder(folder: &Path, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", folder.display()))
 }
 
 /// `a.mp4`, `a (2).mp4`, `a (3).mp4`, …
@@ -138,18 +150,27 @@ fn topdir_trash(topdir: &Path, uid: u32) -> PathBuf {
     }
 }
 
-/// The mount point of the file system `path` is on: its highest ancestor on
-/// the same device.
-fn mount_point(path: &Path) -> io::Result<PathBuf> {
-    let device = fs::symlink_metadata(path)?.dev();
-    let mut top = path.to_path_buf();
-    for dir in path.ancestors().skip(1) {
-        if dir.as_os_str().is_empty() || fs::metadata(dir)?.dev() != device {
+/// The mount point of the file system `file` is on, and `file`'s path relative
+/// to it: the highest folder above `file` that is still on `device`. Links on
+/// the way to `file` are resolved first, or the walk would end at the link;
+/// `file` itself may be a link and is not followed.
+fn place_on_disk(
+    file: &Path,
+    device: u64,
+    device_of: &dyn Fn(&Path) -> io::Result<u64>,
+) -> io::Result<(PathBuf, PathBuf)> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let folder = fs::canonicalize(file.parent().ok_or_else(invalid)?)?;
+    let real = folder.join(file.file_name().ok_or_else(invalid)?);
+    let mut top = folder.as_path();
+    for dir in folder.ancestors() {
+        if device_of(dir)? != device {
             break;
         }
-        top = dir.to_path_buf();
+        top = dir;
     }
-    Ok(top)
+    let relative = real.strip_prefix(top).map_err(|_| invalid())?.to_path_buf();
+    Ok((top.to_path_buf(), relative))
 }
 
 #[cfg(test)]
@@ -308,16 +329,106 @@ mod tests {
     }
 
     #[test]
-    fn mount_point_is_the_highest_ancestor_on_the_same_device() {
+    fn the_mount_point_is_the_highest_ancestor_on_the_same_device() {
         let dir = TempDir::new();
         let file = dir.0.join("a.mp4");
         fs::write(&file, "").unwrap();
-        let top = mount_point(&file).unwrap();
-        let dev = fs::metadata(&file).unwrap().dev();
-        assert_eq!(fs::metadata(&top).unwrap().dev(), dev);
-        assert!(file.starts_with(&top));
+        let device_of = |path: &Path| Ok(fs::metadata(path)?.dev());
+        let dev = device_of(&file).unwrap();
+        let (top, relative) = place_on_disk(&file, dev, &device_of).unwrap();
+        assert_eq!(device_of(&top).unwrap(), dev);
+        assert_eq!(top.join(relative), fs::canonicalize(&file).unwrap());
         if let Some(parent) = top.parent() {
-            assert_ne!(fs::metadata(parent).unwrap().dev(), dev);
+            assert_ne!(device_of(parent).unwrap(), dev);
         }
+    }
+
+    /// A home folder and, as if mounted there, a second disk with a clip in
+    /// `Videos/Clips`. The device lookup follows links, as `stat` does.
+    fn home_and_disk() -> (TempDir, PathBuf, PathBuf, impl Fn(&Path) -> io::Result<u64>) {
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        let (home, disk) = (root.join("home"), root.join("mnt/disk"));
+        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(disk.join("Videos/Clips")).unwrap();
+        fs::write(disk.join("Videos/Clips/a.mp4"), "").unwrap();
+        let mounted = disk.clone();
+        let device_of =
+            move |path: &Path| Ok(u64::from(fs::canonicalize(path)?.starts_with(&mounted)));
+        (dir, home, disk, device_of)
+    }
+
+    #[test]
+    fn a_linked_clip_folder_leads_to_the_real_mount_point() {
+        let (_dir, home, disk, device_of) = home_and_disk();
+        std::os::unix::fs::symlink(disk.join("Videos/Clips"), home.join("Clips")).unwrap();
+        // The link can also be further up.
+        std::os::unix::fs::symlink(disk.join("Videos"), home.join("Videos")).unwrap();
+        for clip in ["Clips/a.mp4", "Videos/Clips/a.mp4"] {
+            // The info's `Path` is relative to the mount point, so restoring
+            // puts the clip back into the real folder.
+            assert_eq!(
+                place_on_disk(&home.join(clip), 1, &device_of).unwrap(),
+                (disk.clone(), PathBuf::from("Videos/Clips/a.mp4")),
+                "{clip}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clip_on_another_disk_goes_to_the_trash_of_that_disk() {
+        let (_dir, home, disk, device_of) = home_and_disk();
+        std::os::unix::fs::symlink(disk.join("Videos/Clips"), home.join("Clips")).unwrap();
+        let home_trash = home.join("Trash");
+        let trashed = trash_on(&home.join("Clips/a.mp4"), &home_trash, NOW, &device_of).unwrap();
+
+        let trash = topdir_trash(&disk, fs::metadata("/proc/self").unwrap().uid());
+        assert_eq!(trashed, trash.join("files/a.mp4"));
+        assert!(trashed.exists());
+        // Relative to the disk, so it holds wherever the disk is mounted.
+        assert_eq!(
+            fs::read_to_string(trash.join("info/a.mp4.trashinfo")).unwrap(),
+            trash_info(Path::new("Videos/Clips/a.mp4"), NOW)
+        );
+        assert!(!home_trash.exists());
+    }
+
+    #[test]
+    fn a_trash_that_cannot_be_written_is_named_in_the_error() {
+        let dir = TempDir::new();
+        let clip = dir.0.join("a.mp4");
+        fs::write(&clip, "").unwrap();
+        // Files in the way: unlike missing permissions, they stop root too.
+        let in_the_way = dir.0.join("file");
+        fs::write(&in_the_way, "").unwrap();
+        let e = trash_file(&clip, &in_the_way, NOW).unwrap_err();
+        let files = in_the_way.join("files");
+        assert!(
+            e.to_string().starts_with(&format!("{}: ", files.display())),
+            "{e}"
+        );
+
+        // The info file's name gets too long.
+        let trash = dir.0.join("Trash");
+        let long = dir.0.join(format!("{}.mp4", "a".repeat(250)));
+        fs::write(&long, "").unwrap();
+        let e = trash_file(&long, &trash, NOW).unwrap_err();
+        let info = trash.join("info");
+        assert!(
+            e.to_string().starts_with(&format!("{}: ", info.display())),
+            "{e}"
+        );
+        assert!(clip.exists() && long.exists());
+    }
+
+    #[test]
+    fn a_clip_that_is_a_link_is_trashed_itself() {
+        let (_dir, home, disk, device_of) = home_and_disk();
+        fs::write(home.join("real.mp4"), "").unwrap();
+        std::os::unix::fs::symlink(home.join("real.mp4"), disk.join("link.mp4")).unwrap();
+        assert_eq!(
+            place_on_disk(&disk.join("link.mp4"), 1, &device_of).unwrap(),
+            (disk, PathBuf::from("link.mp4"))
+        );
     }
 }
