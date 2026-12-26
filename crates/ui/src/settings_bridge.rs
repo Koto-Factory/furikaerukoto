@@ -17,7 +17,8 @@ use cxx_qt_lib::QString;
 
 use furikaerukoto_core::autostart;
 
-use crate::autostart_file::{installed_program, read, turn_off, turn_on};
+use crate::autostart_file::{read, turn_off, turn_on};
+use crate::program::current_program;
 use crate::scan::watch_target;
 
 #[cxx_qt::bridge]
@@ -108,7 +109,7 @@ impl qobject::Autostart {
             return;
         };
         let changed = if on {
-            std::env::current_exe().and_then(|exe| turn_on(&path, &installed_program(exe)))
+            current_program().and_then(|program| turn_on(&path, &program))
         } else {
             turn_off(&path)
         };

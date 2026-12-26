@@ -25,6 +25,7 @@ use cxx_qt_lib::QString;
 use crate::app_bus::{self, AppRequest, Claim};
 use crate::demo::Mode;
 use crate::launch::{self, Outcome};
+use crate::program::current_program;
 use crate::window_slot::{Action, Request, WindowSlot};
 
 #[cxx_qt::bridge]
@@ -411,7 +412,7 @@ impl qobject::AppHost {
         let action = self.as_mut().rust_mut().slot.handle(request);
         match action {
             Action::Spawn => {
-                let program = std::env::current_exe().map_or_else(
+                let program = current_program().map_or_else(
                     |_| "furikaerukoto-ui".to_owned(),
                     |p| p.to_string_lossy().into_owned(),
                 );
