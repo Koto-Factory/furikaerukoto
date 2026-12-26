@@ -18,6 +18,8 @@ GlassPanel {
     signal showRequested(string path)
     signal renameRequested(string path, string name)
     signal trashRequested(string path)
+    // Asks first (ADR 0030).
+    signal deleteRequested()
 
     // Edits the name in place; Enter renames, Esc cancels.
     function startEditing() {
@@ -160,20 +162,18 @@ GlassPanel {
                 fill: Theme.panel
                 onClicked: panel.showRequested(panel.entry.path)
             }
-            Controls.AbstractButton {
-                id: trashButton
+            RowLayout {
                 Layout.alignment: Qt.AlignHCenter
-                text: "move to trash"
-                hoverEnabled: true
-                activeFocusOnTab: true
-                onClicked: panel.trashRequested(panel.entry.path)
-                contentItem: Text {
-                    text: trashButton.text
-                    font.family: Theme.textFamily
-                    font.pixelSize: Theme.sizeLabel
-                    font.weight: Theme.weightBold
-                    font.underline: trashButton.visualFocus
-                    color: trashButton.hovered || trashButton.visualFocus ? Theme.danger : Theme.textMuted
+                spacing: Theme.panelPadding
+
+                TextButton {
+                    text: "move to trash"
+                    onClicked: panel.trashRequested(panel.entry.path)
+                }
+                TextButton {
+                    objectName: "deleteForever"
+                    text: "delete forever"
+                    onClicked: panel.deleteRequested()
                 }
             }
         }

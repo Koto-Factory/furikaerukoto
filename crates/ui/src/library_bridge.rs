@@ -23,7 +23,7 @@ use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QUrl, QVariant
 use furikaerukoto_core::config::Config;
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 
-use crate::clip_ops::rename_clip;
+use crate::clip_ops::{delete_clip, rename_clip};
 use crate::demo::{Mode, sample_clips};
 use crate::file_manager;
 use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
@@ -76,6 +76,11 @@ pub mod qobject {
         /// Moves the clip to the trash. `false` and `actionError` on failure.
         #[qinvokable]
         fn trash(self: Pin<&mut ClipLibrary>, path: &QString) -> bool;
+
+        /// Deletes the clip for good; the user has confirmed it (ADR 0030).
+        /// `false` and `actionError` on failure.
+        #[qinvokable]
+        fn delete_forever(self: Pin<&mut ClipLibrary>, path: &QString) -> bool;
 
         /// Opens the trim editor.
         #[qinvokable]
@@ -354,6 +359,20 @@ impl qobject::ClipLibrary {
             }
             Err(e) => {
                 self.set_action_error(&format!("cannot move to the trash: {e}"));
+                false
+            }
+        }
+    }
+
+    fn delete_forever(mut self: Pin<&mut Self>, path: &QString) -> bool {
+        match delete_clip(Path::new(&path.to_string())) {
+            Ok(()) => {
+                self.as_mut().set_action_error("");
+                self.refresh();
+                true
+            }
+            Err(e) => {
+                self.set_action_error(&format!("cannot delete: {e}"));
                 false
             }
         }

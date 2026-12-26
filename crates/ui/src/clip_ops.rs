@@ -1,5 +1,6 @@
 //! What the user does to a clip file (#69, ADR 0009): rename it, which is
-//! how a clip gets its name (ADR 0008). Moving to the trash is in `trash`.
+//! how a clip gets its name (ADR 0008), or delete it for good (ADR 0030).
+//! Moving to the trash is in `trash`.
 
 use std::fmt;
 use std::fs;
@@ -76,6 +77,15 @@ pub fn rename_clip(clip: &Path, name: &str) -> Result<PathBuf, RenameError> {
     }
 }
 
+/// Deletes the clip at `clip` for good. The caller has asked the user.
+///
+/// # Errors
+/// Any I/O error, also if `clip` is a folder or no longer there.
+pub fn delete_clip(clip: &Path) -> io::Result<()> {
+    // unlink(2) refuses folders, and removes a link, not its target.
+    fs::remove_file(clip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +125,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn deletes_only_that_clip() {
+        let dir = TempDir::new();
+        let clip = dir.file("a.mp4", "a");
+        dir.file("b.mp4", "b");
+        delete_clip(&clip).unwrap();
+        assert_eq!(dir.entries(), ["b.mp4"]);
+    }
+
+    #[test]
+    fn deleting_a_missing_clip_is_an_error() {
+        let dir = TempDir::new();
+        let e = delete_clip(&dir.0.join("gone.mp4")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn never_deletes_a_folder() {
+        let dir = TempDir::new();
+        let folder = dir.0.join("folder.mp4");
+        fs::create_dir(&folder).unwrap();
+        delete_clip(&folder).unwrap_err();
+        assert_eq!(dir.entries(), ["folder.mp4"]);
+    }
+
+    #[test]
+    fn deleting_a_link_keeps_its_target() {
+        let dir = TempDir::new();
+        let target = dir.file("a.mp4", "a");
+        let link = dir.0.join("link.mp4");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        delete_clip(&link).unwrap();
+        assert_eq!(dir.entries(), ["a.mp4"]);
     }
 
     #[test]

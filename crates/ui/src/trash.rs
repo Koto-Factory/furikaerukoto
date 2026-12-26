@@ -1,6 +1,6 @@
 //! "move to trash" (#69): the freedesktop.org Trash specification 1.0, so
 //! Dolphin, Nautilus and `gio trash --list` see and restore what the window
-//! trashed. Clips are never deleted outright (ADR 0008).
+//! trashed. Deleting for good is in `clip_ops` (ADR 0030).
 
 use std::ffi::OsString;
 use std::fs;
