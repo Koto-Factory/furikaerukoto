@@ -616,20 +616,107 @@ fn view<'a>(v: &'a DeValue<'_>) -> Value<'a> {
 mod tests {
     use super::*;
 
+    /// Every key of the file with its value in `c`. A new field doesn't
+    /// compile until it is listed, and a listed key must be in
+    /// [`FULL_DEFAULTS`] and [`EVERY_KEY`].
+    #[deny(unused_variables)]
+    fn keys(c: &Config) -> Vec<(&'static str, String)> {
+        let Config {
+            buffer:
+                BufferConfig {
+                    seconds,
+                    memory_cap_mb,
+                },
+            video:
+                VideoConfig {
+                    encoder,
+                    codec,
+                    resolution,
+                    framerate,
+                    bitrate_kbps,
+                },
+            audio:
+                AudioConfig {
+                    system,
+                    microphone,
+                    bluetooth_microphone,
+                    tracks,
+                },
+            clips: ClipsConfig { directory },
+            notifications:
+                NotificationsConfig {
+                    enabled: notifications,
+                },
+            popup: PopupConfig { enabled: popup },
+            wake_phrase:
+                WakePhraseConfig {
+                    enabled: wake_phrase,
+                    model,
+                },
+            appearance:
+                AppearanceConfig {
+                    color_scheme,
+                    background_pattern,
+                },
+        } = c;
+        let keys: &[(&'static str, &dyn fmt::Debug)] = &[
+            ("buffer.seconds", seconds),
+            ("buffer.memory_cap_mb", memory_cap_mb),
+            ("video.encoder", encoder),
+            ("video.codec", codec),
+            ("video.resolution", resolution),
+            ("video.framerate", framerate),
+            ("video.bitrate_kbps", bitrate_kbps),
+            ("audio.system", system),
+            ("audio.microphone", microphone),
+            ("audio.bluetooth_microphone", bluetooth_microphone),
+            ("audio.tracks", tracks),
+            ("clips.directory", directory),
+            ("notifications.enabled", notifications),
+            ("popup.enabled", popup),
+            ("wake_phrase.enabled", wake_phrase),
+            ("wake_phrase.model", model),
+            ("appearance.color_scheme", color_scheme),
+            ("appearance.background_pattern", background_pattern),
+        ];
+        keys.iter().map(|(k, v)| (*k, format!("{v:?}"))).collect()
+    }
+
     #[test]
     fn defaults_are_the_documented_ones() {
-        let c = Config::default();
-        assert_eq!(c.buffer.seconds, 60);
-        assert_eq!(c.buffer.memory_cap_mb, None);
-        assert_eq!(c.video.codec, Codec::Hevc);
-        assert_eq!(c.video.resolution, Resolution::Native);
-        assert_eq!(c.video.framerate, 60);
-        assert_eq!(c.video.bitrate_kbps, 5000);
-        assert!(c.audio.system);
-        assert!(c.audio.microphone);
-        assert!(!c.audio.bluetooth_microphone);
-        assert_eq!(c.audio.tracks, AudioTracks::Mixed);
-        assert_eq!(c.clips.directory, None);
+        assert_eq!(
+            Config::default(),
+            Config {
+                buffer: BufferConfig {
+                    seconds: 60,
+                    memory_cap_mb: None,
+                },
+                video: VideoConfig {
+                    encoder: EncoderKind::Gpu,
+                    codec: Codec::Hevc,
+                    resolution: Resolution::Native,
+                    framerate: 60,
+                    bitrate_kbps: 5000,
+                },
+                audio: AudioConfig {
+                    system: true,
+                    microphone: true,
+                    bluetooth_microphone: false,
+                    tracks: AudioTracks::Mixed,
+                },
+                clips: ClipsConfig { directory: None },
+                notifications: NotificationsConfig { enabled: true },
+                popup: PopupConfig { enabled: true },
+                wake_phrase: WakePhraseConfig {
+                    enabled: false,
+                    model: Phrase::HeyJarvis,
+                },
+                appearance: AppearanceConfig {
+                    color_scheme: ColorScheme::Indigo,
+                    background_pattern: true,
+                },
+            }
+        );
     }
 
     #[test]
@@ -931,83 +1018,6 @@ mod tests {
     }
 
     #[test]
-    fn set_every_key() {
-        let mut c = Config::default();
-        let set = |c: &mut Config, t, k, v| c.set(t, k, v).unwrap();
-        set(&mut c, "buffer", "seconds", Value::Integer(Some(30)));
-        set(&mut c, "buffer", "memory_cap_mb", Value::Integer(Some(500)));
-        set(&mut c, "video", "encoder", Value::String("software"));
-        set(&mut c, "video", "codec", Value::String("h264"));
-        set(&mut c, "video", "resolution", Value::String("1280x720"));
-        set(&mut c, "video", "framerate", Value::Integer(Some(30)));
-        set(&mut c, "video", "bitrate_kbps", Value::Integer(Some(8000)));
-        set(&mut c, "audio", "system", Value::Boolean(false));
-        set(&mut c, "audio", "microphone", Value::Boolean(false));
-        set(
-            &mut c,
-            "audio",
-            "bluetooth_microphone",
-            Value::Boolean(true),
-        );
-        set(&mut c, "audio", "tracks", Value::String("separate"));
-        set(&mut c, "clips", "directory", Value::String("/clips"));
-        set(&mut c, "notifications", "enabled", Value::Boolean(false));
-        set(&mut c, "popup", "enabled", Value::Boolean(false));
-        set(&mut c, "wake_phrase", "enabled", Value::Boolean(true));
-        set(
-            &mut c,
-            "wake_phrase",
-            "model",
-            Value::String("hey_clip_that"),
-        );
-        set(&mut c, "appearance", "color_scheme", Value::String("mono"));
-        set(
-            &mut c,
-            "appearance",
-            "background_pattern",
-            Value::Boolean(false),
-        );
-        assert_eq!(
-            c,
-            Config {
-                buffer: BufferConfig {
-                    seconds: 30,
-                    memory_cap_mb: Some(500)
-                },
-                video: VideoConfig {
-                    encoder: EncoderKind::Software,
-                    codec: Codec::H264,
-                    resolution: Resolution::Scaled {
-                        width: 1280,
-                        height: 720
-                    },
-                    framerate: 30,
-                    bitrate_kbps: 8000
-                },
-                audio: AudioConfig {
-                    system: false,
-                    microphone: false,
-                    bluetooth_microphone: true,
-                    tracks: AudioTracks::Separate
-                },
-                clips: ClipsConfig {
-                    directory: Some(PathBuf::from("/clips"))
-                },
-                notifications: NotificationsConfig { enabled: false },
-                popup: PopupConfig { enabled: false },
-                wake_phrase: WakePhraseConfig {
-                    enabled: true,
-                    model: Phrase::HeyClipThat
-                },
-                appearance: AppearanceConfig {
-                    color_scheme: ColorScheme::Mono,
-                    background_pattern: false,
-                },
-            }
-        );
-    }
-
-    #[test]
     fn set_applies_ranges() {
         let mut c = Config::default();
         let int = |n| Value::Integer(Some(n));
@@ -1057,6 +1067,50 @@ tracks = "mixed"
 
 [clips]
 # directory = "/home/you/Videos/Clips"
+
+[notifications]
+enabled = true
+
+[popup]
+enabled = true
+
+[wake_phrase]
+enabled = false
+model = "hey_jarvis"
+
+[appearance]
+color_scheme = "indigo"
+background_pattern = true
+"#;
+
+    /// Every key at another value than its default.
+    const EVERY_KEY: &str = r#"
+[buffer]
+seconds = 30
+memory_cap_mb = 500
+[video]
+encoder = "software"
+codec = "h264"
+resolution = "1280x720"
+framerate = 30
+bitrate_kbps = 8_000
+[audio]
+system = false
+microphone = false
+bluetooth_microphone = true
+tracks = "separate"
+[clips]
+directory = "/clips"
+[notifications]
+enabled = false
+[popup]
+enabled = false
+[wake_phrase]
+enabled = true
+model = "hey_clip_that"
+[appearance]
+color_scheme = "mono"
+background_pattern = false
 "#;
 
     fn err(text: &str) -> ConfigError {
@@ -1075,6 +1129,24 @@ tracks = "mixed"
     }
 
     #[test]
+    fn full_file_has_every_key() {
+        // Keys without a default are commented out.
+        let text = FULL_DEFAULTS.replace("\n# ", "\n");
+        let root = DeTable::parse(&text).unwrap();
+        let mut in_file = Vec::new();
+        for (table, entries) in in_file_order(root.get_ref()) {
+            let DeValue::Table(entries) = entries.get_ref() else {
+                panic!("{table:?} is not a table");
+            };
+            for (key, _) in in_file_order(entries) {
+                in_file.push(format!("{}.{}", table.get_ref(), key.get_ref()));
+            }
+        }
+        let known: Vec<_> = keys(&Config::default()).iter().map(|k| k.0).collect();
+        assert_eq!(in_file, known);
+    }
+
+    #[test]
     fn partial_file_keeps_other_defaults() {
         let c = Config::from_toml("[video]\nframerate = 30\n").unwrap();
         let mut want = Config::default();
@@ -1084,49 +1156,48 @@ tracks = "mixed"
 
     #[test]
     fn every_key_parses() {
-        let text = r#"
-[buffer]
-seconds = 120
-memory_cap_mb = 1024
-[video]
-encoder = "software"
-codec = "h264"
-resolution = "2560x1440"
-framerate = 144
-bitrate_kbps = 60_000
-[audio]
-system = false
-microphone = true
-bluetooth_microphone = true
-tracks = "separate"
-[clips]
-directory = "/home/d/Clips"
-[notifications]
-enabled = false
-[popup]
-enabled = false
-"#;
-        let c = Config::from_toml(text).unwrap();
-        assert_eq!(c.buffer.seconds, 120);
-        assert_eq!(c.buffer.memory_cap_mb, Some(1024));
-        assert_eq!(c.video.encoder, EncoderKind::Software);
-        assert_eq!(c.video.codec, Codec::H264);
+        let c = Config::from_toml(EVERY_KEY).unwrap();
         assert_eq!(
-            c.video.resolution,
-            Resolution::Scaled {
-                width: 2560,
-                height: 1440
+            c,
+            Config {
+                buffer: BufferConfig {
+                    seconds: 30,
+                    memory_cap_mb: Some(500)
+                },
+                video: VideoConfig {
+                    encoder: EncoderKind::Software,
+                    codec: Codec::H264,
+                    resolution: Resolution::Scaled {
+                        width: 1280,
+                        height: 720
+                    },
+                    framerate: 30,
+                    bitrate_kbps: 8000
+                },
+                audio: AudioConfig {
+                    system: false,
+                    microphone: false,
+                    bluetooth_microphone: true,
+                    tracks: AudioTracks::Separate
+                },
+                clips: ClipsConfig {
+                    directory: Some(PathBuf::from("/clips"))
+                },
+                notifications: NotificationsConfig { enabled: false },
+                popup: PopupConfig { enabled: false },
+                wake_phrase: WakePhraseConfig {
+                    enabled: true,
+                    model: Phrase::HeyClipThat
+                },
+                appearance: AppearanceConfig {
+                    color_scheme: ColorScheme::Mono,
+                    background_pattern: false,
+                },
             }
         );
-        assert_eq!(c.video.framerate, 144);
-        assert_eq!(c.video.bitrate_kbps, 60_000);
-        assert!(!c.audio.system);
-        assert!(c.audio.microphone);
-        assert!(c.audio.bluetooth_microphone);
-        assert_eq!(c.audio.tracks, AudioTracks::Separate);
-        assert_eq!(c.clips.directory, Some(PathBuf::from("/home/d/Clips")));
-        assert!(!c.notifications.enabled);
-        assert!(!c.popup.enabled);
+        for ((key, value), (_, default)) in keys(&c).iter().zip(keys(&Config::default())) {
+            assert_ne!(*value, default, "{key} is not in EVERY_KEY");
+        }
     }
 
     #[test]

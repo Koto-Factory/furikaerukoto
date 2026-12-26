@@ -82,9 +82,7 @@ mod tests {
 
     #[test]
     fn asks_the_file_manager_to_show_the_clip() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let (send, calls) = mpsc::channel();
         let _fm = zbus::block_on(
             zbus::connection::Builder::address(bus.address.as_str())
@@ -103,9 +101,7 @@ mod tests {
 
     #[test]
     fn without_a_file_manager_it_is_an_error() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let conn = bus.connect();
         assert!(zbus::block_on(show_item(&conn, Path::new("/c/a.mp4"))).is_err());
     }

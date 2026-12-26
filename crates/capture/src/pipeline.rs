@@ -925,6 +925,9 @@ mod tests {
         assert_eq!(mixer.sink_pads().len(), 2);
         assert!(mixer.sink_pads().iter().all(gst::Pad::is_linked));
         assert!(mixer.property::<bool>("force-live"));
+        // While a source stalls the mix is this late, and a clip saved then
+        // has its sound end this early.
+        assert!(mixer.property::<u64>("latency") < 500_000_000);
     }
 
     #[test]

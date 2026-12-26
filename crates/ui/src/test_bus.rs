@@ -21,19 +21,18 @@ pub struct PrivateBus {
 
 impl PrivateBus {
     /// A private bus whose service directory activates `fyi.yoroi.Furikaerukoto`
-    /// by touching `activated` in its directory, or `None` without
-    /// `dbus-daemon`.
-    pub fn start() -> Option<Self> {
+    /// by touching `activated` in its directory.
+    pub fn start() -> Self {
         Self::start_with("")
     }
 
     /// A bus that refuses every match rule, so nothing can be followed on it.
-    pub fn without_match_rules() -> Option<Self> {
+    pub fn without_match_rules() -> Self {
         Self::start_with(r#"<limit name="max_match_rules_per_connection">0</limit>"#)
     }
 
     /// [`Self::start`] with `extra` in the bus's configuration.
-    fn start_with(extra: &str) -> Option<Self> {
+    fn start_with(extra: &str) -> Self {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "furikaerukoto-ui-test-bus-{}-{}",
@@ -85,9 +84,8 @@ impl PrivateBus {
         {
             Ok(child) => child,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("dbus-daemon not found: skipping (install the `dbus` package)");
                 let _ = std::fs::remove_dir_all(&dir);
-                return None;
+                panic!("dbus-daemon not found: install the `dbus` package");
             }
             Err(e) => panic!("cannot start dbus-daemon: {e}"),
         };
@@ -97,11 +95,11 @@ impl PrivateBus {
             .expect("read bus address");
         let address = line.trim().to_owned();
         assert!(!address.is_empty(), "dbus-daemon printed no address");
-        Some(Self {
+        Self {
             child,
             dir,
             address,
-        })
+        }
     }
 
     pub fn activated(&self) -> PathBuf {
