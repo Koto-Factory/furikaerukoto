@@ -26,7 +26,7 @@ use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 use crate::clip_ops::{delete_clip, rename_clip};
 use crate::demo::{Mode, sample_clips};
 use crate::file_manager;
-use crate::library::{ClipCard, ClipInfo, DayGroup, library_view};
+use crate::library::{ClipCard, ClipInfo, DayGroup, clip_in_next_row, column_of, library_view};
 use crate::model::Event;
 use crate::scan::{Scan, scan, watch_target};
 use crate::thumbs::{self, cache_file, frame_at_ms, prune};
@@ -55,6 +55,22 @@ pub mod qobject {
         /// Reads the clips again (and the date, for the headings).
         #[qinvokable]
         fn refresh(self: Pin<&mut ClipLibrary>);
+
+        /// The column of the clip in a grid of `columns`; -1 if it is not
+        /// listed.
+        #[qinvokable]
+        fn column_of(self: &ClipLibrary, path: &QString, columns: i32) -> i32;
+
+        /// The clip Up or Down selects from the one at `path`: in `column`
+        /// of the next row, or that row's last. Empty without clips.
+        #[qinvokable]
+        fn clip_in_next_row(
+            self: &ClipLibrary,
+            path: &QString,
+            columns: i32,
+            column: i32,
+            down: bool,
+        ) -> QString;
 
         /// Opens the clip in the default player.
         #[qinvokable]
@@ -115,6 +131,8 @@ pub struct ClipLibraryRust {
     generation: u64,
     /// The clips shown.
     clips: Vec<ClipInfo>,
+    /// The same clips by day, as published in `groups`.
+    days: Vec<DayGroup>,
     /// Clip path → its finished thumbnail.
     thumbnails: HashMap<String, PathBuf>,
     /// Thumbnails already handed to the thumbnailer (made or failed): each
@@ -283,15 +301,30 @@ impl qobject::ClipLibrary {
 
     /// Publishes the clips and thumbnails held to QML.
     fn render(mut self: Pin<&mut Self>) {
-        let view = library_view(&self.rust().clips, today());
+        let days = library_view(&self.rust().clips, today());
         let count = i32::try_from(self.rust().clips.len()).unwrap_or(i32::MAX);
-        let groups = groups_variant(&view, &self.rust().thumbnails);
+        let groups = groups_variant(&days, &self.rust().thumbnails);
+        self.as_mut().rust_mut().days = days;
         self.as_mut().rust_mut().groups = groups;
         self.as_mut().groups_changed();
         if self.rust().count != count {
             self.as_mut().rust_mut().count = count;
             self.as_mut().count_changed();
         }
+    }
+
+    fn column_of(&self, path: &QString, columns: i32) -> i32 {
+        let columns = usize::try_from(columns).unwrap_or(0);
+        column_of(&self.rust().days, columns, &path.to_string())
+            .and_then(|column| i32::try_from(column).ok())
+            .unwrap_or(-1)
+    }
+
+    fn clip_in_next_row(&self, path: &QString, columns: i32, column: i32, down: bool) -> QString {
+        let columns = usize::try_from(columns).unwrap_or(0);
+        let column = usize::try_from(column).unwrap_or(0);
+        clip_in_next_row(&self.rust().days, columns, &path.to_string(), column, down)
+            .map_or_else(QString::default, QString::from)
     }
 
     /// Opens the clip in the default player (ADR 0027).

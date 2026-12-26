@@ -38,6 +38,12 @@ FocusScope {
     readonly property int columns: Math.max(1,
         Math.floor((scroller.width + Theme.gridGap) / (Theme.cardWidth + Theme.gridGap)))
 
+    // The column Up and Down stay in, also past a shorter row; -1: that of the
+    // selected clip. Any other way to select a clip or lay out the grid ends it.
+    property int keptColumn: -1
+    onSelectedPathChanged: keptColumn = -1
+    onColumnsChanged: keptColumn = -1
+
     onActiveChanged: if (active) { library.refresh(); forceActiveFocus(); }
     onFlatChanged: if (selectedClip === null) selectedPath = flat.length > 0 ? flat[0].path : ""
 
@@ -64,10 +70,16 @@ FocusScope {
         selectedPath = flat[i].path;
     }
 
+    function moveRow(down) {
+        const column = keptColumn < 0 ? library.columnOf(selectedPath, columns) : keptColumn;
+        selectedPath = library.clipInNextRow(selectedPath, columns, column, down);
+        keptColumn = column;
+    }
+
     Keys.onLeftPressed: moveSelection(-1)
     Keys.onRightPressed: moveSelection(1)
-    Keys.onUpPressed: moveSelection(-columns)
-    Keys.onDownPressed: moveSelection(columns)
+    Keys.onUpPressed: moveRow(false)
+    Keys.onDownPressed: moveRow(true)
     Keys.onPressed: event => {
         if (!selectedClip)
             return;
