@@ -37,11 +37,7 @@ pub fn trash_file(file: &Path, home_trash: &Path, now: LocalDateTime) -> io::Res
     let (trash, info_path) = if home_device == Some(device) {
         (home_trash.to_path_buf(), file.to_path_buf())
     } else {
-        let top = mount_point(file)?;
-        let relative = file
-            .strip_prefix(&top)
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?
-            .to_path_buf();
+        let (top, relative) = place_on_disk(file, device, &|dir| Ok(fs::metadata(dir)?.dev()))?;
         (
             topdir_trash(&top, fs::metadata("/proc/self")?.uid()),
             relative,
@@ -138,18 +134,27 @@ fn topdir_trash(topdir: &Path, uid: u32) -> PathBuf {
     }
 }
 
-/// The mount point of the file system `path` is on: its highest ancestor on
-/// the same device.
-fn mount_point(path: &Path) -> io::Result<PathBuf> {
-    let device = fs::symlink_metadata(path)?.dev();
-    let mut top = path.to_path_buf();
-    for dir in path.ancestors().skip(1) {
-        if dir.as_os_str().is_empty() || fs::metadata(dir)?.dev() != device {
+/// The mount point of the file system `file` is on, and `file`'s path relative
+/// to it: the highest folder above `file` that is still on `device`. Links on
+/// the way to `file` are resolved first, or the walk would end at the link;
+/// `file` itself may be a link and is not followed.
+fn place_on_disk(
+    file: &Path,
+    device: u64,
+    device_of: &dyn Fn(&Path) -> io::Result<u64>,
+) -> io::Result<(PathBuf, PathBuf)> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let folder = fs::canonicalize(file.parent().ok_or_else(invalid)?)?;
+    let real = folder.join(file.file_name().ok_or_else(invalid)?);
+    let mut top = folder.as_path();
+    for dir in folder.ancestors() {
+        if device_of(dir)? != device {
             break;
         }
-        top = dir.to_path_buf();
+        top = dir;
     }
-    Ok(top)
+    let relative = real.strip_prefix(top).map_err(|_| invalid())?.to_path_buf();
+    Ok((top.to_path_buf(), relative))
 }
 
 #[cfg(test)]
@@ -308,16 +313,60 @@ mod tests {
     }
 
     #[test]
-    fn mount_point_is_the_highest_ancestor_on_the_same_device() {
+    fn the_mount_point_is_the_highest_ancestor_on_the_same_device() {
         let dir = TempDir::new();
         let file = dir.0.join("a.mp4");
         fs::write(&file, "").unwrap();
-        let top = mount_point(&file).unwrap();
-        let dev = fs::metadata(&file).unwrap().dev();
-        assert_eq!(fs::metadata(&top).unwrap().dev(), dev);
-        assert!(file.starts_with(&top));
+        let device_of = |path: &Path| Ok(fs::metadata(path)?.dev());
+        let dev = device_of(&file).unwrap();
+        let (top, relative) = place_on_disk(&file, dev, &device_of).unwrap();
+        assert_eq!(device_of(&top).unwrap(), dev);
+        assert_eq!(top.join(relative), fs::canonicalize(&file).unwrap());
         if let Some(parent) = top.parent() {
-            assert_ne!(fs::metadata(parent).unwrap().dev(), dev);
+            assert_ne!(device_of(parent).unwrap(), dev);
         }
+    }
+
+    /// A home folder and, as if mounted there, a second disk with a clip in
+    /// `Videos/Clips`. The device lookup follows links, as `stat` does.
+    fn home_and_disk() -> (TempDir, PathBuf, PathBuf, impl Fn(&Path) -> io::Result<u64>) {
+        let dir = TempDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        let (home, disk) = (root.join("home"), root.join("mnt/disk"));
+        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(disk.join("Videos/Clips")).unwrap();
+        fs::write(disk.join("Videos/Clips/a.mp4"), "").unwrap();
+        let mounted = disk.clone();
+        let device_of =
+            move |path: &Path| Ok(u64::from(fs::canonicalize(path)?.starts_with(&mounted)));
+        (dir, home, disk, device_of)
+    }
+
+    #[test]
+    fn a_linked_clip_folder_leads_to_the_real_mount_point() {
+        let (_dir, home, disk, device_of) = home_and_disk();
+        std::os::unix::fs::symlink(disk.join("Videos/Clips"), home.join("Clips")).unwrap();
+        // The link can also be further up.
+        std::os::unix::fs::symlink(disk.join("Videos"), home.join("Videos")).unwrap();
+        for clip in ["Clips/a.mp4", "Videos/Clips/a.mp4"] {
+            // The info's `Path` is relative to the mount point, so restoring
+            // puts the clip back into the real folder.
+            assert_eq!(
+                place_on_disk(&home.join(clip), 1, &device_of).unwrap(),
+                (disk.clone(), PathBuf::from("Videos/Clips/a.mp4")),
+                "{clip}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clip_that_is_a_link_is_trashed_itself() {
+        let (_dir, home, disk, device_of) = home_and_disk();
+        fs::write(home.join("real.mp4"), "").unwrap();
+        std::os::unix::fs::symlink(home.join("real.mp4"), disk.join("link.mp4")).unwrap();
+        assert_eq!(
+            place_on_disk(&disk.join("link.mp4"), 1, &device_of).unwrap(),
+            (disk, PathBuf::from("link.mp4"))
+        );
     }
 }
