@@ -28,19 +28,21 @@ use zbus::wire::{OwnedObjectPath, Variant};
 const PORTAL: &str = "/org/freedesktop/portal/desktop";
 type Options = HashMap<String, zbus::OwnedVariant>;
 
-/// Set in the process of its own.
+/// Set in the process of its own; the address of the private bus, if it has
+/// one.
 const OWN_PROCESS: &str = "FURIKAERUKOTO_TEST_OWN_PROCESS";
 
 fn is_own_process() -> bool {
     std::env::var_os(OWN_PROCESS).is_some()
 }
 
-/// The test `name` alone, in a process of its own.
-fn own_process(name: &str) -> Command {
-    let mut test = Command::new(std::env::current_exe().unwrap());
-    test.args([name, "--exact", "--nocapture", "--test-threads=1"])
-        .env(OWN_PROCESS, "1");
-    test
+/// `test` alone, in a process of its own.
+fn own_process(test: impl Fn(), bus: &str) -> Command {
+    let (_, name) = std::any::type_name_of_val(&test).split_once("::").unwrap();
+    let mut own = Command::new(std::env::current_exe().unwrap());
+    own.args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(OWN_PROCESS, bus);
+    own
 }
 
 /// Fails if the test in `child` fails or hangs.
@@ -60,14 +62,14 @@ fn expect_success(mut child: Child) {
     assert!(status.success(), "{status}");
 }
 
-/// Runs `test`, the body of the test `name`, in a process of its own whose
-/// session bus has a fake portal.
-fn with_portal(name: &str, test: impl FnOnce(&FakePortal)) {
+/// Runs `body`, the body of `test`, in a process of its own whose session bus
+/// has a fake portal.
+fn with_portal(test: impl Fn(), body: impl FnOnce(&FakePortal)) {
     if is_own_process() {
-        return test(&FakePortal::serve());
+        return body(&FakePortal::serve());
     }
     let bus = PrivateBus::require();
-    let mut own = own_process(name);
+    let mut own = own_process(test, bus.address());
     own.env("DBUS_SESSION_BUS_ADDRESS", bus.address());
     expect_success(own.spawn().unwrap());
 }
@@ -82,12 +84,16 @@ struct FakePortal {
 }
 
 impl FakePortal {
-    /// Fails if the bus has a portal already, so never replaces a real one.
+    /// On the private bus only, whatever the session bus is, and never in the
+    /// place of another portal.
     fn serve() -> Self {
         let sessions = Sessions::default();
         let cast = ScreenCastPortal(Arc::clone(&sessions));
+        let bus = std::env::var(OWN_PROCESS).unwrap();
+        assert_eq!(std::env::var("DBUS_SESSION_BUS_ADDRESS"), Ok(bus.clone()));
         let conn = zbus::block_on(async {
-            zbus::connection::Builder::session()
+            zbus::connection::Builder::address(bus.as_str())
+                .replace_existing_names(false)
                 .name("org.freedesktop.portal.Desktop")
                 .serve_at(PORTAL, Registry)
                 .serve_at(PORTAL, cast)
@@ -211,7 +217,7 @@ impl Session {
 
 #[test]
 fn a_dropped_screen_cast_closes_its_session() {
-    with_portal("a_dropped_screen_cast_closes_its_session", |portal| {
+    with_portal(a_dropped_screen_cast_closes_its_session, |portal| {
         let kept = open_screencast(None).unwrap();
         let dropped = open_screencast(None).unwrap();
         assert_eq!(portal.open_sessions(), 2);
@@ -226,7 +232,7 @@ fn a_dropped_screen_cast_closes_its_session() {
 
 #[test]
 fn a_portal_that_hangs_or_is_gone_holds_nobody_up() {
-    let name = "a_portal_that_hangs_or_is_gone_holds_nobody_up";
+    let name = a_portal_that_hangs_or_is_gone_holds_nobody_up;
     with_portal(name, |portal| {
         let casts = [(); 4].map(|()| open_screencast(None).unwrap());
         let [dropped, closed, dropped_later, closed_later] = casts;
@@ -292,7 +298,7 @@ fn state(recorder: &CaptureRecorder) -> State {
 
 #[test]
 fn a_stop_closes_the_session() {
-    with_portal("a_stop_closes_the_session", |portal| {
+    with_portal(a_stop_closes_the_session, |portal| {
         let recorder = recording(portal, None);
         assert!(recorder.registered().is_some());
         recorder.stop();
@@ -308,7 +314,7 @@ fn a_stop_closes_the_session() {
 
 #[test]
 fn a_portal_that_hangs_does_not_hold_up_a_stop_or_the_exit() {
-    let name = "a_portal_that_hangs_does_not_hold_up_a_stop_or_the_exit";
+    let name = a_portal_that_hangs_does_not_hold_up_a_stop_or_the_exit;
     with_portal(name, |portal| {
         let paused = recording(portal, None);
         let hanging = portal.hang();
@@ -329,7 +335,7 @@ fn a_portal_that_hangs_does_not_hold_up_a_stop_or_the_exit() {
 
 #[test]
 fn a_capture_that_dies_closes_the_session() {
-    with_portal("a_capture_that_dies_closes_the_session", |portal| {
+    with_portal(a_capture_that_dies_closes_the_session, |portal| {
         let recorder = recording(portal, Some(30));
         let deadline = Instant::now() + Duration::from_secs(15);
         while state(&recorder) != State::Error {
@@ -343,7 +349,7 @@ fn a_capture_that_dies_closes_the_session() {
 /// ADR 0029: the old session stays until the new screen is picked.
 #[test]
 fn a_change_of_screen_closes_the_old_session_only() {
-    with_portal("a_change_of_screen_closes_the_old_session_only", |portal| {
+    with_portal(a_change_of_screen_closes_the_old_session_only, |portal| {
         let at_setup = Arc::new(Mutex::new(Vec::new()));
         let (seen, sessions) = (Arc::clone(&at_setup), Arc::clone(&portal.sessions));
         let recorder = CaptureRecorder::new(move || {
@@ -370,7 +376,7 @@ fn a_change_of_screen_closes_the_old_session_only() {
 
 #[test]
 fn a_screen_that_is_not_recorded_after_all_closes_its_session() {
-    let name = "a_screen_that_is_not_recorded_after_all_closes_its_session";
+    let name = a_screen_that_is_not_recorded_after_all_closes_its_session;
     with_portal(name, |portal| {
         // The change reads the setup before the picker and for the start.
         let calls = AtomicUsize::new(0);
@@ -418,11 +424,13 @@ const HANG_UP: &str = "hang up";
 #[test]
 fn a_panic_in_the_wake_phrase_setup_ends_in_error() {
     if !is_own_process() {
-        let mut own = own_process("a_panic_in_the_wake_phrase_setup_ends_in_error");
+        let mut own = own_process(a_panic_in_the_wake_phrase_setup_ends_in_error, "none");
         let mut child = own.stderr(Stdio::piped()).spawn().unwrap();
         let log = BufReader::new(child.stderr.take().unwrap());
-        assert!(log.lines().any(|line| line.unwrap() == HANG_UP));
-        return expect_success(child);
+        let hung_up = std::thread::spawn(move || log.lines().any(|line| line.unwrap() == HANG_UP));
+        expect_success(child);
+        assert!(hung_up.join().unwrap());
+        return;
     }
     let recorder = CaptureRecorder::new(|| {
         while writeln!(std::io::stderr(), "{HANG_UP}").is_ok() {

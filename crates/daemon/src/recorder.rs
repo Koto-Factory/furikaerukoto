@@ -126,7 +126,7 @@ pub fn pipeline_spec(config: &Config, video: VideoSource) -> PipelineSpec {
 /// Reads the setup for one start; an `Err` is the reason the start fails.
 type SetupFn = dyn Fn() -> Result<Setup, String> + Send + Sync;
 /// Runs after every successful start, with the portal registration (none
-/// with test sources).
+/// without a screen cast).
 type StartedFn = dyn Fn(Option<portal::Registered>) + Send + Sync;
 
 /// A screen the user picked (ADR 0029).
