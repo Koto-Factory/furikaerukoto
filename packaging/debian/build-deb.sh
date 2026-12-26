@@ -124,7 +124,7 @@ Recommends: $(join "${recommends[@]}")
 Suggests: $(join "${suggests[@]}")
 Section: video
 Priority: optional
-Homepage: https://github.com/Daniel-Fuerst/furikaerukoto
+Homepage: https://github.com/Koto-Factory/furikaerukoto
 Description: Instant replay for Wayland
  Keeps the last minute of your screen and audio in memory and saves it as a
  clip when you press a hotkey. Records through xdg-desktop-portal and
