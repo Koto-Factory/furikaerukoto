@@ -19,6 +19,7 @@ use cxx_qt_lib::QString;
 
 use furikaerukoto_core::locations::{config_path, load};
 
+use crate::blur_region::rounded_region;
 use crate::demo::sample_results;
 use crate::popup::{SaveResult, popup_view};
 use crate::popup_host::{Host, NameChange, save_result};
@@ -60,6 +61,28 @@ pub mod qobject {
         #[qinvokable]
         fn layer_shell_available(self: &SaveNotice) -> bool;
 
+        /// Whether the compositor blurs behind windows right now
+        /// (ADR 0026); the user can turn that off.
+        #[qinvokable]
+        fn blur_available(self: &SaveNotice) -> bool;
+
+        /// Blurs behind the window called `window` (its `objectName`), in
+        /// the shape of a rounded card of this size, scaled around its
+        /// centre. Shown with the window's next frame.
+        #[qinvokable]
+        fn blur_behind(
+            self: &SaveNotice,
+            window: &QString,
+            width: i32,
+            height: i32,
+            radius: i32,
+            scale: f64,
+        );
+
+        /// Removes the blur again; call it before the window hides.
+        #[qinvokable]
+        fn clear_blur(self: &SaveNotice);
+
         /// The config file or its folder changed: read `[popup]` again.
         #[qinvokable]
         fn config_changed(self: Pin<&mut SaveNotice>);
@@ -79,6 +102,13 @@ pub mod qobject {
         include!("furikaerukoto-ui/cpp/layer_shell.h");
         /// One Wayland registry roundtrip: is `zwlr_layer_shell_v1` there?
         fn compositor_has_layer_shell() -> bool;
+
+        include!("furikaerukoto-ui/cpp/background_blur.h");
+        /// Is `ext-background-effect-v1` there, with blur on?
+        fn compositor_blurs() -> bool;
+        /// Blurs behind the window in `rects` (x, y, width, height each).
+        fn set_background_blur(window: &QString, rects: &[i32]);
+        fn clear_background_blur();
     }
 
     impl cxx_qt::Threading for SaveNotice {}
@@ -160,6 +190,21 @@ impl qobject::SaveNotice {
     #[allow(clippy::unused_self)]
     fn layer_shell_available(&self) -> bool {
         qobject::compositor_has_layer_shell()
+    }
+
+    #[allow(clippy::unused_self)]
+    fn blur_available(&self) -> bool {
+        qobject::compositor_blurs()
+    }
+
+    #[allow(clippy::unused_self)]
+    fn blur_behind(&self, window: &QString, width: i32, height: i32, radius: i32, scale: f64) {
+        qobject::set_background_blur(window, &rounded_region(width, height, radius, scale));
+    }
+
+    #[allow(clippy::unused_self)]
+    fn clear_blur(&self) {
+        qobject::clear_background_blur();
     }
 
     /// Shows a save result, if the popup is on.

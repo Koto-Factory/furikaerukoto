@@ -11,6 +11,8 @@ import fyi.yoroi.Furikaerukoto
 
 Window {
     id: overlay
+    // How the blur finds this window.
+    objectName: "savePopup"
 
     required property SaveNotice notice
     readonly property alias toast: toast
@@ -37,6 +39,24 @@ Window {
         id: toast
         anchors.fill: parent
         notice: overlay.notice
-        onActiveChanged: overlay.visible = active
+        onActiveChanged: {
+            if (active)
+                blurred = overlay.notice.blurAvailable();
+            overlay.visible = active;
+        }
+        onOpacityChanged: overlay.updateBlur()
+        onScaleChanged: overlay.updateBlur()
     }
+
+    // The compositor cannot fade its blur (ADR 0026): it is there while the
+    // card is at least half opaque, in the card's current size.
+    function updateBlur() {
+        if (toast.blurred && visible && toast.opacity >= 0.5)
+            notice.blurBehind(objectName, width, height, Theme.radiusPanel, toast.scale);
+        else
+            notice.clearBlur();
+    }
+
+    // Also when the compositor closes the surface, e.g. with its monitor.
+    onVisibleChanged: updateBlur()
 }

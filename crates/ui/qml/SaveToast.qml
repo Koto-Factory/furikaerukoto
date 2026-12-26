@@ -14,6 +14,9 @@ Item {
     readonly property bool shown: state === "shown"
     // From arrival until the fade-out has finished.
     property bool active: false
+    // What lies behind is blurred; if not, the card is more opaque, so its
+    // text stays readable (ADR 0026).
+    property bool blurred: false
 
     // The popup has faded out.
     signal dismissed()
@@ -89,7 +92,7 @@ Item {
         id: card
         anchors.fill: parent
         radius: Theme.radiusPanel
-        color: Theme.panelGlass
+        color: toast.blurred ? Theme.panelGlass : Theme.panelNearSolid
         border.width: Theme.hairline
         border.color: Theme.glassBorderStrong
         layer.enabled: true

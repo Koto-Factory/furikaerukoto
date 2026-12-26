@@ -43,6 +43,14 @@ QtObject {
     readonly property color backgroundDot: "#1E1D2B"
     readonly property color panel: "#141C35"
     readonly property color panelGlass: Qt.rgba(20 / 255, 28 / 255, 53 / 255, 0.6)
+    // Glass without a blur behind it (ADR 0026).
+    readonly property color panelNearSolid: Qt.rgba(20 / 255, 28 / 255, 53 / 255, 0.92)
+    // The glass over the blurred dot grid. Blurred by the concept's 14 px,
+    // the grid is one even colour (ADR 0026): the background with the dots'
+    // share of its area mixed in.
+    readonly property real dotShare: Math.PI * dotRadius * dotRadius / (dotSpacing * dotSpacing)
+    readonly property color backgroundBlurred: Qt.tint(background, Qt.alpha(backgroundDot, dotShare))
+    readonly property color panelOverBlur: Qt.tint(backgroundBlurred, panelGlass)
     readonly property color glassBorder: Qt.rgba(237 / 255, 237 / 255, 237 / 255, 0.18)
     readonly property color glassBorderStrong: Qt.rgba(237 / 255, 237 / 255, 237 / 255, 0.3)
     readonly property color badgeGlass: Qt.rgba(15 / 255, 20 / 255, 43 / 255, 0.5)
@@ -102,6 +110,7 @@ QtObject {
     readonly property int thumbWidth: 236
     readonly property int thumbHeight: 133
     readonly property int playBadgeSize: 44
+    readonly property int badgeBlur: 32
 
     // Details panel.
     readonly property int panelWidth: 352

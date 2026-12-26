@@ -18,6 +18,7 @@
 mod app_bridge;
 mod app_bus;
 mod autostart_file;
+mod blur_region;
 mod bridge;
 mod clip_ops;
 mod config_bridge;
