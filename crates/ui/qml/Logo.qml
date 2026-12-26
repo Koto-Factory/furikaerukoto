@@ -1,7 +1,7 @@
 // The app mark: five rose petals around a green record dot on a dark
 // rounded tile. Same drawing as the app icon
 // (data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg, or
-// icons/monochrome.svg), in its
+// icons/monochrome.svg and forest.svg), in its
 // 256-unit grid, scaled to the logo size.
 import QtQuick
 import QtQuick.Shapes

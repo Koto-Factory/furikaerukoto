@@ -115,6 +115,7 @@ impl qobject::Appearance {
         let icon = match scheme {
             ColorScheme::Indigo => "tray.png",
             ColorScheme::Monochrome => "tray-monochrome.png",
+            ColorScheme::Forest => "tray-forest.png",
         };
         qobject::set_window_icon(
             &QString::from(&format!("{ICONS}{icon}")),
