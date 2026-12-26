@@ -30,7 +30,7 @@ use furikaerukoto_core::lifecycle::{Change, Lifecycle, Ticket};
 use furikaerukoto_core::naming::{LocalDateTime, TempId, parse_saving_file_name, saving_file_name};
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::source::Source;
-use furikaerukoto_core::status::{State, Status};
+use furikaerukoto_core::status::Status;
 use furikaerukoto_core::wake_phrase::{Listening, Phrase};
 
 use crate::clip_files::{local_now, prepare_clip_dir, publish_clip};
@@ -192,12 +192,19 @@ struct Shared {
 #[derive(Default)]
 struct Inner {
     lifecycle: Lifecycle,
-    capture: Option<Arc<Capture>>,
-    clip_dir: PathBuf,
+    /// There is one exactly while the state is `recording`.
+    running: Option<Running>,
+}
+
+/// A running capture and everything that lives and ends with it.
+struct Running {
+    capture: Arc<Capture>,
     /// Kept open while capturing: closing it ends the stream.
     cast: Option<ScreenCast>,
-    /// What the running capture shows.
+    /// What it shows.
     source: Source,
+    /// Where its clips go.
+    clip_dir: PathBuf,
     wake: Wake,
 }
 
@@ -293,16 +300,17 @@ impl CaptureRecorder {
     /// Like [`Recorder::stop`], but returns once the pipeline is stopped and
     /// the screen cast is closed. Used before the daemon exits.
     pub fn stop_and_wait(&self) {
-        if let Some(teardown) = self.take_for_stop() {
-            teardown.run_here();
+        if let Some(running) = self.take_for_stop() {
+            running.tear_down();
         }
     }
 
-    /// Proof of portal registration while a screen cast is open; `None`
-    /// with test sources or after a failure.
+    /// Proof of portal registration while a screen cast is recorded.
     #[must_use]
     pub fn registered(&self) -> Option<portal::Registered> {
-        lock(&self.shared.inner).cast.as_ref().map(|c| c.registered)
+        let inner = lock(&self.shared.inner);
+        let cast = inner.running.as_ref()?.cast.as_ref()?;
+        Some(cast.registered)
     }
 
     fn request_start(&self) -> Option<Ticket> {
@@ -331,48 +339,87 @@ impl CaptureRecorder {
             Err(reason) => return self.start_failed(ticket, &reason),
         };
         remove_leftovers(&setup.clip_dir, &self.shared.next_save);
-        let Opened {
-            capture,
-            cast,
-            source,
-            bluetooth_left_out,
-        } = match open(&setup, picked) {
-            Ok(opened) => opened,
+        // Complete before `started`: a panic in it can still fail the start.
+        let running = match self.open(setup, picked) {
+            Ok(running) => running,
             Err(reason) => return self.start_failed(ticket, &reason),
-        };
-        // Before `started`: a panic in it can still fail the start.
-        let wake = if setup.config.wake_phrase.enabled {
-            self.listen(&capture, setup.config.wake_phrase.model, bluetooth_left_out)
-        } else {
-            Wake::Off
         };
         let stale = {
             let mut inner = lock(&self.shared.inner);
             if inner.lifecycle.started(ticket) {
-                inner.wake = wake;
-                inner.capture = Some(Arc::new(capture));
-                inner.cast = cast;
-                inner.source = source;
-                inner.clip_dir = setup.clip_dir;
+                inner.running = Some(running);
                 log_status(inner.lifecycle.status());
                 None
             } else {
-                Some(Teardown {
-                    capture: Some(Arc::new(capture)),
-                    cast,
-                    wake,
-                })
+                Some(running)
             }
         };
-        if let Some(teardown) = stale {
+        if let Some(running) = stale {
             eprintln!("furikaerukoto-daemon: stopped while starting; discarding the new capture");
-            teardown.run();
-            return;
+            return running.tear_down_in_background();
         }
         let hook = lock(&self.shared.started).clone();
         if let Some(hook) = hook {
             hook(self.registered());
         }
+    }
+
+    /// Opens the sources, with the `picked` screen or else the stored one,
+    /// starts the pipeline and listens for the wake phrase.
+    fn open(&self, setup: Setup, picked: Option<Picked>) -> Result<Running, String> {
+        let (video, cast, source) = match setup.sources {
+            Sources::Test {
+                width,
+                height,
+                frames,
+            } => {
+                let video = VideoSource::Test {
+                    width,
+                    height,
+                    frames,
+                };
+                let (cast, source) = picked.map_or_default(|p| (p.cast, p.source));
+                (video, cast, source)
+            }
+            Sources::Desktop => {
+                let cast = if let Some(cast) = picked.and_then(|p| p.cast) {
+                    cast
+                } else {
+                    let token = setup.token_file.as_deref().and_then(restore_token);
+                    let cast =
+                        portal::open_screencast(token.as_deref()).map_err(|e| e.to_string())?;
+                    keep_token_of(&setup, &cast);
+                    cast
+                };
+                let video = VideoSource::PipeWire {
+                    fd: cast.fd.as_raw_fd(),
+                    node: cast.node,
+                };
+                let source = cast.source.clone();
+                (video, Some(cast), source)
+            }
+        };
+        let mut config = setup.config;
+        let mut bluetooth_left_out = false;
+        if setup.sources == Sources::Desktop {
+            let plan = available_audio(config.audio);
+            config.audio = plan.audio;
+            bluetooth_left_out = plan.bluetooth_left_out;
+        }
+        let spec = pipeline_spec(&config, video);
+        let capture = Capture::start(spec, config.replay_config()).map_err(|e| e.to_string())?;
+        let wake = if config.wake_phrase.enabled {
+            self.listen(&capture, config.wake_phrase.model, bluetooth_left_out)
+        } else {
+            Wake::Off
+        };
+        Ok(Running {
+            capture: Arc::new(capture),
+            cast,
+            source,
+            clip_dir: setup.clip_dir,
+            wake,
+        })
     }
 
     /// Starts listening for the wake phrase; returns at once.
@@ -399,15 +446,16 @@ impl CaptureRecorder {
         }
     }
 
-    /// Goes `idle` and takes the capture and the screen cast out, for a
-    /// teardown after the lock is released. `None` if already idle.
-    fn take_for_stop(&self) -> Option<Teardown> {
+    /// Goes `idle` and takes the running capture out, for a teardown after
+    /// the lock is released. `None` if there is none.
+    fn take_for_stop(&self) -> Option<Running> {
         let mut inner = lock(&self.shared.inner);
         if !inner.lifecycle.stop() {
             return None;
         }
+        let running = inner.running.take();
         log_status(inner.lifecycle.status());
-        Some(take_capture(&mut inner))
+        running
     }
 }
 
@@ -419,66 +467,6 @@ fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
             .map(|s| (*s).to_owned())
             .or_else(|| panic.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "unknown panic".to_owned())
-    })
-}
-
-/// A capture that has just been started.
-struct Opened {
-    capture: Capture,
-    cast: Option<ScreenCast>,
-    source: Source,
-    /// See [`AudioPlan::bluetooth_left_out`].
-    bluetooth_left_out: bool,
-}
-
-/// Opens the sources, with the `picked` screen or else the stored one, and
-/// starts the pipeline.
-fn open(setup: &Setup, picked: Option<Picked>) -> Result<Opened, String> {
-    let (video, cast, source) = match setup.sources {
-        Sources::Test {
-            width,
-            height,
-            frames,
-        } => {
-            let video = VideoSource::Test {
-                width,
-                height,
-                frames,
-            };
-            let (cast, source) = picked.map_or_default(|p| (p.cast, p.source));
-            (video, cast, source)
-        }
-        Sources::Desktop => {
-            let cast = if let Some(cast) = picked.and_then(|p| p.cast) {
-                cast
-            } else {
-                let token = setup.token_file.as_deref().and_then(restore_token);
-                let cast = portal::open_screencast(token.as_deref()).map_err(|e| e.to_string())?;
-                keep_token_of(setup, &cast);
-                cast
-            };
-            let video = VideoSource::PipeWire {
-                fd: cast.fd.as_raw_fd(),
-                node: cast.node,
-            };
-            let source = cast.source.clone();
-            (video, Some(cast), source)
-        }
-    };
-    let mut config = setup.config.clone();
-    let mut bluetooth_left_out = false;
-    if setup.sources == Sources::Desktop {
-        let plan = available_audio(config.audio);
-        config.audio = plan.audio;
-        bluetooth_left_out = plan.bluetooth_left_out;
-    }
-    let spec = pipeline_spec(&config, video);
-    let capture = Capture::start(spec, config.replay_config()).map_err(|e| e.to_string())?;
-    Ok(Opened {
-        capture,
-        cast,
-        source,
-        bluetooth_left_out,
     })
 }
 
@@ -553,11 +541,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Recorder for CaptureRecorder {
     fn status(&self) -> RecorderStatus {
-        let (status, teardown) = {
+        let (status, dead) = {
             let mut inner = lock(&self.shared.inner);
-            let teardown = check_capture(&mut inner);
-            let (buffered, buffered_bytes) = inner.capture.as_ref().map_or((0, 0), |c| {
-                let buffer = c.buffer();
+            let dead = take_dead(&mut inner);
+            let running = inner.running.as_ref();
+            let (buffered, buffered_bytes) = running.map_or((0, 0), |r| {
+                let buffer = r.capture.buffer();
                 let b = lock(&buffer);
                 (b.buffered(), b.bytes())
             });
@@ -565,21 +554,14 @@ impl Recorder for CaptureRecorder {
                 status: inner.lifecycle.status().clone(),
                 buffered: Duration::from_nanos(buffered),
                 buffered_bytes: buffered_bytes as u64,
-                wake_phrase: inner
-                    .capture
-                    .as_ref()
-                    .map_or(Listening::Off, |c| inner.wake.state(c)),
-                wake_phrase_model: inner
-                    .capture
-                    .as_ref()
-                    .map_or_else(String::new, |c| inner.wake.model(c)),
-                source: (inner.lifecycle.status().state() == State::Recording)
-                    .then(|| inner.source.clone()),
+                wake_phrase: running.map_or(Listening::Off, |r| r.wake.state(&r.capture)),
+                wake_phrase_model: running.map_or_default(|r| r.wake.model(&r.capture)),
+                source: running.map(|r| r.source.clone()),
             };
-            (status, teardown)
+            (status, dead)
         };
-        if let Some(teardown) = teardown {
-            teardown.run();
+        if let Some(dead) = dead {
+            dead.tear_down_in_background();
         }
         status
     }
@@ -600,10 +582,9 @@ impl Recorder for CaptureRecorder {
         // Held to the end instead of cloning the capture out: the last
         // reference must be dropped by the teardown, which then trims (#82).
         let inner = lock(&self.shared.inner);
-        if inner.lifecycle.status().state() != State::Recording {
-            return None;
-        }
-        let capture = inner.capture.as_ref()?;
+        let Running {
+            capture, clip_dir, ..
+        } = inner.running.as_ref()?;
         let window = lock(&capture.buffer()).config().window;
         let spec = capture.spec();
         let size = capture.caps(Stream::Video).and_then(|caps| {
@@ -620,7 +601,7 @@ impl Recorder for CaptureRecorder {
             },
             size,
             framerate: spec.fps,
-            clip_dir: inner.clip_dir.clone(),
+            clip_dir: clip_dir.clone(),
             levels: capture
                 .running_time()
                 .map_or_default(|now| capture.levels(now)),
@@ -637,8 +618,8 @@ impl Recorder for CaptureRecorder {
     }
 
     fn stop(&self) {
-        if let Some(teardown) = self.take_for_stop() {
-            teardown.run();
+        if let Some(running) = self.take_for_stop() {
+            running.tear_down_in_background();
         }
     }
 
@@ -677,7 +658,9 @@ impl Recorder for CaptureRecorder {
         }
         // Here, not in the background: two encoders and two buffers at once
         // could be too much.
-        old.run_here();
+        if let Some(old) = old {
+            old.tear_down();
+        }
         self.run_start(ticket, Some(picked));
         Ok(())
     }
@@ -685,13 +668,14 @@ impl Recorder for CaptureRecorder {
 
 impl CaptureRecorder {
     /// Goes `starting` for a picked screen, once running saves are done, and
-    /// takes the old capture out. `None` if a stop came in between.
-    fn take_for_change(&self, change: Change) -> Option<(Ticket, Teardown)> {
+    /// takes the old capture, if any, out. `None` if a stop came in between.
+    fn take_for_change(&self, change: Change) -> Option<(Ticket, Option<Running>)> {
         let _saves = lock(&self.shared.saves);
         let mut inner = lock(&self.shared.inner);
         let ticket = inner.lifecycle.picked(change)?;
+        let old = inner.running.take();
         log_status(inner.lifecycle.status());
-        Some((ticket, take_capture(&mut inner)))
+        Some((ticket, old))
     }
 
     /// Writes `clip` into `dir` on a thread of its own, after the saves
@@ -719,17 +703,15 @@ impl CaptureRecorder {
     /// Takes the clip of the last `span` at this moment, so the save covers
     /// the time of the request, not of the write.
     fn snapshot(&self, span: Duration) -> Result<(Clip, PathBuf), SaveError> {
-        let (prepared, teardown) = {
+        let (prepared, dead) = {
             let mut inner = lock(&self.shared.inner);
-            let teardown = check_capture(&mut inner);
-            let prepared = match (&inner.capture, inner.lifecycle.status().state()) {
-                (Some(c), State::Recording) => Some((Arc::clone(c), inner.clip_dir.clone())),
-                _ => None,
-            };
-            (prepared, teardown)
+            let dead = take_dead(&mut inner);
+            let running = inner.running.as_ref();
+            let prepared = running.map(|r| (Arc::clone(&r.capture), r.clip_dir.clone()));
+            (prepared, dead)
         };
-        if let Some(teardown) = teardown {
-            teardown.run();
+        if let Some(dead) = dead {
+            dead.tear_down_in_background();
         }
         let (capture, dir) = prepared.ok_or(SaveError::NotRecording)?;
         let now = capture
@@ -742,14 +724,11 @@ impl CaptureRecorder {
     }
 }
 
-/// If the running capture reported an error: moves to `error` and takes the
-/// dead capture and the portal session out, for [`Teardown::run`] after the
-/// lock is released. Stopping a broken pipeline may block.
-fn check_capture(inner: &mut Inner) -> Option<Teardown> {
-    if inner.lifecycle.status().state() != State::Recording {
-        return None;
-    }
-    let e = inner.capture.as_ref()?.error()?;
+/// If the running capture reported an error: goes `error` and takes it out,
+/// for a teardown after the lock is released.
+fn take_dead(inner: &mut Inner) -> Option<Running> {
+    let e = inner.running.as_ref()?.capture.error()?;
+    let dead = inner.running.take();
     // The pipeline is dead; its buffer can't be saved (ADR 0006).
     if inner
         .lifecycle
@@ -757,37 +736,22 @@ fn check_capture(inner: &mut Inner) -> Option<Teardown> {
     {
         log_status(inner.lifecycle.status());
     }
-    Some(take_capture(inner))
+    dead
 }
 
-/// Takes the capture and everything that ends with it out of `inner`.
-fn take_capture(inner: &mut Inner) -> Teardown {
-    Teardown {
-        capture: inner.capture.take(),
-        cast: inner.cast.take(),
-        wake: std::mem::take(&mut inner.wake),
-    }
-}
-
-/// A stopped or failed capture and its portal session, to be torn down.
-struct Teardown {
-    capture: Option<Arc<Capture>>,
-    cast: Option<ScreenCast>,
-    wake: Wake,
-}
-
-impl Teardown {
-    /// Stops the pipeline and closes the portal session (the screen-sharing
-    /// indicator goes off) on a thread of its own, so a hanging teardown
-    /// never blocks D-Bus.
-    fn run(self) {
-        std::thread::spawn(move || self.run_here());
+impl Running {
+    /// [`Running::tear_down`] on a thread of its own: stopping a broken
+    /// pipeline may hang, and that must never block D-Bus.
+    fn tear_down_in_background(self) {
+        std::thread::spawn(move || self.tear_down());
     }
 
-    /// The same, on this thread, then gives the freed memory back to the
-    /// system (#82). A save that still holds the capture keeps its buffer
-    /// until it finishes; that memory goes back with the next teardown.
-    fn run_here(self) {
+    /// Stops the pipeline, closes the portal session (the screen-sharing
+    /// indicator goes off), then gives the freed memory back to the system
+    /// (#82). Not under the lock: it takes a while. A save that still holds
+    /// the capture keeps its buffer until it finishes; that memory goes back
+    /// with the next teardown.
+    fn tear_down(self) {
         drop(self.capture);
         if let Some(cast) = self.cast {
             cast.close(CAST_CLOSED);
@@ -885,6 +849,7 @@ mod tests {
 
     use furikaerukoto_capture::gst;
     use furikaerukoto_capture::pipeline::AudioRole;
+    use furikaerukoto_core::status::State;
 
     use super::*;
     use crate::support::{FakeNotifications, PrivateBus};
