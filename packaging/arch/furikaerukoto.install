@@ -10,8 +10,6 @@ post_install() {
     which screen to record.
 ==> To start it at every login, turn on "Start with the desktop" on its
     settings page.
-==> Replacing scripts/install-user.sh? Run 'scripts/install-user.sh --uninstall'
-    from the checkout first: files in ~/.local override this package.
 EOF
 }
 
