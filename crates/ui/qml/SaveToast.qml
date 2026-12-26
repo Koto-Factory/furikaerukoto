@@ -159,6 +159,9 @@ Item {
                     maximumLineCount: toast.notice.failed ? 2 : 1
                     wrapMode: toast.notice.failed ? Text.Wrap : Text.NoWrap
                     font.family: Theme.textFamily
+                    // A long screen name makes the line a little smaller.
+                    fontSizeMode: toast.notice.failed ? Text.FixedSize : Text.HorizontalFit
+                    minimumPixelSize: Theme.sizeLabel
                     font.pixelSize: Theme.sizeCardTitle
                     font.weight: Theme.weightHeavy
                     font.features: { "tnum": 1 }

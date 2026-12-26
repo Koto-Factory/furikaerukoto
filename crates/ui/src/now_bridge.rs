@@ -17,10 +17,12 @@ use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QVariant};
 
 use crate::app_bus;
-use crate::demo::{Mode, sample_live, sample_status};
+use crate::demo::{Mode, sample_live, sample_screens, sample_status};
 use crate::live;
 use crate::model::{Daemon, Event, UiState};
 use crate::now::{Input, Live, NowView, SHORT_SECONDS, bars, keep_from, now_view};
+use crate::recorded::Recorded;
+use crate::screens_bridge::screens;
 use crate::watch;
 
 /// How often the levels are read while the page is on screen.
@@ -64,6 +66,10 @@ pub mod qobject {
         /// Starts recording again after a pause or an error.
         #[qinvokable]
         fn start_recording(self: Pin<&mut LiveBuffer>);
+
+        /// Opens the desktop's picker for another screen to record.
+        #[qinvokable]
+        fn change_screen(self: Pin<&mut LiveBuffer>);
     }
 
     impl cxx_qt::Threading for LiveBuffer {}
@@ -79,6 +85,7 @@ pub struct LiveBufferRust {
     keep_from: i32,
     ui: UiState,
     live: Option<Live>,
+    recorded: Recorded,
     start_error: String,
     active: bool,
     bar_count: usize,
@@ -245,8 +252,31 @@ impl qobject::LiveBuffer {
         });
     }
 
+    fn change_screen(mut self: Pin<&mut Self>) {
+        if Mode::current().demo {
+            return;
+        }
+        self.as_mut().rust_mut().start_error.clear();
+        self.as_mut().apply(Event::SourceChangeAsked);
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            if let Err(e) = zbus::block_on(live::change_source_on_session_bus()) {
+                let _ = thread.queue(move |obj| obj.apply(Event::SourceChangeFailed(e)));
+            }
+        });
+    }
+
     fn apply(mut self: Pin<&mut Self>, event: Event) {
         let was_recording = self.is_recording();
+        if let Some(source) = event.source() {
+            let screens = if Mode::current().demo {
+                sample_screens
+            } else {
+                screens
+            };
+            let recorded = &mut self.as_mut().rust_mut().recorded;
+            recorded.follow(source, screens);
+        }
         self.as_mut().rust_mut().ui.apply(event);
         let recording = self.is_recording();
         if recording != was_recording {
@@ -275,6 +305,7 @@ impl qobject::LiveBuffer {
             ui: &rust.ui,
             live: rust.live.as_ref(),
             start_error: &rust.start_error,
+            screen: &rust.recorded.name_and_model(),
             home: rust.home.as_deref(),
         }));
         set!(self, view, view_changed, view);
@@ -334,6 +365,8 @@ fn view_variant(v: &NowView) -> QVariant {
         ("hero", text(&v.hero)),
         ("detail", text(&v.detail)),
         ("failed", QVariant::from(&v.failed)),
+        ("changeLabel", text(&v.change_label)),
+        ("changeHint", text(&v.change_hint)),
         ("startLabel", text(&v.start_label)),
         ("timeline", QVariant::from(&v.timeline)),
         ("heading", text(&v.heading)),

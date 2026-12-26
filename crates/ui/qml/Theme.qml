@@ -212,6 +212,7 @@ QtObject {
     readonly property int nowSwatchStroke: 2
     readonly property int nowButtonWidth: 380
     readonly property int nowButtonHeight: 72
+    readonly property int nowChangeHeight: 32
     readonly property int waveBarWidth: 8
     readonly property int waveBarGap: 4
     readonly property int waveGameHeight: 96

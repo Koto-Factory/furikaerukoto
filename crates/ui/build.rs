@@ -114,6 +114,7 @@ fn main() {
             "src/config_bridge.rs",
             "src/wake_bridge.rs",
             "src/appearance_bridge.rs",
+            "src/screens_bridge.rs",
         ])
         .include_dir(&generated)
         .cpp_files([
@@ -125,6 +126,7 @@ fn main() {
             "cpp/background_blur.cpp",
             "cpp/app_support.cpp",
             "cpp/model_download.cpp",
+            "cpp/screens.cpp",
         ])
         .qrc_resources([
             "fonts/MPLUSRounded1c-Regular.ttf",
