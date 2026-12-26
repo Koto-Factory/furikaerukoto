@@ -1,6 +1,9 @@
 //! Builds the cxx-qt bridges and the QML module `fyi.yoroi.Furikaerukoto`
 //! (QML files and fonts compiled into the binary as Qt resources).
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
 const QML: [&str; 32] = [
@@ -38,7 +41,61 @@ const QML: [&str; 32] = [
     "qml/Screenshot.qml",
 ];
 
+/// A variable of a pkg-config package.
+fn pkg_config(package: &str, variable: &str) -> Option<String> {
+    let program = std::env::var("PKG_CONFIG").unwrap_or_else(|_| "pkg-config".into());
+    let output = Command::new(program)
+        .args([&format!("--variable={variable}"), package])
+        .output()
+        .ok()?;
+    let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !value.is_empty()).then_some(value)
+}
+
+/// Generates the client code of `ext-background-effect-v1` (ADR 0026) into
+/// `dir`. false if the installed wayland-protocols does not have it.
+fn generate_background_effect(dir: &Path) -> bool {
+    let Some(protocols) = pkg_config("wayland-protocols", "pkgdatadir") else {
+        return false;
+    };
+    let xml =
+        PathBuf::from(protocols).join("staging/ext-background-effect/ext-background-effect-v1.xml");
+    println!("cargo:rerun-if-changed={}", xml.display());
+    if !xml.is_file() {
+        return false;
+    }
+    let scanner = pkg_config("wayland-scanner", "wayland_scanner")
+        .unwrap_or_else(|| "wayland-scanner".into());
+    for (kind, file) in [
+        ("client-header", "ext-background-effect-v1-client.h"),
+        ("private-code", "ext-background-effect-v1-code.h"),
+    ] {
+        let status = Command::new(&scanner)
+            .arg(kind)
+            .arg(&xml)
+            .arg(dir.join(file))
+            .status()
+            .expect("cannot run wayland-scanner");
+        assert!(
+            status.success(),
+            "wayland-scanner failed for {}",
+            xml.display()
+        );
+    }
+    true
+}
+
 fn main() {
+    let generated =
+        PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo")).join("wayland");
+    std::fs::create_dir_all(&generated).expect("cannot create a folder in OUT_DIR");
+    if !generate_background_effect(&generated) {
+        println!(
+            "cargo:warning=no ext-background-effect-v1 (wayland-protocols 1.45 or newer): building without blur behind the save popup"
+        );
+        // An older build's code must not be found by the C++ side.
+        let _ = std::fs::remove_file(generated.join("ext-background-effect-v1-client.h"));
+    }
     let module = QmlModule::new("fyi.yoroi.Furikaerukoto")
         .qml_files(QML.map(QmlFile::from))
         .qml_file(QmlFile::from("qml/Theme.qml").singleton(true));
@@ -55,12 +112,14 @@ fn main() {
             "src/config_bridge.rs",
             "src/wake_bridge.rs",
         ])
+        .include_dir(&generated)
         .cpp_files([
             "cpp/folder_watcher.cpp",
             "cpp/desktop.cpp",
             "cpp/config_watcher.cpp",
             "cpp/autostart_watcher.cpp",
             "cpp/layer_shell.cpp",
+            "cpp/background_blur.cpp",
             "cpp/app_support.cpp",
             "cpp/model_download.cpp",
         ])
@@ -76,6 +135,7 @@ fn main() {
             "icons/tray.png",
         ])
         .build();
-    // The popup's layer-shell check (cpp/layer_shell.cpp, #70).
+    // The popup's layer-shell check (cpp/layer_shell.cpp, #70) and blur
+    // (cpp/background_blur.cpp, ADR 0026).
     println!("cargo:rustc-link-lib=wayland-client");
 }

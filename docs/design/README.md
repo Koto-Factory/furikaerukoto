@@ -11,7 +11,8 @@ Open it in a browser: it unpacks four 1280 px wide boards.
 | trim | in/out points on the waveform | #21 |
 
 Palette: background `#0F142B` with `#1E1D2B` dots (32 px grid), panels
-`#141C35` (glass: 60 % opacity, 1 px `#EDEDED` at 18 %), accents `#504C7F`
+`#141C35` (glass: 60 % opacity, 1 px `#EDEDED` at 18 %; what lies behind is blurred, 14 px
+behind panels, 18 px behind the popup, 8 px behind the length badge, ADR 0026), accents `#504C7F`
 and `#776D8F`, text `#EDEDED` / `#A6A6A6`. The "rose + green" are the game
 (`#E39AAB`) and mic (`#93CFA8`) waveform colours. Fonts: M PLUS Rounded 1c
 (text) and Mochiy Pop One (headings).
