@@ -51,10 +51,11 @@ impl Restart {
     /// What to offer while the file says `now`.
     #[must_use]
     pub fn offer(&self, now: &Config) -> Offer {
-        // The popup follows the file by itself.
+        // The popup and the colours follow the file by themselves.
         let differs = self.before.as_ref().is_some_and(|before| {
             let before = Config {
                 popup: now.popup,
+                appearance: now.appearance,
                 ..before.clone()
             };
             before != *now
@@ -70,6 +71,7 @@ impl Restart {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use furikaerukoto_core::config::ColorScheme;
 
     fn fps(framerate: u32) -> Config {
         let mut config = Config::default();
@@ -109,6 +111,15 @@ mod tests {
         r.changed(Config::default());
         let mut now = Config::default();
         now.popup.enabled = false;
+        assert_eq!(r.offer(&now), Offer::None);
+    }
+
+    #[test]
+    fn the_colours_need_no_restart() {
+        let mut r = after(&["recording"]);
+        r.changed(Config::default());
+        let mut now = Config::default();
+        now.appearance.color_scheme = ColorScheme::Monochrome;
         assert_eq!(r.offer(&now), Offer::None);
     }
 
