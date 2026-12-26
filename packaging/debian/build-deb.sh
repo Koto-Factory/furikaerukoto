@@ -26,7 +26,7 @@ build_deps=(
 runtime_deps=(
   gstreamer1.0-libav gstreamer1.0-pipewire gstreamer1.0-plugins-bad
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-  qml6-module-qt-labs-platform qml6-module-qtquick
+  qml6-module-qt-labs-platform qml6-module-qtmultimedia qml6-module-qtquick
   qml6-module-qtquick-controls qml6-module-qtquick-dialogs
   qml6-module-qtquick-effects qml6-module-qtquick-layouts
   qml6-module-qtquick-shapes qml6-module-qtquick-window

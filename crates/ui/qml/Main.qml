@@ -23,6 +23,45 @@ Window {
     property int currentTab: 0
     property string screenshotPath: ""
 
+    // The clip in the player, or null (ADR 0027).
+    property var playing: null
+    property bool playerFullScreen: false
+    // What to go back to from the player's full screen.
+    property int visibilityBefore: Window.Windowed
+
+    function setPlayerFullScreen(on) {
+        if (on === playerFullScreen)
+            return;
+        if (on) {
+            visibilityBefore = visibility;
+            showFullScreen();
+            playerFullScreen = true;
+        } else {
+            playerFullScreen = false;
+            // KWin drops "maximised" when it is asked for straight from full
+            // screen, so go through normal.
+            if (visibilityBefore !== Window.FullScreen)
+                showNormal();
+            if (visibilityBefore === Window.Maximized)
+                showMaximized();
+        }
+    }
+
+    function closePlayer() {
+        if (playing === null)
+            return;
+        setPlayerFullScreen(false);
+        playing = null;
+        library.forceActiveFocus();
+    }
+
+    onCurrentTabChanged: closePlayer()
+    // The compositor can end full screen too.
+    onVisibilityChanged: visibility => {
+        if (visibility === Window.Windowed || visibility === Window.Maximized)
+            playerFullScreen = false;
+    }
+
     // Square while maximised or full screen, and for --screenshot: an item
     // grab under the offscreen platform comes out empty through a layer.
     readonly property int radius: visibility === Window.Windowed && screenshotPath === ""
@@ -78,6 +117,8 @@ Window {
             spacing: 0
 
             AppHeader {
+                id: header
+                enabled: !root.playerFullScreen
                 Layout.fillWidth: true
                 tabs: ["now", "clips", "settings"]
                 currentIndex: root.currentTab
@@ -88,6 +129,8 @@ Window {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: root.currentTab
+                // Behind the player nothing takes clicks or the focus.
+                enabled: root.playing === null
 
                 NowPage {
                     // Asks the daemon for levels only while it can be seen.
@@ -97,11 +140,41 @@ Window {
                 LibraryPage {
                     id: library
                     active: root.currentTab === 1 && root.active
+                    onPlayRequested: entry => root.playing = entry
                 }
                 SettingsPage {
                     onQuitClicked: link.quitApp()
                 }
             }
+        }
+
+        // The player. It exists only while a clip is open, and Qt Multimedia
+        // is loaded with the first one.
+        Loader {
+            id: playerLoader
+            anchors.fill: parent
+            anchors.topMargin: root.playerFullScreen ? 0 : header.height
+            focus: root.playing !== null
+            active: root.playing !== null
+            source: "ClipPlayer.qml"
+            onLoaded: {
+                item.entry = root.playing;
+                item.fullScreen = Qt.binding(() => root.playerFullScreen);
+                item.forceActiveFocus();
+                item.start();
+            }
+            onStatusChanged: if (status === Loader.Error) {
+                console.warn("furikaerukoto-ui: no player (Qt Multimedia missing?); using the default player");
+                const path = root.playing.path;
+                root.closePlayer();
+                library.openExternal(path);
+            }
+        }
+        Connections {
+            target: playerLoader.item
+            function onCloseRequested() { root.closePlayer(); }
+            function onFullScreenRequested(on) { root.setPlayerFullScreen(on); }
+            function onExternalRequested(path) { library.openExternal(path); }
         }
 
         // Above the content, so the edges win over what lies under them.
