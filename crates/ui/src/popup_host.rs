@@ -38,11 +38,14 @@ pub enum NameChange {
     Release,
 }
 
-/// Whether the popup is on, from `[popup] enabled`.
+/// Whether the popup shows saves: it is on (`[popup] enabled`) and hears of
+/// them.
 #[derive(Debug, Default)]
 pub struct Host {
     /// `None` until the first config was read.
     enabled: Option<bool>,
+    /// Whether the daemon is followed.
+    following: bool,
 }
 
 impl Host {
@@ -50,20 +53,32 @@ impl Host {
     /// it could not be read or is invalid: the setting stays as it was (on,
     /// before the first good read). Returns the name change, if any.
     pub fn config(&mut self, enabled: Option<bool>) -> Option<NameChange> {
-        let was = self.enabled;
-        let now = enabled.or(was).unwrap_or(true);
-        self.enabled = Some(now);
-        match (was, now) {
-            (Some(true), true) | (Some(false) | None, false) => None,
-            (Some(false) | None, true) => Some(NameChange::Take),
-            (Some(true), false) => Some(NameChange::Release),
+        let shown = self.shows();
+        self.enabled = Some(enabled.or(self.enabled).unwrap_or(true));
+        self.name_change(shown)
+    }
+
+    /// The daemon is followed from now on, or no longer. Returns the name
+    /// change, if any.
+    pub fn following(&mut self, following: bool) -> Option<NameChange> {
+        let shown = self.shows();
+        self.following = following;
+        self.name_change(shown)
+    }
+
+    /// The name is owned exactly while saves are shown.
+    fn name_change(&self, shown: bool) -> Option<NameChange> {
+        match (shown, self.shows()) {
+            (false, true) => Some(NameChange::Take),
+            (true, false) => Some(NameChange::Release),
+            _ => None,
         }
     }
 
     /// Whether a save result is shown now.
     #[must_use]
     pub fn shows(&self) -> bool {
-        self.enabled == Some(true)
+        self.following && self.enabled == Some(true)
     }
 }
 
@@ -114,7 +129,9 @@ mod tests {
     fn on_at_start_takes_the_name() {
         let mut host = Host::default();
         assert!(!host.shows(), "nothing before the config is read");
-        assert_eq!(host.config(Some(true)), Some(NameChange::Take));
+        assert_eq!(host.config(Some(true)), None);
+        assert!(!host.shows(), "nothing before the daemon is followed");
+        assert_eq!(host.following(true), Some(NameChange::Take));
         assert!(host.shows());
     }
 
@@ -122,13 +139,15 @@ mod tests {
     fn off_at_start_takes_nothing() {
         let mut host = Host::default();
         assert_eq!(host.config(Some(false)), None);
+        assert_eq!(host.following(true), None);
         assert!(!host.shows());
     }
 
     #[test]
     fn unreadable_config_at_start_means_on() {
         let mut host = Host::default();
-        assert_eq!(host.config(None), Some(NameChange::Take));
+        assert_eq!(host.config(None), None);
+        assert_eq!(host.following(true), Some(NameChange::Take));
         assert!(host.shows());
     }
 
@@ -136,6 +155,7 @@ mod tests {
     fn changes_toggle_the_name_once() {
         let mut host = Host::default();
         host.config(Some(true));
+        host.following(true);
         assert_eq!(host.config(Some(true)), None);
         assert_eq!(host.config(Some(false)), Some(NameChange::Release));
         assert!(!host.shows());
@@ -146,8 +166,30 @@ mod tests {
     #[test]
     fn an_invalid_config_keeps_the_setting() {
         let mut host = Host::default();
+        host.following(true);
         host.config(Some(false));
         assert_eq!(host.config(None), None);
+        assert!(!host.shows());
+    }
+
+    #[test]
+    fn losing_the_daemon_gives_the_name_up_for_good() {
+        let mut host = Host::default();
+        host.config(Some(true));
+        host.following(true);
+        assert_eq!(host.following(false), Some(NameChange::Release));
+        assert!(!host.shows());
+        // The setting no longer matters: the popup would show nothing.
+        assert_eq!(host.config(Some(false)), None);
+        assert_eq!(host.config(Some(true)), None);
+        assert!(!host.shows());
+    }
+
+    #[test]
+    fn never_following_never_takes_the_name() {
+        let mut host = Host::default();
+        assert_eq!(host.config(Some(true)), None);
+        assert_eq!(host.following(false), None);
         assert!(!host.shows());
     }
 }

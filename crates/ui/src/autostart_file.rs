@@ -1,7 +1,7 @@
 //! Reads and writes the autostart entry (#84); what it says is
 //! [`furikaerukoto_core::autostart`]'s business.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::{fs, io};
 
 use furikaerukoto_core::autostart::{entry, is_on};
@@ -53,20 +53,10 @@ pub fn turn_off(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The program at `exe` (`/proc/self/exe`). After an upgrade replaced a
-/// running program, Linux reports its old path with ` (deleted)` appended;
-/// the new one is at the path without it.
-#[must_use]
-pub fn installed_program(exe: PathBuf) -> PathBuf {
-    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
-        Some(path) => path.into(),
-        None => exe,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A fresh directory under the system temp dir, removed on drop.
@@ -141,15 +131,5 @@ mod tests {
         assert!(turn_off(&path).is_err());
         assert!(read(&path).is_err());
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn a_program_replaced_by_an_upgrade_keeps_its_path() {
-        let program = |p: &str| installed_program(p.into());
-        assert_eq!(program(PROGRAM), Path::new(PROGRAM));
-        assert_eq!(
-            program("/usr/bin/furikaerukoto-ui (deleted)"),
-            Path::new(PROGRAM)
-        );
     }
 }

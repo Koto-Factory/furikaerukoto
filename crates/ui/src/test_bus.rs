@@ -24,6 +24,16 @@ impl PrivateBus {
     /// by touching `activated` in its directory, or `None` without
     /// `dbus-daemon`.
     pub fn start() -> Option<Self> {
+        Self::start_with("")
+    }
+
+    /// A bus that refuses every match rule, so nothing can be followed on it.
+    pub fn without_match_rules() -> Option<Self> {
+        Self::start_with(r#"<limit name="max_match_rules_per_connection">0</limit>"#)
+    }
+
+    /// [`Self::start`] with `extra` in the bus's configuration.
+    fn start_with(extra: &str) -> Option<Self> {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "furikaerukoto-ui-test-bus-{}-{}",
@@ -56,6 +66,7 @@ impl PrivateBus {
 <allow eavesdrop="true"/>
 <allow own="*"/>
   </policy>
+  {extra}
 </busconfig>
 "#,
                 dir = dir.display(),
