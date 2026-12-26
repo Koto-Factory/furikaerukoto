@@ -42,6 +42,9 @@ pub const RESTART_HINT: &str = "start recording again to retry";
 /// How long a teardown waits for the wake phrase detector to end.
 const LISTENER_END: Duration = Duration::from_secs(1);
 
+/// How long a teardown waits for the portal to close the screen cast.
+const CAST_CLOSED: Duration = Duration::from_secs(2);
+
 /// GOP length in seconds (ADR 0002 default; not configurable yet).
 const GOP_SECONDS: u32 = 1;
 
@@ -325,10 +328,7 @@ impl CaptureRecorder {
     fn try_start(&self, ticket: Ticket, picked: Option<Picked>) {
         let setup = match (self.shared.setup)() {
             Ok(setup) => setup,
-            Err(reason) => {
-                discard(picked);
-                return self.start_failed(ticket, &reason);
-            }
+            Err(reason) => return self.start_failed(ticket, &reason),
         };
         remove_leftovers(&setup.clip_dir, &self.shared.next_save);
         let Opened {
@@ -408,13 +408,6 @@ impl CaptureRecorder {
     }
 }
 
-/// Closes the screen cast of a screen that will not be recorded.
-fn discard(picked: Option<Picked>) {
-    if let Some(cast) = picked.and_then(|p| p.cast) {
-        cast.close();
-    }
-}
-
 /// Runs `f`; a panic in it becomes an error with its message.
 fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(AssertUnwindSafe(f)).map_err(|panic| {
@@ -477,21 +470,13 @@ fn open(setup: &Setup, picked: Option<Picked>) -> Result<Opened, String> {
         bluetooth_left_out = plan.bluetooth_left_out;
     }
     let spec = pipeline_spec(&config, video);
-    match Capture::start(spec, config.replay_config()) {
-        Ok(capture) => Ok(Opened {
-            capture,
-            cast,
-            source,
-            bluetooth_left_out,
-        }),
-        Err(e) => {
-            // Ends the portal session, so the sharing indicator goes off.
-            if let Some(cast) = cast {
-                cast.close();
-            }
-            Err(e.to_string())
-        }
-    }
+    let capture = Capture::start(spec, config.replay_config()).map_err(|e| e.to_string())?;
+    Ok(Opened {
+        capture,
+        cast,
+        source,
+        bluetooth_left_out,
+    })
 }
 
 /// The sources of `audio` to record with the devices there are now
@@ -681,7 +666,6 @@ impl Recorder for CaptureRecorder {
         };
         let Some((ticket, old)) = self.take_for_change(change) else {
             eprintln!("furikaerukoto-daemon: stopped while picking; discarding the screen");
-            discard(Some(picked));
             return Ok(());
         };
         eprintln!("furikaerukoto-daemon: changing the screen");
@@ -803,7 +787,7 @@ impl Teardown {
     fn run_here(self) {
         drop(self.capture);
         if let Some(cast) = self.cast {
-            cast.close();
+            cast.close(CAST_CLOSED);
         }
         // It ends with the capture and then frees the model.
         if let Wake::On(listener) = self.wake {

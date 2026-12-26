@@ -6,6 +6,7 @@
 use std::fmt;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -71,7 +72,8 @@ impl std::error::Error for PortalError {}
 #[derive(Debug, Clone, Copy)]
 pub struct Registered(());
 
-/// An open ScreenCast session with its PipeWire stream.
+/// An open ScreenCast session with its PipeWire stream. Dropping it closes
+/// the session in the background, so that never waits for the portal.
 pub struct ScreenCast {
     /// PipeWire remote; keep it open while capturing.
     pub fd: OwnedFd,
@@ -83,13 +85,40 @@ pub struct ScreenCast {
     pub restore_token: Option<String>,
     /// The app ID was registered before this session was opened.
     pub registered: Registered,
-    session: Session<Screencast>,
+    /// `None` once it is being closed.
+    session: Option<Session<Screencast>>,
 }
 
 impl ScreenCast {
-    /// Closes the portal session.
-    pub fn close(self) {
-        let _ = glib::MainContext::new().block_on(self.session.close());
+    /// Closes the portal session and waits until the portal has done so, at
+    /// most `timeout`: a portal can hang.
+    pub fn close(mut self, timeout: Duration) {
+        let closed = self.close_in_background();
+        if closed.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout) {
+            eprintln!("furikaerukoto: the portal has not closed the screen cast yet");
+        }
+    }
+
+    /// Closes the session, if it is open, on a thread of its own. The
+    /// receiver hears when that is over.
+    fn close_in_background(&mut self) -> Receiver<()> {
+        let (done, closed) = mpsc::channel();
+        if let Some(session) = self.session.take() {
+            let close = move || {
+                let _ = glib::MainContext::new().block_on(session.close());
+                let _ = done.send(());
+            };
+            // Unlike `thread::spawn` this doesn't panic, which a drop must
+            // not. Without a thread the session ends with the process.
+            let _ = std::thread::Builder::new().spawn(close);
+        }
+        closed
+    }
+}
+
+impl Drop for ScreenCast {
+    fn drop(&mut self) {
+        self.close_in_background();
     }
 }
 
@@ -153,7 +182,7 @@ pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, Portal
                 },
                 restore_token,
                 registered: Registered(()),
-                session,
+                session: Some(session),
             }),
             Err(e) => {
                 let _ = session.close().await;
