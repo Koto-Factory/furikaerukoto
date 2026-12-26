@@ -614,6 +614,40 @@ impl AppWatch {
     }
 }
 
+/// Waits until the app has quit, then runs `stop`, which may take a while.
+/// If the app is back by then, it goes on waiting: the new app records with
+/// this daemon. Returns whether the daemon should exit; `false` if the
+/// connection closed.
+///
+/// Blocks, and must not be called from async code: neither the wait nor
+/// `stop` may hold up a connection.
+///
+/// # Errors
+/// If the app's name cannot be followed.
+pub fn wait_for_app_quit(conn: &Connection, mut stop: impl FnMut()) -> zbus::Result<bool> {
+    let mut watch = AppWatch::default();
+    loop {
+        let mut gone = false;
+        zbus::block_on(follow_name(conn, APP_BUS_NAME, |owned| {
+            gone = watch.app_gone(owned);
+            !gone
+        }))?;
+        if !gone {
+            return Ok(false);
+        }
+        stop();
+        // Stopped by now: if this fails, exit all the same.
+        let mut back = false;
+        let _ = zbus::block_on(follow_name(conn, APP_BUS_NAME, |owned| {
+            back = owned;
+            false
+        }));
+        if !back {
+            return Ok(true);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::AppWatch;
