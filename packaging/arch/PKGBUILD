@@ -27,6 +27,8 @@ depends=(
   'gstreamer'
   'qt6-base'
   'qt6-declarative'
+  'qt6-multimedia'
+  'qt6-multimedia-ffmpeg'
   'wayland'
 )
 makedepends=('cargo' 'git')

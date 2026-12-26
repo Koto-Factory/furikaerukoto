@@ -13,7 +13,7 @@ clip, all settings, and what to do when something fails.
 - GStreamer (developed and tested with 1.28) with `gst-plugins-base`, `-good`, `-bad`, `gst-libav`,
   `gst-plugin-va` and `gst-plugin-pipewire`. Only for encoding on the CPU:
   `gst-plugins-ugly`.
-- For the window (optional): Qt 6 (base and declarative); `layer-shell-qt` for the save
+- For the window (optional): Qt 6 (base, declarative and multimedia); `layer-shell-qt` for the save
   popup (KDE, Hyprland, Sway; on GNOME there is no popup, only the notification).
 - Rust 1.100 or newer to build (pinned in `rust-toolchain.toml`).
 
@@ -119,6 +119,10 @@ sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
   The clip library shows your clips with thumbnails and details and follows the
   folder as it changes. Play, copy file (to paste into a chat or upload), show in
   folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.
+  Clips play in the window: Space pauses, Left and Right skip 5 seconds, F is full
+  screen, Esc closes. "open in default player" opens the clip in your usual player
+  instead. A clip with separate tracks plays one at a time; switch between "game" and
+  "mic" next to the volume.
   Renaming renames the file. `--demo` shows samples instead. "settings" edits the
   [configuration](#configuration) and has "Start with the desktop". Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.

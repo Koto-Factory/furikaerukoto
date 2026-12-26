@@ -16,12 +16,14 @@ runs:
       # qmlcachegen), which also holds the QML runtime; layer-shell-qt for the
       # save popup overlay (ADR 0008); wayland (libwayland-client) for the
       # popup's layer-shell check (#70, already a qt6-base dependency).
+      # qt6-multimedia plays clips in the window (ADR 0027).
       shell: bash
       run: >-
         pacman -S --noconfirm --needed pkgconf gstreamer gst-plugins-base-libs
         gst-plugins-good gst-plugins-bad gst-plugins-bad-libs gst-plugins-ugly
         gst-libav
-        qt6-base qt6-declarative layer-shell-qt wayland
+        qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg
+        layer-shell-qt wayland
     - name: Install toolchain
       shell: bash
       run: |
