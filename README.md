@@ -36,7 +36,7 @@ on while you play.
   passing through the CPU, where the driver allows it.
 - **Clips that just play:** MP4 with HEVC or H.264 video and AAC sound.
 - **Game and microphone:** mixed into one track, or a track each for editing.
-- **Clip library:** thumbnails, play, rename, copy into a chat, move to trash.
+- **Clip library:** thumbnails, play, rename, copy into a chat, move to trash or delete forever.
 - **Out of the way:** lives in the tray, can start with your desktop, and confirms saves
   with a small popup over your game.
 - **Save by voice (optional):** say "hey clip that", "video aufzeichnen" or "hey jarvis". Detection runs on your computer.
