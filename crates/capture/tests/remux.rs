@@ -203,25 +203,19 @@ fn missing_directory_is_an_io_error_and_leaves_nothing() {
     assert!(dir.entries().is_empty());
 }
 
+/// Not a directory without write permission: root, as in a CI container,
+/// may write there.
 #[test]
-fn unwritable_directory_is_an_io_error_and_leaves_nothing() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = TempDir::new("readonly");
-    let out = dir.path().join("out");
-    std::fs::create_dir(&out).unwrap();
-    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o555)).unwrap();
-    if std::fs::File::create(out.join("probe")).is_ok() {
-        // Root (as in a CI container) ignores directory permissions.
-        eprintln!("skipped: directory permissions are not enforced for this user");
-        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
-        return;
-    }
+fn file_in_place_of_the_directory_is_an_io_error_and_stays() {
+    let dir = TempDir::new("not-a-dir");
+    let file = dir.path().join("out");
+    std::fs::write(&file, "mine").unwrap();
 
-    let err = save_clip(clip(), &out.join("clip.mp4")).unwrap_err();
+    let err = save_clip(clip(), &file.join("clip.mp4")).unwrap_err();
 
     assert!(matches!(err, SaveError::Io { .. }), "{err:?}");
-    assert!(std::fs::read_dir(&out).unwrap().next().is_none());
-    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+    assert_eq!(dir.entries().len(), 1);
 }
 
 #[test]
