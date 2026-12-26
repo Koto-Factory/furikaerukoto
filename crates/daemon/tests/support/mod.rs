@@ -3,6 +3,8 @@
 
 #![allow(dead_code)] // each test binary uses a different part
 
+pub mod fake_recorder;
+
 use std::future::{Future, poll_fn};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
