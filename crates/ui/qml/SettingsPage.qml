@@ -121,6 +121,26 @@ Item {
                 onSwitched: on => autostart.turn(on)
             }
 
+            SettingsSection {
+                width: parent.width
+                visible: page.known
+                enabled: settings.fileError === ""
+                title: "appearance"
+
+                SettingRow {
+                    width: parent.width
+                    text: "Colours"
+                    note: "For the window, the save popup and the app icon. Changes at once."
+                    error: page.errorOf("appearance.color_scheme")
+                    ChoicePills {
+                        name: "Colours"
+                        options: [{ text: "indigo", value: "indigo" }, { text: "monochrome", value: "monochrome" }]
+                        value: settings.colorScheme
+                        onChosen: scheme => settings.setText("appearance.color_scheme", scheme)
+                    }
+                }
+            }
+
             Text {
                 width: parent.width
                 visible: page.known

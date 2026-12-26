@@ -5,13 +5,17 @@ Rectangle {
     color: Theme.background
 
     Canvas {
+        // A canvas keeps what it painted: another scheme needs a new one.
+        readonly property color dot: Theme.backgroundDot
+
         anchors.fill: parent
+        onDotChanged: requestPaint()
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
         onPaint: {
             const ctx = getContext("2d");
             ctx.reset();
-            ctx.fillStyle = Theme.backgroundDot;
+            ctx.fillStyle = dot;
             const step = Theme.dotSpacing;
             for (let y = step / 2; y < height; y += step) {
                 for (let x = step / 2; x < width; x += step) {

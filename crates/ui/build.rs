@@ -113,6 +113,7 @@ fn main() {
             "src/settings_bridge.rs",
             "src/config_bridge.rs",
             "src/wake_bridge.rs",
+            "src/appearance_bridge.rs",
         ])
         .include_dir(&generated)
         .cpp_files([
@@ -135,6 +136,8 @@ fn main() {
             // data/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
             // (`rsvg-convert -w 128 -h 128`): a PNG needs no qt6-svg.
             "icons/tray.png",
+            // The same from icons/monochrome.svg (ADR 0028).
+            "icons/tray-monochrome.png",
         ])
         .build();
     // The popup's layer-shell check (cpp/layer_shell.cpp, #70) and blur

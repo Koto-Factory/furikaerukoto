@@ -29,6 +29,12 @@ void keep_running_without_windows();
 // the parent is already gone (`parent` is no longer our parent), exits.
 void die_with_parent(std::int64_t parent);
 
+// The icon of all windows of this process, now and later (ADR 0028). `usual`:
+// it is the one the desktop shows for the app ID anyway, so it is only set in
+// place of another. Taking an icon away does not work: Qt 6.12 then sends an
+// image all the same.
+void set_window_icon(const QString& path, bool usual);
+
 // Starts `program --window` as a child of `host`. `theme` restores the
 // user's QT_QPA_PLATFORMTHEME (`theme_set` false: unset). The exit, or a
 // failed start, calls `host.windowExited()`. Returns whether it started.

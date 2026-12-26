@@ -11,6 +11,7 @@
 #include <QtCore/QProcess>
 #include <QtCore/QProcessEnvironment>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QIcon>
 
 #include "furikaerukoto-ui/src/app_bridge.cxxqt.h"
 
@@ -61,6 +62,14 @@ void die_with_parent(std::int64_t parent)
 static QProcess* window_process(AppHost& host)
 {
     return host.findChild<QProcess*>(QString(), Qt::FindDirectChildrenOnly);
+}
+
+void set_window_icon(const QString& path, bool usual)
+{
+    if (usual && QGuiApplication::windowIcon().isNull()) {
+        return;
+    }
+    QGuiApplication::setWindowIcon(QIcon(path));
 }
 
 bool start_window(AppHost& host, const QString& program, const QString& theme, bool theme_set)
