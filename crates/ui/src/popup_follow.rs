@@ -71,8 +71,8 @@ fn keep_name(conn: &Connection, names: &Receiver<NameChange>) {
 }
 
 /// Takes the popup's bus name. Another owner (an old popup process left
-/// from before ADR 0014) shows the popups itself: this app shows none, so a
-/// save never shows two, and keeps running.
+/// from before ADR 0014) shows popups too; that is only logged, so a save
+/// then shows two.
 async fn take_name(conn: &Connection) {
     match conn
         .request_name_with_flags(POPUP_BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
