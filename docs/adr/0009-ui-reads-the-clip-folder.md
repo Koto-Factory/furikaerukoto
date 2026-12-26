@@ -1,6 +1,6 @@
 # 0009. The window reads the clip folder itself
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0030
 - **Date:** 2026-12-14
 - **Issue:** #69
 - **Amends:** 0001 ("every UI feature needs a D-Bus API first"; UI and CLI
