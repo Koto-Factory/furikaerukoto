@@ -101,7 +101,7 @@ Updating, other Debian releases and uninstalling are covered in the
 ## Getting started
 
 1. Start **furikaerukoto** from the application menu and pick the screen to record. It
-   remembers your choice.
+   remembers your choice; "change screen" on the "now" tab picks another one.
 2. Play. It records for as long as it sits in the tray.
 3. Press `Ctrl+Shift+F9`. The clip is in `~/Videos/Clips`.
 
