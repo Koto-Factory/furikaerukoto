@@ -17,7 +17,7 @@ use furikaerukoto_core::naming::{TempId, part_file_name, saving_file_name};
 use furikaerukoto_core::recorder::{Recorder, SaveError};
 use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::State;
-use furikaerukoto_core::wake_phrase::{Listening, Phrase};
+use furikaerukoto_core::wake_phrase::{COOLDOWN, Listening, Phrase};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, PickError, Picked, Setup, Sources};
 
 const TEST_SOURCES: Sources = Sources::Test {
@@ -573,6 +573,14 @@ fn wait_for_wake_phrase(recorder: &CaptureRecorder, want: Listening) {
     }
 }
 
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        sleep(Duration::from_millis(20));
+    }
+}
+
 /// #110: opt-in; without it nothing is loaded.
 #[test]
 fn the_wake_phrase_is_off_unless_enabled() {
@@ -592,13 +600,19 @@ fn the_wake_phrase_is_heard_while_recording_only() {
     assert_eq!(recorder.status().wake_phrase, Listening::Off);
     recorder.start_and_wait();
     wait_for_wake_phrase(&recorder, Listening::Listening);
-    wait_for_buffer(&recorder, 1.0);
-    assert_eq!(heard.load(Ordering::SeqCst), 1);
+    // How often depends on how long this takes: once per `COOLDOWN`.
+    wait_until("the phrase", || heard.load(Ordering::SeqCst) > 0);
 
     recorder.stop_and_wait();
     assert_eq!(recorder.status().wake_phrase, Listening::Off);
+    let before = heard.load(Ordering::SeqCst);
+    // Whoever still listened would hear it again by then.
+    sleep(COOLDOWN + Duration::from_millis(500));
+    assert_eq!(heard.load(Ordering::SeqCst), before, "heard after the stop");
+
     recorder.start_and_wait();
     wait_for_wake_phrase(&recorder, Listening::Listening);
+    wait_until("it again", || heard.load(Ordering::SeqCst) > before);
     assert_eq!(made.load(Ordering::SeqCst), 2, "once per start");
 }
 
