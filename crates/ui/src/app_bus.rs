@@ -306,9 +306,7 @@ mod tests {
 
     #[test]
     fn the_first_app_owns_the_name_and_a_second_one_activates_it() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let first = bus.connect();
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
@@ -333,9 +331,7 @@ mod tests {
     /// Autostart while the app runs must not open its window (ADR 0018).
     #[test]
     fn a_second_background_start_leaves_the_running_app_alone() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let first = bus.connect();
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
@@ -363,9 +359,7 @@ mod tests {
 
     #[test]
     fn a_late_tray_is_noticed() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let rx = waiting(&bus);
         assert_eq!(
             rx.recv_timeout(Duration::from_millis(300)),
@@ -379,9 +373,7 @@ mod tests {
 
     #[test]
     fn a_tray_that_is_already_there_is_noticed() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let tray = bus.connect();
         block(tray.request_name(TRAY_WATCHER)).unwrap();
         assert_eq!(waiting(&bus).recv_timeout(WAIT), Ok(true));
@@ -389,9 +381,7 @@ mod tests {
 
     #[test]
     fn quit_reaches_the_app() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let app = bus.connect();
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
@@ -406,17 +396,13 @@ mod tests {
 
     #[test]
     fn quit_without_an_app_reports_false() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         assert!(!block(quit_app(&bus.connect())).unwrap());
     }
 
     #[test]
     fn raise_reaches_the_window() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let window = bus.connect();
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
@@ -430,9 +416,7 @@ mod tests {
 
     #[test]
     fn a_second_window_cannot_take_the_name() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let first = bus.connect();
         block(serve_window(&first, || {})).unwrap();
         assert!(block(serve_window(&bus.connect(), || {})).is_err());
@@ -442,9 +426,7 @@ mod tests {
     /// bus "activates" it by touching a file.
     #[test]
     fn start_recording_activates_the_daemon() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         // The fake activation exits 1, so the call fails; it was made.
         let _ = block(start_recording(&bus.connect()));
         assert!(
@@ -455,18 +437,14 @@ mod tests {
 
     #[test]
     fn stop_recording_never_activates_and_succeeds_without_a_daemon() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         block(stop_recording(&bus.connect())).unwrap();
         assert!(!bus.activated().exists(), "Stop activated the daemon");
     }
 
     #[test]
     fn start_and_stop_reach_a_running_daemon() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let daemon = TestDaemon::serve(&bus, FakeRecorder::default());
         let calls = || {
             let count = |n: &AtomicUsize| n.load(Ordering::SeqCst);

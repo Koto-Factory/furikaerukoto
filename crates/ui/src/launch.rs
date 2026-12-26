@@ -272,9 +272,7 @@ mod tests {
     /// `dbus-daemon` reports as `Spawn.ChildExited`.
     #[test]
     fn a_failed_activation_starts_the_daemon_and_says_why() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let conn = bus.connect();
         let address = bus.address.clone();
         let mut owner = None;
@@ -305,9 +303,7 @@ mod tests {
 
     #[test]
     fn a_daemon_that_exits_at_once_is_a_failure() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let outcome = start_with(
             &bus.connect(),
             || Command::new("false").spawn(),
@@ -321,9 +317,7 @@ mod tests {
 
     #[test]
     fn a_daemon_that_cannot_run_is_a_failure() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let outcome = start_with(
             &bus.connect(),
             || Command::new("/nonexistent/furikaerukoto-daemon").spawn(),
@@ -337,9 +331,7 @@ mod tests {
 
     #[test]
     fn a_daemon_that_never_owns_its_name_times_out() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let outcome = start_with(
             &bus.connect(),
             || Command::new("sleep").arg("30").spawn(),
@@ -353,9 +345,7 @@ mod tests {
 
     #[test]
     fn a_running_daemon_is_just_started() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let daemon = TestDaemon::serve(&bus, FakeRecorder::default());
         let outcome = start_with(
             &bus.connect(),

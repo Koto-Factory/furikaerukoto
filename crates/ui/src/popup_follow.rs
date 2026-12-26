@@ -149,9 +149,7 @@ mod tests {
 
     #[test]
     fn follows_first_then_takes_and_gives_up_the_name() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let popup = run(&bus.address);
         let first = popup.heard.recv_timeout(TIMEOUT).unwrap();
         assert!(matches!(first, Heard::Following), "{first:?}");
@@ -179,9 +177,7 @@ mod tests {
 
     #[test]
     fn a_daemon_that_cannot_be_watched_is_never_followed() {
-        let Some(bus) = PrivateBus::without_match_rules() else {
-            return;
-        };
+        let bus = PrivateBus::without_match_rules();
         let popup = run(&bus.address);
         let reason = popup.ended.recv_timeout(TIMEOUT).unwrap().unwrap_err();
         assert!(reason.contains("cannot watch the daemon"), "{reason}");
@@ -191,9 +187,7 @@ mod tests {
 
     #[test]
     fn a_closed_connection_is_an_error() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let popup = run(&bus.address);
         popup.heard.recv_timeout(TIMEOUT).unwrap();
         popup.heard.recv_timeout(TIMEOUT).unwrap();
@@ -204,9 +198,7 @@ mod tests {
 
     #[test]
     fn ends_quietly_once_nobody_listens() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let popup = run(&bus.address);
         drop(popup.heard);
         // Another event, if the first ones got through before the drop.

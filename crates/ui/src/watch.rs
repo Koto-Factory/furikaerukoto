@@ -169,8 +169,7 @@ async fn read(conn: &Connection, follower: &mut Follower) -> zbus::Result<NonZer
 
 #[cfg(test)]
 mod tests {
-    //! Against a private `dbus-daemon`, never the user's session bus. Skipped
-    //! with a note when `dbus-daemon` is missing (package `dbus`).
+    //! Against a private `dbus-daemon`, never the user's session bus.
 
     use std::collections::HashMap;
     use std::path::Path;
@@ -204,9 +203,7 @@ mod tests {
 
     #[test]
     fn reading_the_status_never_starts_the_daemon() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let conn = bus.connect();
         let watcher = conn.clone();
         let (tx, rx) = mpsc::channel();
@@ -256,9 +253,7 @@ mod tests {
 
     #[test]
     fn follows_the_daemon_coming_changing_and_going() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let rx = events(&bus);
         let next = || rx.recv_timeout(TIMEOUT).expect("an event");
 
@@ -333,9 +328,7 @@ mod tests {
 
     #[test]
     fn saves_and_hears_of_the_result() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let daemon = TestDaemon::serve(&bus, recording());
         let rx = events(&bus);
         let next = || rx.recv_timeout(TIMEOUT).expect("an event");
@@ -439,9 +432,7 @@ mod tests {
 
     #[test]
     fn a_hung_daemon_is_unreachable_until_it_answers_again() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let mut daemon = HungDaemon::start(&bus);
         let read_timeout = Duration::from_secs(1);
         let rx = events_within(&bus, read_timeout);
@@ -478,9 +469,7 @@ mod tests {
 
     #[test]
     fn a_late_answer_ends_unreachable_without_a_change() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let mut daemon = HungDaemon::start(&bus);
         let rx = events_within(&bus, Duration::from_millis(200));
         let next = || rx.recv_timeout(TIMEOUT).expect("an event");

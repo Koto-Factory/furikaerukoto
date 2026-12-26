@@ -174,9 +174,7 @@ mod tests {
 
     #[test]
     fn reads_the_live_buffer() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
         let client = bus.connect();
         let read = |buffer| {
@@ -213,9 +211,7 @@ mod tests {
     /// A newer daemon; the real one's reply with an entry added.
     #[test]
     fn unknown_entries_are_skipped() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
         *daemon.recorder.live.lock().unwrap() = Some(buffer());
         let client = bus.connect();
@@ -228,9 +224,7 @@ mod tests {
 
     #[test]
     fn saves_the_last_seconds() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
         let client = bus.connect();
         let save = |result| {
@@ -253,9 +247,7 @@ mod tests {
 
     #[test]
     fn asks_for_another_screen_and_hears_why_it_failed() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let daemon = TestDaemon::serve(&bus, FakeRecorder::recording(60.0, 1));
         let (picker, pick) = mpsc::channel();
         *daemon.recorder.pick.lock().unwrap() = Some(pick);
@@ -279,9 +271,7 @@ mod tests {
 
     #[test]
     fn no_call_starts_the_daemon() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let client = bus.connect();
         zbus::block_on(async {
             assert!(live_buffer(&client).await.is_err());
