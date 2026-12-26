@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use furikaerukoto_core::naming::{TempId, part_file_name};
 use furikaerukoto_core::packet::{Nanos, Packet};
 
 pub use crate::packet::GstPayload;
@@ -335,15 +336,18 @@ struct TempFile {
 }
 
 impl TempFile {
-    /// Creates `.<name>.<pid>-<n>.part` in the final path's directory: same
+    /// Creates a [`part_file_name`] in the final path's directory: same
     /// filesystem, so the rename is atomic; unique per save. Creating it here
     /// (not in `filesink`) turns a missing or unwritable directory into a
     /// plain I/O error before any pipeline exists.
     fn create(target: &Path) -> Result<Self, SaveError> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id = TempId {
+            pid: std::process::id(),
+            n: COUNTER.fetch_add(1, Ordering::Relaxed),
+        };
         let name = target.file_name().unwrap_or_default().to_string_lossy();
-        let path = target.with_file_name(format!(".{name}.{}-{n}.part", std::process::id()));
+        let path = target.with_file_name(part_file_name(&name, id));
         std::fs::File::create_new(&path).map_err(|source| SaveError::Io {
             path: path.clone(),
             source,

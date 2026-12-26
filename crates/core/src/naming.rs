@@ -1,4 +1,4 @@
-//! File names for saved clips (#15).
+//! File names for saved clips (#15) and the temporary files of a save (#140).
 //!
 //! Names are `Clip_YYYY-MM-DD_HH-MM-SS.mp4` in local time. Further clips in
 //! the same second get a zero-padded counter: `…_02.mp4`, `…_03.mp4`. Byte-wise
@@ -89,6 +89,50 @@ pub fn parse_clip_file_name(name: &str) -> Option<LocalDateTime> {
         && time.minute < 60
         && time.second < 60;
     valid.then_some(time)
+}
+
+/// Which temporary file: the `n`-th one of process `pid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TempId {
+    /// The process that writes it.
+    pub pid: u32,
+    /// Counts up from 0 in that process.
+    pub n: u64,
+}
+
+/// Hidden name of a clip that is written but has no final name yet.
+#[must_use]
+pub fn saving_file_name(id: TempId) -> String {
+    let TempId { pid, n } = id;
+    format!(".saving-{pid}-{n}.mp4")
+}
+
+/// Hidden name under which the remux writes the file `target`.
+#[must_use]
+pub fn part_file_name(target: &str, id: TempId) -> String {
+    let TempId { pid, n } = id;
+    format!(".{target}.{pid}-{n}.part")
+}
+
+/// The save a temporary file belongs to: the id in a [`saving_file_name`],
+/// alone or as the target of a [`part_file_name`]. `None` for any other name.
+#[must_use]
+pub fn parse_saving_file_name(name: &str) -> Option<TempId> {
+    let parse_id = |id: &str| {
+        let (pid, n) = id.split_once('-')?;
+        Some(TempId {
+            pid: pid.parse().ok()?,
+            n: n.parse().ok()?,
+        })
+    };
+    let saving = if let Some(part) = name.strip_suffix(".part") {
+        let (target, id) = part.strip_prefix('.')?.rsplit_once('.')?;
+        parse_id(id)?;
+        target
+    } else {
+        name
+    };
+    parse_id(saving.strip_prefix(".saving-")?.strip_suffix(".mp4")?)
 }
 
 /// Why a name cannot be a clip's file name.
@@ -322,5 +366,37 @@ mod tests {
             clip_file_name_for(&"ビ".repeat(84)),
             Err(NameError::TooLong)
         );
+    }
+
+    #[test]
+    fn a_save_is_found_in_both_of_its_temporary_names() {
+        let id = TempId { pid: 123, n: 4 };
+        let saving = saving_file_name(id);
+        assert_eq!(saving, ".saving-123-4.mp4");
+        assert_eq!(parse_saving_file_name(&saving), Some(id));
+        // The remux counts its files on its own.
+        let part = part_file_name(&saving, TempId { pid: 123, n: 9 });
+        assert_eq!(part, "..saving-123-4.mp4.123-9.part");
+        assert_eq!(parse_saving_file_name(&part), Some(id));
+    }
+
+    #[test]
+    fn other_names_are_no_save() {
+        let part_of_a_clip = part_file_name("Clip_x.mp4", TempId { pid: 1, n: 0 });
+        for name in [
+            "Clip_2026-12-13_10-00-00.mp4",
+            part_of_a_clip.as_str(),
+            "saving-1-0.mp4",
+            ".saving-1-0",
+            ".saving-1.mp4",
+            ".saving-a-0.mp4",
+            ".saving-1-0.mp4.part",
+            "..saving-1-0.mp4",
+            "..saving-1-0.mp4.part",
+            ".hidden",
+            "",
+        ] {
+            assert_eq!(parse_saving_file_name(name), None, "{name}");
+        }
     }
 }
