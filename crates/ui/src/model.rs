@@ -523,6 +523,14 @@ mod tests {
         ];
         let daemon = State::ALL.map(|s| (StateKind::Daemon(s), s.as_str()));
         for (kind, name) in own.into_iter().chain(daemon) {
+            // A new kind does not compile here; it belongs in `own` too.
+            match kind {
+                StateKind::Connecting
+                | StateKind::NotRunning
+                | StateKind::Unreachable
+                | StateKind::Unknown
+                | StateKind::Daemon(_) => {}
+            }
             assert_eq!(kind.name(), name);
             assert_eq!(StateKind::from_name(name), Some(kind));
         }
