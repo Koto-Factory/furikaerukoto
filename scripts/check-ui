@@ -1,0 +1,65 @@
+#!/bin/bash
+# Opens the real window and the save popup without a display, saves a picture
+# of each and fails on any Qt or QML warning, e.g. a misspelt property (#142).
+#
+#   scripts/check-ui [DIR]     pictures go to DIR (default: target/check-ui)
+#
+# It uses the sample data of `--demo`, a private home and no D-Bus, so it
+# touches neither your config and clips nor a running furikaerukoto. Qt draws
+# in software here, without effects: clip thumbnails stay empty.
+
+set -euo pipefail
+
+out=$(realpath -m "${1:-$(dirname "$0")/../target/check-ui}")
+cd "$(dirname "$0")/.."
+
+# With the same targets as `cargo test`, so its build is reused: fewer would
+# build some crates again with other features.
+cargo build --workspace --all-targets --locked
+ui=$(realpath "${CARGO_TARGET_DIR:-target}/debug/furikaerukoto-ui")
+
+mkdir -p "$out"
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+mkdir -m 700 "$home/run"
+# A warning aborts the program; that needs no core dump.
+ulimit -c 0
+
+# Without QT_FORCE_STDERR_LOGGING, Arch's Qt logs to the journal. The popup has
+# no layer-shell here, and layer-shell-qt warns about that.
+isolated=(
+  env -i PATH="$PATH" LC_ALL=C.UTF-8 HOME="$home" XDG_RUNTIME_DIR="$home/run"
+  DBUS_SESSION_BUS_ADDRESS="unix:path=$home/no-bus"
+  DBUS_SYSTEM_BUS_ADDRESS="unix:path=$home/no-bus"
+  QT_QPA_PLATFORM=offscreen QT_FATAL_WARNINGS=1 QT_FORCE_STDERR_LOGGING=1
+  QT_LOGGING_RULES='layershellqt.warning=false'
+  timeout --kill-after=5 30
+)
+failed=0
+
+# check NAME ARG...: one run of the UI, which has to end with status 0 and
+# leave NAME.png.
+check() {
+  local name=$1 picture=$out/$1.png status=0
+  shift
+  rm -f "$picture"
+  "${isolated[@]}" "$ui" "$@" --screenshot "$picture" || status=$?
+  if ((status == 124)); then
+    echo "$name: FAILED, still running after 30 s"
+  elif ((status != 0)); then
+    echo "$name: FAILED with status $status"
+  elif [[ ! -s $picture ]]; then
+    echo "$name: FAILED, no picture"
+  else
+    echo "$name: ok, $picture"
+    return
+  fi
+  failed=1
+}
+
+check now --demo --tab now
+check clips --demo --tab clips
+check settings --demo --tab settings
+check popup --demo-popup
+
+exit "$failed"

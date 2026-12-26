@@ -17,7 +17,10 @@ Item {
 
     Loader {
         id: overlay
-        onLoaded: Qt.callLater(root.next)
+        onLoaded: {
+            item.toast.masked = root.screenshotPath === "";
+            Qt.callLater(root.next);
+        }
         onStatusChanged: if (status === Loader.Error) {
             console.error("furikaerukoto-ui: no layer-shell overlay (layer-shell-qt missing?); the popup cannot be shown");
             Qt.exit(1);

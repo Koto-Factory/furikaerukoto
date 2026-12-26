@@ -52,6 +52,15 @@ jobs:
         with:
           cache-key: dev
       - run: cargo test --workspace --all-targets --locked
+      # In this job because its build is already there.
+      - name: Open the window and the popup headless
+        run: scripts/check-ui ui-pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ui-pictures
+          path: ui-pictures
+          if-no-files-found: ignore
 
   package:
     # Lints the Arch PKGBUILD (#28, ADR 0010). The package's install layout

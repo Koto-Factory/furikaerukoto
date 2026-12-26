@@ -17,6 +17,9 @@ Item {
     // What lies behind is blurred; if not, the card is more opaque, so its
     // text stays readable (ADR 0026).
     property bool blurred: false
+    // Off for --screenshot: Qt's software renderer, used by the offscreen
+    // platform, draws no effects, so a masked card would come out empty.
+    property bool masked: true
 
     // The popup has faded out.
     signal dismissed()
@@ -95,7 +98,7 @@ Item {
         color: toast.blurred ? Theme.panelGlass : Theme.panelNearSolid
         border.width: Theme.hairline
         border.color: Theme.glassBorderStrong
-        layer.enabled: true
+        layer.enabled: toast.masked
         layer.effect: MultiEffect {
             maskEnabled: true
             maskSource: cardMask
