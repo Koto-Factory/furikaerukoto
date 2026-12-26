@@ -3,7 +3,7 @@
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 32] = [
+const QML: [&str; 34] = [
     "qml/App.qml",
     "qml/Main.qml",
     "qml/AppHeader.qml",
@@ -20,6 +20,8 @@ const QML: [&str; 32] = [
     "qml/DetailsPanel.qml",
     "qml/DetailRow.qml",
     "qml/LibraryPage.qml",
+    "qml/ClipPlayer.qml",
+    "qml/PlayerButton.qml",
     "qml/NowPage.qml",
     "qml/Waveform.qml",
     "qml/DashedBox.qml",

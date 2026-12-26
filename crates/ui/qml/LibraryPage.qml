@@ -11,6 +11,9 @@ FocusScope {
     // The page is on screen and the window is active: re-read the clips
     // (also rolls the headings over at midnight).
     property bool active: false
+
+    // The user wants to watch `entry`; the window shows the player.
+    signal playRequested(var entry)
     property string selectedPath: ""
     // The clip the last failed rename or trash was about.
     property string errorPath: ""
@@ -38,6 +41,11 @@ FocusScope {
 
     ClipLibrary {
         id: library
+    }
+
+    // Opens the clip in the default player.
+    function openExternal(path) {
+        library.openExternal(path);
     }
 
     function moveSelection(step) {
@@ -85,8 +93,8 @@ FocusScope {
         }
     }
 
-    Keys.onReturnPressed: if (selectedClip) library.play(selectedPath)
-    Keys.onEnterPressed: if (selectedClip) library.play(selectedPath)
+    Keys.onReturnPressed: if (selectedClip) playRequested(selectedClip)
+    Keys.onEnterPressed: if (selectedClip) playRequested(selectedClip)
 
     RowLayout {
         anchors.fill: parent
@@ -176,7 +184,10 @@ FocusScope {
                                         page.selectedPath = modelData.path;
                                         page.forceActiveFocus();
                                     }
-                                    onPlayRequested: library.play(modelData.path)
+                                    onPlayRequested: {
+                                        page.selectedPath = modelData.path;
+                                        page.playRequested(modelData);
+                                    }
                                 }
                             }
                         }
@@ -219,7 +230,7 @@ FocusScope {
             Layout.preferredWidth: Theme.panelWidth
             visible: page.selectedClip !== null
             entry: page.selectedClip
-            onPlayRequested: path => library.play(path)
+            onPlayRequested: page.playRequested(page.selectedClip)
             onTrimRequested: path => library.trim(path)
             onCopyRequested: path => library.copyFile(path)
             onShowRequested: path => library.showInFolder(path)

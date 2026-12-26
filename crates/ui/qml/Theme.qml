@@ -149,6 +149,23 @@ QtObject {
     readonly property int progressHeight: 14
     readonly property real disabledOpacity: 0.4
 
+    // Clip player (ADR 0027). The bars keep the text readable over the
+    // picture in full screen.
+    readonly property color scrim: Qt.rgba(15 / 255, 20 / 255, 43 / 255, 0.8)
+    readonly property color playerBar: Qt.rgba(15 / 255, 20 / 255, 43 / 255, 0.75)
+    readonly property color picture: "#000000"
+    readonly property int playerMargin: 24
+    readonly property int playerBarHeight: 60
+    readonly property int playerButtonSize: 40
+    readonly property int playerGlyphSize: 20
+    readonly property int playerPillHeight: 36
+    readonly property int playerVolumeWidth: 96
+    readonly property int sliderTrack: 6
+    readonly property int sliderKnob: 16
+    readonly property int playerSkip: 5000
+    readonly property int playerScrubInterval: 80
+    readonly property int playerHideDelay: 2500
+
     // Save popup.
     readonly property int toastWidth: 400
     readonly property int toastHeight: 128
