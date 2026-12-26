@@ -1,6 +1,6 @@
 # 0032. Running saves delay the daemon's exit
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-26
 - **Issue:** #163
 - **Amends:** 0014 ("Lifetimes": the daemon exits when the app quits), 0016
