@@ -23,6 +23,7 @@ pub mod naming;
 pub mod packet;
 pub mod recorder;
 pub mod replay;
+pub mod source;
 pub mod status;
 pub mod stream;
 pub mod user_dirs;

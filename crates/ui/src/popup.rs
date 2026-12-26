@@ -31,15 +31,16 @@ pub struct PopupView {
     pub failed: bool,
     /// `saved!` or `not saved`.
     pub title: String,
-    /// `0:30 · 48 mb`, or the reason a save failed.
+    /// `0:30 · 48 mb · DP-1`, or the reason a save failed.
     pub detail: String,
     /// The clip's folder, home shortened to `~`; empty on failure.
     pub place: String,
 }
 
-/// The popup for `result`; `home` is `$HOME`, if set.
+/// The popup for `result`; `screen` is the one the clip shows, `home` is
+/// `$HOME`, if set.
 #[must_use]
-pub fn popup_view(result: &SaveResult, home: Option<&str>) -> PopupView {
+pub fn popup_view(result: &SaveResult, screen: &str, home: Option<&str>) -> PopupView {
     match result {
         SaveResult::Saved {
             path,
@@ -54,12 +55,11 @@ pub fn popup_view(result: &SaveResult, home: Option<&str>) -> PopupView {
             if let Some(bytes) = size_bytes {
                 parts.push(format_size(*bytes));
             }
-            let detail = if parts.is_empty() {
-                file.file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-            } else {
-                parts.join(" · ")
-            };
+            if parts.is_empty() {
+                parts.extend(file.file_name().map(|n| n.to_string_lossy().into_owned()));
+            }
+            parts.push(screen.to_owned());
+            let detail = parts.join(" · ");
             let folder = file.parent().unwrap_or(Path::new("/"));
             PopupView {
                 failed: false,
@@ -121,6 +121,7 @@ mod tests {
                 Some(30_000),
                 Some(48_000_000),
             ),
+            "DP-1",
             Some("/home/u"),
         );
         assert_eq!(
@@ -128,7 +129,7 @@ mod tests {
             PopupView {
                 failed: false,
                 title: "saved!".to_owned(),
-                detail: "0:30 · 48 mb".to_owned(),
+                detail: "0:30 · 48 mb · DP-1".to_owned(),
                 place: "~/Videos/Clips".to_owned(),
             }
         );
@@ -139,20 +140,24 @@ mod tests {
         let p = "/home/u/Videos/Clips/x.mp4";
         let home = Some("/home/u");
         assert_eq!(
-            popup_view(&saved(p, Some(30_000), None), home).detail,
-            "0:30"
+            popup_view(&saved(p, Some(30_000), None), "DP-1", home).detail,
+            "0:30 · DP-1"
         );
         assert_eq!(
-            popup_view(&saved(p, None, Some(48_000_000)), home).detail,
-            "48 mb"
+            popup_view(&saved(p, None, Some(48_000_000)), "DP-1", home).detail,
+            "48 mb · DP-1"
         );
-        assert_eq!(popup_view(&saved(p, None, None), home).detail, "x.mp4");
+        assert_eq!(
+            popup_view(&saved(p, None, None), "DP-1", home).detail,
+            "x.mp4 · DP-1"
+        );
     }
 
     #[test]
     fn home_is_shortened_only_as_a_whole_component() {
-        let place =
-            |path: &str, home: Option<&str>| popup_view(&saved(path, None, None), home).place;
+        let place = |path: &str, home: Option<&str>| {
+            popup_view(&saved(path, None, None), "DP-1", home).place
+        };
         assert_eq!(place("/home/u/Clips/a.mp4", Some("/home/u")), "~/Clips");
         assert_eq!(place("/home/u/Clips/a.mp4", Some("/home/u/")), "~/Clips");
         assert_eq!(place("/home/u/a.mp4", Some("/home/u")), "~");
@@ -171,6 +176,7 @@ mod tests {
             &SaveResult::Failed {
                 reason: "  recording is not running\nmore detail ".to_owned(),
             },
+            "DP-1",
             Some("/home/u"),
         );
         assert_eq!(
@@ -190,6 +196,7 @@ mod tests {
             &SaveResult::Failed {
                 reason: " ".to_owned(),
             },
+            "DP-1",
             None,
         );
         assert_eq!(v.detail, "unknown error");

@@ -10,9 +10,13 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
-use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::screencast::{
+    CursorMode, Screencast, SelectSourcesOptions, SourceType, Stream as CastStream,
+};
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
 use ashpd::zbus::export::futures_core::Stream;
+
+use furikaerukoto_core::source::Source;
 
 use crate::gst::glib;
 
@@ -25,8 +29,10 @@ pub enum PortalError {
     /// `Registry.Register` failed: usually the `.desktop` file is not
     /// installed. No portal session is opened (ADR 0005).
     Register(String),
-    /// The ScreenCast request failed or was cancelled.
+    /// The ScreenCast request failed.
     ScreenCast(String),
+    /// The user closed the screen picker without picking.
+    Cancelled,
     /// The GlobalShortcuts portal is missing, refused, or its session ended.
     Shortcut(String),
     /// The user cancelled the shortcut dialog.
@@ -42,6 +48,9 @@ impl fmt::Display for PortalError {
                  is {APP_ID}.desktop installed?"
             ),
             Self::ScreenCast(e) => write!(f, "screen capture portal failed: {e}"),
+            Self::Cancelled => {
+                f.write_str("screen capture portal failed: Portal request was cancelled")
+            }
             Self::Shortcut(e) => write!(
                 f,
                 "global shortcut portal unavailable ({e}); bind `furikaerukoto save` \
@@ -68,8 +77,8 @@ pub struct ScreenCast {
     pub fd: OwnedFd,
     /// PipeWire node id of the monitor stream.
     pub node: u32,
-    /// Stream size, if the portal reports it.
-    pub size: Option<(i32, i32)>,
+    /// The recorded screen, as the portal describes it (ADR 0029).
+    pub source: Source,
     /// Token to restore this selection without a dialog; store it (#14).
     pub restore_token: Option<String>,
     /// The app ID was registered before this session was opened.
@@ -108,11 +117,13 @@ where
 
 /// Registers the app ID (once per process), then opens a ScreenCast session for one monitor with
 /// the cursor embedded, persisted until revoked (`persist_mode = 2`).
-/// Shows the portal dialog unless `restore_token` is accepted.
+/// Shows the portal dialog unless `restore_token` is accepted. Another
+/// screen cast may be open meanwhile; it is not affected.
 ///
 /// # Errors
 /// [`PortalError::Register`] before any portal call if registration fails;
-/// [`PortalError::ScreenCast`] if the request fails or is cancelled.
+/// [`PortalError::Cancelled`] if the user closes the dialog;
+/// [`PortalError::ScreenCast`] if the request fails.
 pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, PortalError> {
     glib::MainContext::new().block_on(async {
         register_once(&REGISTERED, || async {
@@ -129,51 +140,75 @@ pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, Portal
             .create_session(CreateSessionOptions::default())
             .await
             .map_err(cast)?;
-        proxy
-            .select_sources(
-                &session,
-                SelectSourcesOptions::default()
-                    .set_cursor_mode(CursorMode::EMBEDDED)
-                    .set_sources(SourceType::MONITOR)
-                    .set_multiple(false)
-                    .set_persist_mode(PersistMode::ExplicitlyRevoked)
-                    .set_restore_token(restore_token),
-            )
-            .await
-            .map_err(cast)?
-            .response()
-            .map_err(cast)?;
-        let streams = proxy
-            .start(&session, None, Default::default())
-            .await
-            .map_err(cast)?
-            .response()
-            .map_err(cast)?;
-        let stream = streams
-            .streams()
-            .first()
-            .ok_or_else(|| PortalError::ScreenCast("portal returned no stream".into()))?;
-        let (node, size) = (stream.pipe_wire_node_id(), stream.size());
-        let restore_token = streams.restore_token().map(str::to_owned);
-        let fd = proxy
-            .open_pipe_wire_remote(&session, Default::default())
-            .await
-            .map_err(cast)?;
-        Ok(ScreenCast {
-            fd,
-            node,
-            size,
-            restore_token,
-            registered: Registered(()),
-            session,
-        })
+        // A failed session is closed at once: the daemon lives on, and with
+        // it the connection that would keep the session open.
+        match pick(&proxy, &session, restore_token).await {
+            Ok((fd, stream, restore_token)) => Ok(ScreenCast {
+                fd,
+                node: stream.pipe_wire_node_id(),
+                source: Source {
+                    position: stream.position(),
+                    size: stream.size(),
+                    mapping_id: stream.mapping_id().map(str::to_owned),
+                },
+                restore_token,
+                registered: Registered(()),
+                session,
+            }),
+            Err(e) => {
+                let _ = session.close().await;
+                Err(e)
+            }
+        }
     })
+}
+
+/// Lets the user pick a screen for `session`, or restores the one
+/// `restore_token` stands for. Returns the `PipeWire` remote, the stream and
+/// the new token.
+async fn pick(
+    proxy: &Screencast,
+    session: &Session<Screencast>,
+    restore_token: Option<&str>,
+) -> Result<(OwnedFd, CastStream, Option<String>), PortalError> {
+    let cast = |e: ashpd::Error| screencast_error(&e);
+    proxy
+        .select_sources(
+            session,
+            SelectSourcesOptions::default()
+                .set_cursor_mode(CursorMode::EMBEDDED)
+                .set_sources(SourceType::MONITOR)
+                .set_multiple(false)
+                .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                .set_restore_token(restore_token),
+        )
+        .await
+        .map_err(cast)?
+        .response()
+        .map_err(cast)?;
+    let streams = proxy
+        .start(session, None, Default::default())
+        .await
+        .map_err(cast)?
+        .response()
+        .map_err(cast)?;
+    let stream = streams
+        .streams()
+        .first()
+        .cloned()
+        .ok_or_else(|| PortalError::ScreenCast("portal returned no stream".into()))?;
+    let fd = proxy
+        .open_pipe_wire_remote(session, Default::default())
+        .await
+        .map_err(cast)?;
+    Ok((fd, stream, streams.restore_token().map(str::to_owned)))
 }
 
 /// A ScreenCast failure in words that point to the likely cause.
 /// The part before the first `;` is the short form the tray shows.
 fn screencast_error(e: &ashpd::Error) -> PortalError {
     PortalError::ScreenCast(match e {
+        ashpd::Error::Response(ResponseError::Cancelled) => return PortalError::Cancelled,
         // #90: a portal left over from another desktop session routes the
         // request to that desktop's backend, which refuses.
         ashpd::Error::Response(ResponseError::Other) => {

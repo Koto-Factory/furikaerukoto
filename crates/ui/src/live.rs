@@ -68,6 +68,25 @@ pub async fn save_last(conn: &Connection, seconds: u32) -> Result<String, String
     }
 }
 
+/// Calls `ChangeSource` on the session bus: the desktop's picker shows. It
+/// never starts the daemon, which would record the stored screen first.
+///
+/// # Errors
+/// A message for the user.
+pub async fn change_source_on_session_bus() -> Result<(), String> {
+    change_source(&connect().await?).await
+}
+
+async fn change_source(conn: &Connection) -> Result<(), String> {
+    let call = async {
+        proxy(conn)
+            .await?
+            .call_with_flags::<_, _, ()>("ChangeSource", MethodFlags::NO_AUTO_START, &())
+            .await
+    };
+    call.await.map(|_| ()).map_err(|e| describe(&e))
+}
+
 /// Calls `LiveBuffer`, without starting the daemon. `None` while nothing is
 /// recorded.
 ///
@@ -111,6 +130,7 @@ fn live_from_dict(mut dict: HashMap<String, OwnedVariant>) -> Option<Live> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use zbus::Variant;
 
@@ -164,6 +184,7 @@ mod tests {
     struct FakeDaemon {
         recording: bool,
         saved: Mutex<Vec<u32>>,
+        changes: AtomicUsize,
     }
 
     #[zbus::interface(name = "fyi.yoroi.Furikaerukoto1")]
@@ -171,6 +192,10 @@ mod tests {
         fn save_last(&self, seconds: u32) -> String {
             self.saved.lock().unwrap().push(seconds);
             "/clips/short.mp4".into()
+        }
+
+        fn change_source(&self) {
+            self.changes.fetch_add(1, Ordering::SeqCst);
         }
 
         fn live_buffer(&self) -> HashMap<String, OwnedVariant> {
@@ -186,6 +211,7 @@ mod tests {
         let daemon = FakeDaemon {
             recording,
             saved: Mutex::default(),
+            changes: AtomicUsize::new(0),
         };
         zbus::block_on(
             zbus::connection::Builder::address(bus.address.as_str())
@@ -215,6 +241,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(*daemon.get().await.saved.lock().unwrap(), [30]);
+            assert_eq!(change_source(&client).await, Ok(()));
+            assert_eq!(daemon.get().await.changes.load(Ordering::SeqCst), 1);
         });
     }
 
@@ -229,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn neither_call_starts_the_daemon() {
+    fn no_call_starts_the_daemon() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
@@ -237,6 +265,7 @@ mod tests {
         zbus::block_on(async {
             assert!(live_buffer(&client).await.is_err());
             assert!(save_last(&client, 30).await.is_err());
+            assert!(change_source(&client).await.is_err());
         });
         std::thread::sleep(Duration::from_millis(300));
         assert!(!bus.activated().exists(), "a call activated the daemon");

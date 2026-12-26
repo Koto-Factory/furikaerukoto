@@ -241,6 +241,7 @@ mod tests {
             last_error: String::new(),
             wake_phrase: "off".into(),
             wake_phrase_model: String::new(),
+            source: None,
         }
     }
 

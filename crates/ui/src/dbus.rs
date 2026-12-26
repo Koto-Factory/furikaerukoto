@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use std::time::Duration;
 
+use furikaerukoto_core::source::Source;
 use zbus::message::{Flags, Type};
 use zbus::names::ErrorName;
 use zbus::{Message, OwnedVariant, fdo};
@@ -47,6 +48,8 @@ pub enum Incoming {
     ClipSaved(String),
     /// `SaveFailed(reason)`
     SaveFailed(String),
+    /// `SourceChangeFailed(reason)`
+    SourceChangeFailed(String),
 }
 
 /// The status from a `GetAll` reply.
@@ -73,6 +76,26 @@ pub fn status_from_all(mut all: HashMap<String, OwnedVariant>) -> Result<Status,
         // An older daemon that still runs after an update has none.
         wake_phrase: take(&mut all, "WakePhrase").unwrap_or_else(|_| "off".into()),
         wake_phrase_model: take(&mut all, "WakePhraseModel").unwrap_or_default(),
+        source: take(&mut all, "Source").map_or(None, source_from_dict),
+    })
+}
+
+/// The value of `Source`; `None` for the empty one, when nothing is
+/// recorded. Unknown entries and values of the wrong type are skipped.
+fn source_from_dict(mut dict: HashMap<String, OwnedVariant>) -> Option<Source> {
+    fn take<T: TryFrom<OwnedVariant>>(
+        dict: &mut HashMap<String, OwnedVariant>,
+        key: &str,
+    ) -> Option<T> {
+        T::try_from(dict.remove(key)?).ok()
+    }
+    if dict.is_empty() {
+        return None;
+    }
+    Some(Source {
+        position: take(&mut dict, "position"),
+        size: take(&mut dict, "size"),
+        mapping_id: take(&mut dict, "mapping_id"),
     })
 }
 
@@ -89,6 +112,7 @@ pub fn update_from_changed(changed: HashMap<String, OwnedVariant>) -> PropertyUp
             "LastError" => update.last_error = value.try_into().ok(),
             "WakePhrase" => update.wake_phrase = value.try_into().ok(),
             "WakePhraseModel" => update.wake_phrase_model = value.try_into().ok(),
+            "Source" => update.source = value.try_into().ok().map(source_from_dict),
             _ => {}
         }
     }
@@ -150,6 +174,10 @@ pub fn classify(message: &Message) -> Option<Incoming> {
         (OBJECT_PATH, INTERFACE, "SaveFailed") => {
             let (reason,): (String,) = body.deserialize().ok()?;
             Some(Incoming::SaveFailed(reason))
+        }
+        (OBJECT_PATH, INTERFACE, "SourceChangeFailed") => {
+            let (reason,): (String,) = body.deserialize().ok()?;
+            Some(Incoming::SourceChangeFailed(reason))
         }
         _ => None,
     }
@@ -252,6 +280,54 @@ mod tests {
         )
     }
 
+    fn source_value() -> OwnedVariant {
+        value(HashMap::from([
+            ("type", Variant::from("monitor")),
+            ("position", Variant::from((1920, 0))),
+            ("size", Variant::from((1920, 1080))),
+            ("mapping_id", Variant::from("DP-2")),
+            ("something_new", Variant::from(true)),
+        ]))
+    }
+
+    fn source() -> Source {
+        Source {
+            position: Some((1920, 0)),
+            size: Some((1920, 1080)),
+            mapping_id: Some("DP-2".into()),
+        }
+    }
+
+    #[test]
+    fn reads_the_source() {
+        let mut all = all_properties();
+        all.insert("Source".into(), source_value());
+        assert_eq!(status_from_all(all).unwrap().source, Some(source()));
+
+        let changed = |v| update_from_changed(HashMap::from([("Source".to_owned(), v)])).source;
+        assert_eq!(changed(source_value()), Some(Some(source())));
+        // Nothing is recorded any more.
+        let empty = HashMap::<&str, Variant<'_>>::new();
+        assert_eq!(changed(value(empty)), Some(None));
+        // The portal said nothing, but something is recorded.
+        let bare = HashMap::from([("type", Variant::from("monitor"))]);
+        assert_eq!(changed(value(bare)), Some(Some(Source::default())));
+    }
+
+    #[test]
+    fn reads_a_failed_source_change() {
+        let message = signal(
+            OBJECT_PATH,
+            INTERFACE,
+            "SourceChangeFailed",
+            &("no portal",),
+        );
+        assert_eq!(
+            classify(&message),
+            Some(Incoming::SourceChangeFailed("no portal".into()))
+        );
+    }
+
     #[test]
     fn reads_a_get_all_reply() {
         assert_eq!(
@@ -263,6 +339,7 @@ mod tests {
                 last_error: String::new(),
                 wake_phrase: "listening".into(),
                 wake_phrase_model: "hey_jarvis-2.2.0".into(),
+                source: None,
             })
         );
     }

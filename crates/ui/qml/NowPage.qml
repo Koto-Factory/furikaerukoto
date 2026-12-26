@@ -94,6 +94,32 @@ FocusScope {
             color: page.view.failed ? Theme.danger : Theme.textMuted
         }
 
+        // Another screen, and what that does to the buffer.
+        RowLayout {
+            Layout.fillHeight: false
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: page.mix(Theme.tinySpacing, Theme.spacing)
+            spacing: Theme.smallSpacing
+            visible: (page.view.changeLabel ?? "") !== ""
+
+            PillButton {
+                implicitWidth: implicitContentWidth + 2 * Theme.spacing
+                implicitHeight: Theme.nowChangeHeight
+                textSize: Theme.sizeBody
+                text: page.view.changeLabel ?? ""
+                Accessible.name: text + ", " + changeHint.text
+                onClicked: live.changeScreen()
+            }
+            Text {
+                id: changeHint
+                text: page.view.changeHint ?? ""
+                font.family: Theme.textFamily
+                font.pixelSize: Theme.sizeBody
+                font.weight: Theme.weightMedium
+                color: Theme.textMuted
+            }
+        }
+
         GlassPanel {
             Layout.fillWidth: true
             Layout.topMargin: page.mix(Theme.nowGap, Theme.columnGap)

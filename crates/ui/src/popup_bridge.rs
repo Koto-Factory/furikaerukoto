@@ -20,10 +20,12 @@ use cxx_qt_lib::QString;
 use furikaerukoto_core::locations::{config_path, load};
 
 use crate::blur_region::rounded_region;
-use crate::demo::sample_results;
+use crate::demo::{sample_results, sample_screens, sample_source};
 use crate::popup::{SaveResult, popup_view};
 use crate::popup_host::{Host, NameChange, save_result};
+use crate::recorded::Recorded;
 use crate::scan::{clip_facts, watch_target};
+use crate::screens_bridge::screens;
 use crate::watch;
 
 /// Owned while the popup can show; the daemon then skips save
@@ -121,6 +123,8 @@ pub struct SaveNoticeRust {
     title: QString,
     detail: QString,
     place: QString,
+    /// The screen the next result's clip shows.
+    recorded: Recorded,
     /// `[popup] enabled`, as last read.
     host: Host,
     /// The session bus, once `follow` ran; holds the popup's bus name.
@@ -138,7 +142,11 @@ macro_rules! set {
 }
 
 impl qobject::SaveNotice {
-    fn show_sample(self: Pin<&mut Self>, index: i32) {
+    fn show_sample(mut self: Pin<&mut Self>, index: i32) {
+        self.as_mut()
+            .rust_mut()
+            .recorded
+            .follow(Some(&sample_source()), sample_screens);
         let home = std::env::var("HOME").ok();
         let dir = format!("{}/Videos/Clips", home.as_deref().unwrap_or(""));
         let samples = sample_results(&dir);
@@ -147,7 +155,7 @@ impl qobject::SaveNotice {
     }
 
     fn show(mut self: Pin<&mut Self>, result: &SaveResult, home: Option<&str>) {
-        let v = popup_view(result, home);
+        let v = popup_view(result, self.rust().recorded.name(), home);
         set!(self, failed, failed_changed, v.failed);
         set!(self, title, title_changed, QString::from(&v.title));
         set!(self, detail, detail_changed, QString::from(&v.detail));
@@ -174,6 +182,17 @@ impl qobject::SaveNotice {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let result = zbus::block_on(watch::watch(&conn, |event| {
+                // Queued in the order of the signals: the last source before
+                // a clip is the clip's (ADR 0029).
+                if let Some(source) = event.source() {
+                    let source = source.cloned();
+                    return thread
+                        .queue(move |mut notice| {
+                            let recorded = &mut notice.as_mut().rust_mut().recorded;
+                            recorded.follow(source.as_ref(), screens);
+                        })
+                        .is_ok();
+                }
                 // The file is complete once `ClipSaved` is sent (ADR 0009).
                 match save_result(&event, clip_facts) {
                     Some(result) => thread.queue(move |notice| notice.deliver(&result)).is_ok(),

@@ -1,6 +1,8 @@
 //! What the window shows, derived from what the daemon reported. No Qt and no
 //! D-Bus here: the bridge feeds [`Event`]s in and copies the [`View`] out.
 
+use furikaerukoto_core::source::Source;
+
 /// The daemon's properties (`docs/dbus.md`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Status {
@@ -16,6 +18,8 @@ pub struct Status {
     pub wake_phrase: String,
     /// `WakePhraseModel`: ID and version of the model it listens with.
     pub wake_phrase_model: String,
+    /// `Source`: what is recorded; `None` unless recording.
+    pub source: Option<Source>,
 }
 
 /// The properties a `PropertiesChanged` signal carried; `None` for those it
@@ -34,6 +38,9 @@ pub struct PropertyUpdate {
     pub wake_phrase: Option<String>,
     /// `WakePhraseModel`
     pub wake_phrase_model: Option<String>,
+    /// `Source`; the inner `None` says that nothing is recorded.
+    #[allow(clippy::option_option)] // not mentioned, or nothing recorded
+    pub source: Option<Option<Source>>,
 }
 
 impl Status {
@@ -56,6 +63,9 @@ impl Status {
         }
         if let Some(model) = update.wake_phrase_model {
             self.wake_phrase_model = model;
+        }
+        if let Some(source) = update.source {
+            self.source = source;
         }
     }
 }
@@ -98,6 +108,10 @@ pub enum Event {
     ClipSaved(String),
     /// A `SaveFailed` signal.
     SaveFailed(String),
+    /// A `SourceChangeFailed` signal, or the call itself failed.
+    SourceChangeFailed(String),
+    /// The user pressed "change screen".
+    SourceChangeAsked,
     /// The user pressed "Save clip".
     SaveStarted,
     /// The window's own `Save` call returned.
@@ -113,11 +127,36 @@ pub struct UiState {
     pub saving: bool,
     /// The last save's outcome, if any was seen.
     pub outcome: Option<SaveOutcome>,
+    /// Why the last change of the screen failed; empty if it did not, or if
+    /// something newer happened.
+    pub change_error: String,
+}
+
+impl Event {
+    /// The recorded source, if this event says what it is.
+    #[must_use]
+    #[allow(clippy::option_option)] // as in `PropertyUpdate`
+    pub fn source(&self) -> Option<Option<&Source>> {
+        match self {
+            Self::Snapshot(status) => Some(status.source.as_ref()),
+            Self::Changed(update) => update.source.as_ref().map(Option::as_ref),
+            _ => None,
+        }
+    }
 }
 
 impl UiState {
     /// Applies one event.
     pub fn apply(&mut self, event: Event) {
+        if matches!(
+            event,
+            Event::ClipSaved(_)
+                | Event::SaveFailed(_)
+                | Event::SaveStarted
+                | Event::SourceChangeAsked
+        ) {
+            self.change_error.clear();
+        }
         match event {
             Event::Snapshot(status) => self.daemon = Daemon::Running(status),
             Event::Changed(update) => {
@@ -131,6 +170,8 @@ impl UiState {
             Event::Unreachable(reason) => self.daemon = Daemon::Unreachable(reason),
             Event::ClipSaved(path) => self.outcome = Some(SaveOutcome::Saved(path)),
             Event::SaveFailed(reason) => self.outcome = Some(SaveOutcome::Failed(reason)),
+            Event::SourceChangeFailed(reason) => self.change_error = reason,
+            Event::SourceChangeAsked => {}
             Event::SaveStarted => self.saving = true,
             Event::SaveReturned(result) => {
                 self.saving = false;
@@ -289,6 +330,7 @@ mod tests {
             last_error: String::new(),
             wake_phrase: "off".into(),
             wake_phrase_model: String::new(),
+            source: None,
         }
     }
 
@@ -308,6 +350,7 @@ mod tests {
             last_error: error.into(),
             wake_phrase: "off".into(),
             wake_phrase_model: String::new(),
+            source: None,
         })])
     }
 

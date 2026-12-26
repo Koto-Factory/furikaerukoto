@@ -41,8 +41,10 @@ mod popup;
 mod popup_bridge;
 mod popup_host;
 mod read_timer;
+mod recorded;
 mod restart;
 mod scan;
+mod screens_bridge;
 mod settings_bridge;
 #[cfg(test)]
 mod test_bus;

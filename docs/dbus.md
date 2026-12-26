@@ -23,14 +23,17 @@ interface (`…2`); additions to `…1` must stay compatible.
 | Method | `LiveBuffer` | `() → a{sv}` | The setup in use and the loudness of the buffered audio (ADR 0022). Empty unless recording. |
 | Method | `Start` | `() → ()` | Starts recording from `idle` or `error`; a no-op otherwise. Returns at once. |
 | Method | `Stop` | `() → ()` | Stops recording, ends the screen cast and drops the buffer; a no-op while `idle`. |
+| Method | `ChangeSource` | `() → ()` | Shows the desktop's picker for another screen to record (ADR 0029). Returns at once. |
 | Property | `State` | `s` | `idle`, `starting`, `recording` or `error`. Read-only. |
 | Property | `BufferedSeconds` | `d` | Span of the buffer in seconds. Read-only. |
 | Property | `BufferedBytes` | `t` | Bytes held by the buffer. Read-only. |
 | Property | `LastError` | `s` | Why `State` is `error`; empty otherwise. Read-only. |
 | Property | `WakePhrase` | `s` | Whether the wake phrase is listened for, and why not; see below. Read-only. |
 | Property | `WakePhraseModel` | `s` | The model it is listened for with; see below. Read-only. |
+| Property | `Source` | `a{sv}` | The recorded screen; see below. Empty unless recording. Read-only. |
 | Signal | `ClipSaved` | `(s path)` | A clip was saved and is in place at `path`. |
 | Signal | `SaveFailed` | `(s reason)` | A save failed. |
+| Signal | `SourceChangeFailed` | `(s reason)` | `ChangeSource` could not show the picker. |
 
 Capture starts when the daemon launches (ADR 0006). `Start` and `Stop`
 pause and resume it (ADR 0014):
@@ -94,6 +97,43 @@ example `hey_clip_that-0.0.1` or `hey_jarvis-2.2.0`; empty unless `WakePhrase`
 is `listening`. The version follows the last `-`. It can differ from
 `[wake_phrase] model` in `config.toml` until recording next starts. Clients
 must expect IDs they don't know.
+
+### `Source`
+
+What is recorded, as the portal describes it (ADR 0029). Empty unless `State`
+is `recording`; clients must ignore keys they don't know. `type` is always
+there while recording, the others only if the portal reports them.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `type` | `s` | `monitor`, the only value for now |
+| `position` | `(ii)` | Top left corner in the desktop's layout |
+| `size` | `(ii)` | Size in the desktop's layout |
+| `mapping_id` | `s` | The portal's identifier; on KDE the output's name, such as `DP-1` |
+
+The daemon doesn't know the screens, so clients find the name themselves: the
+app takes the only screen with this position and size, or else the one called
+`mapping_id`, or else says "your screen".
+
+The last `Source` signalled before a `ClipSaved` or `SaveFailed` belongs to
+that save, also if the screen has changed since.
+
+### `ChangeSource`
+
+Shows the portal's screen picker, always, without the stored restore token.
+
+- While it is open nothing changes: a running recording goes on and can be
+  saved.
+- Cancelling it changes nothing and is not reported.
+- When a screen is picked, its token is stored, running saves finish, and the
+  recording starts again on that screen with an empty buffer: `State` goes
+  `starting`, then `recording` or `error`. From `idle` or `error` it starts
+  one.
+- `config.toml` is read before the picker shows. If it is invalid, or the
+  portal fails, `SourceChangeFailed` says why and the recording goes on.
+- A call while a start is under way or a picker is open does nothing.
+- `Stop` wins: a screen picked afterwards is discarded, unless
+  `ChangeSource` was called again in the meantime.
 
 ### `Save`
 
@@ -170,7 +210,7 @@ bus) also exits with status 1 and a message.
 ## Recorder
 
 The service talks to the recorder through `furikaerukoto_core::recorder::Recorder`
-(a status snapshot, `save`, `save_last`, `live_buffer`, `start` and `stop`). The daemon serves `CaptureRecorder`
+(a status snapshot, `save`, `save_last`, `live_buffer`, `start`, `stop` and `change_source`). The daemon serves `CaptureRecorder`
 (`crates/daemon/src/recorder.rs`, #48):
 
 - At launch, after it owns the bus name, and on every `Start`, it reads
@@ -349,7 +389,7 @@ alone, without the app.
 The "now" tab is shown first (`--tab now|clips|settings` picks another). It
 follows the properties, and calls `LiveBuffer` twice a second only while it
 is on screen and the state is `recording`. Its buttons call `SaveLast(30)`,
-`Save` and, while paused or after an error, `Start`.
+`Save`, `ChangeSource` and, while paused or after an error, `Start`.
 
 Private interfaces (not API, may change):
 
@@ -366,7 +406,7 @@ and exits with status 0. With `--background` it exits without the call.
 The app shows the save popup (ADR 0013, #70) as a layer-shell overlay at
 the top right of the active monitor for every `ClipSaved` and `SaveFailed`,
 whatever started the save. It reads the clip's length and size from the
-file. The overlay exists only while a popup shows. (Until #83 this was a
+file and takes the screen from `Source`. The overlay exists only while a popup shows. (Until #83 this was a
 separate process, `furikaerukoto-ui --popup` in `furikaerukoto-popup.service`;
 both are gone.)
 
@@ -415,7 +455,7 @@ target/release/furikaerukoto-daemon
 The first start shows the screen picker. The portal's restore token is then
 kept in `$XDG_STATE_HOME/furikaerukoto/screencast-token` (`~/.local/state/…`,
 mode 0600) and offered on every later start, so the picker stays away until
-the permission is revoked (#14). To be asked again, delete that file. A token
+the permission is revoked (#14). `ChangeSource` asks again. A token
 that can't be read or written is logged; capture still runs.
 
 

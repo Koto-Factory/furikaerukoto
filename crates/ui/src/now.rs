@@ -14,6 +14,8 @@ pub const SHORT_SECONDS: u32 = 30;
 /// button for it.
 const RETRY_HINT: &str = "; start recording again to retry";
 
+const CHANGE_SCREEN: &str = "change screen";
+
 /// The daemon's `LiveBuffer` reply: the setup in use and the loudness of the
 /// buffered audio.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -48,6 +50,8 @@ pub struct Input<'a> {
     pub live: Option<&'a Live>,
     /// Why the last "resume" failed; empty if it did not.
     pub start_error: &'a str,
+    /// The recorded screen, as [`crate::recorded::Recorded`] names it.
+    pub screen: &'a str,
     /// The user's home, shown as `~`.
     pub home: Option<&'a str>,
 }
@@ -73,6 +77,11 @@ pub struct NowView {
     pub detail: String,
     /// `detail` says what went wrong.
     pub failed: bool,
+    /// Label of the button that opens the screen picker; empty: no such
+    /// button.
+    pub change_label: String,
+    /// Next to it: what picking a screen does.
+    pub change_hint: String,
     /// Label of the button that starts recording; empty: no such button.
     pub start_label: String,
     /// The time axis and waveforms can be shown.
@@ -129,11 +138,15 @@ pub fn now_view(input: Input<'_>) -> NowView {
                 ..state("starting…", "your desktop may ask which screen to record")
             },
             "idle" => NowView {
+                change_label: CHANGE_SCREEN.into(),
+                change_hint: "starts recording it".into(),
                 start_label: "resume recording".into(),
                 ..state("paused", "nothing is recorded or held in memory")
             },
             "error" => NowView {
                 failed: true,
+                change_label: CHANGE_SCREEN.into(),
+                change_hint: "starts recording it".into(),
                 start_label: "try again".into(),
                 ..state("stopped", without_hint(&status.last_error))
             },
@@ -161,7 +174,9 @@ fn recording(status: &Status, input: Input<'_>) -> NowView {
     let mut view = NowView {
         caption: "held in memory".into(),
         hero: clock(held),
-        detail: "recording your screen".into(),
+        detail: format!("recording {}", input.screen),
+        change_label: CHANGE_SCREEN.into(),
+        change_hint: "the buffer starts again from zero".into(),
         show_save: true,
         all_label: format!("save all {}", clock(held)),
         all_spoken: format!("save the whole buffer, {held} seconds"),
@@ -172,7 +187,7 @@ fn recording(status: &Status, input: Input<'_>) -> NowView {
         return view;
     };
     let window = live.window_seconds;
-    view.detail = format!("of a {} buffer · recording your screen", clock(window));
+    view.detail = format!("of a {} buffer · recording {}", clock(window), input.screen);
     view.timeline = true;
     view.heading = heading(window);
     view.ticks = ticks(window);
@@ -345,6 +360,10 @@ fn notice(input: Input<'_>) -> (String, bool) {
     if !input.start_error.is_empty() {
         return (format!("cannot start: {}", input.start_error), true);
     }
+    if !input.ui.change_error.is_empty() {
+        let reason = &input.ui.change_error;
+        return (format!("cannot change the screen: {reason}"), true);
+    }
     match &input.ui.outcome {
         None => (String::new(), false),
         Some(SaveOutcome::Saved(path)) => {
@@ -385,6 +404,7 @@ mod tests {
                 last_error: error.into(),
                 wake_phrase: "off".into(),
                 wake_phrase_model: String::new(),
+                source: None,
             }),
             ..UiState::default()
         }
@@ -395,8 +415,45 @@ mod tests {
             ui,
             live,
             start_error: "",
+            screen: "DP-1 (24E4)",
             home: Some("/home/d"),
         })
+    }
+
+    #[test]
+    fn the_screen_can_be_changed_unless_a_start_is_under_way() {
+        let of = |state: &str| {
+            let v = show(&running(state, 5.0, ""), None);
+            (v.change_label, v.change_hint)
+        };
+        let label = "change screen".to_owned();
+        assert_eq!(
+            of("recording"),
+            (label.clone(), "the buffer starts again from zero".into())
+        );
+        for state in ["idle", "error"] {
+            assert_eq!(of(state), (label.clone(), "starts recording it".into()));
+        }
+        for state in ["starting", "something new"] {
+            assert_eq!(of(state), (String::new(), String::new()));
+        }
+        let gone = show(&UiState::default(), None);
+        assert_eq!(gone.change_label, "");
+    }
+
+    #[test]
+    fn a_failed_change_shows_until_something_newer_happens() {
+        let mut ui = running("recording", 5.0, "");
+        ui.apply(Event::ClipSaved("/c/a.mp4".into()));
+        ui.apply(Event::SourceChangeFailed("no portal".into()));
+        let v = show(&ui, None);
+        assert_eq!(v.notice, "cannot change the screen: no portal");
+        assert!(v.notice_failed);
+        ui.apply(Event::SourceChangeAsked);
+        assert_eq!(show(&ui, None).notice, "saved a.mp4");
+        ui.apply(Event::SourceChangeFailed("no portal".into()));
+        ui.apply(Event::ClipSaved("/c/b.mp4".into()));
+        assert_eq!(show(&ui, None).notice, "saved b.mp4");
     }
 
     #[test]
@@ -404,7 +461,7 @@ mod tests {
         let v = show(&running("recording", 60.7, ""), Some(&live()));
         assert_eq!(v.caption, "held in memory");
         assert_eq!(v.hero, "1:00");
-        assert_eq!(v.detail, "of a 1:00 buffer · recording your screen");
+        assert_eq!(v.detail, "of a 1:00 buffer · recording DP-1 (24E4)");
         assert!(v.timeline && !v.failed);
         assert_eq!(v.heading, "the last minute");
         assert_eq!(v.legend, "kept by “save 0:30”");
@@ -451,7 +508,7 @@ mod tests {
     fn before_the_first_reply_nothing_is_guessed() {
         let v = show(&running("recording", 8.0, ""), None);
         assert_eq!(v.hero, "0:08");
-        assert_eq!(v.detail, "recording your screen");
+        assert_eq!(v.detail, "recording DP-1 (24E4)");
         assert!(!v.timeline);
         assert_eq!((v.short_label.as_str(), v.footer.as_str()), ("", ""));
         assert!(v.can_save_all);
@@ -541,6 +598,7 @@ mod tests {
             ui: &running("idle", 0.0, ""),
             live: None,
             start_error: "no bus",
+            screen: "DP-1",
             home: None,
         });
         assert_eq!(v.notice, "cannot start: no bus");

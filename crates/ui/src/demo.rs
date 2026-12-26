@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use furikaerukoto_core::config::ColorScheme;
 use furikaerukoto_core::naming::LocalDateTime;
+use furikaerukoto_core::source::{Screen, Source};
 
 use crate::library::{ClipInfo, Date, VideoInfo};
 use crate::model::Status;
@@ -174,7 +175,29 @@ pub fn sample_status() -> Status {
         last_error: String::new(),
         wake_phrase: "off".into(),
         wake_phrase_model: String::new(),
+        source: Some(sample_source()),
     }
+}
+
+/// The recorded one of [`sample_screens`].
+#[must_use]
+pub fn sample_source() -> Source {
+    Source {
+        position: Some((0, 0)),
+        size: Some((2560, 1440)),
+        mapping_id: None,
+    }
+}
+
+/// A desktop with one screen.
+#[must_use]
+pub fn sample_screens() -> Vec<Screen> {
+    vec![Screen {
+        name: "DP-1".to_owned(),
+        model: "U2724D".to_owned(),
+        position: (0, 0),
+        size: (2560, 1440),
+    }]
 }
 
 /// The live buffer that goes with [`sample_status`]: steady game sound with

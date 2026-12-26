@@ -86,6 +86,10 @@ impl Recorder for FakeRecorder {
     fn stop(&self) {
         self.stops.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn change_source(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A private bus with the service on it. zbus serves the connection on its

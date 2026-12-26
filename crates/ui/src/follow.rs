@@ -108,6 +108,9 @@ impl Follower {
             }
             Incoming::ClipSaved(path) => Some(Action::Emit(Event::ClipSaved(path))),
             Incoming::SaveFailed(reason) => Some(Action::Emit(Event::SaveFailed(reason))),
+            Incoming::SourceChangeFailed(reason) => {
+                Some(Action::Emit(Event::SourceChangeFailed(reason)))
+            }
         }
     }
 
@@ -167,6 +170,7 @@ mod tests {
             last_error: String::new(),
             wake_phrase: "off".into(),
             wake_phrase_model: String::new(),
+            source: None,
         }
     }
 

@@ -16,13 +16,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use furikaerukoto_core::config::Codec;
 use furikaerukoto_core::levels::BUCKET;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
+use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::State;
 use notify::Notice;
 use zbus::connection::Builder;
@@ -88,6 +89,10 @@ impl Recorder for IdleRecorder {
     fn start(&self) {}
 
     fn stop(&self) {}
+
+    fn change_source(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The served object. Property values come from the last snapshot taken by
@@ -101,6 +106,8 @@ pub struct Service<R: Recorder> {
     /// The popup process owns [`POPUP_BUS_NAME`]: it reports saves, so
     /// save notifications are skipped (ADR 0013).
     popup_present: Arc<AtomicBool>,
+    /// Save results being signalled right now; `Source` stays put meanwhile.
+    reporting: AtomicUsize,
 }
 
 impl<R: Recorder> Service<R> {
@@ -112,6 +119,7 @@ impl<R: Recorder> Service<R> {
             reported,
             notifications: AtomicBool::new(false),
             popup_present: Arc::new(AtomicBool::new(false)),
+            reporting: AtomicUsize::new(0),
         }
     }
 
@@ -122,17 +130,40 @@ impl<R: Recorder> Service<R> {
     /// Saves, refreshes the properties and emits `ClipSaved` or
     /// `SaveFailed`. Shared by the `Save` method and the hotkey.
     async fn save_and_signal(&self, emitter: &SignalEmitter<'_>) -> Result<String, ServiceError> {
-        self.report_save(self.recorder.save().await, emitter).await
+        let source = self.recorder.status().source;
+        let result = self.recorder.save().await;
+        self.report_save(result, source, emitter).await
     }
 
-    /// What every save does with its result, whoever asked for it.
+    /// What every save does with its result, whoever asked for it. `source`
+    /// is what was recorded when the save was asked for: `Source` says so
+    /// when the result is signalled, even if the screen has changed since
+    /// (ADR 0029).
     async fn report_save(
+        &self,
+        result: Result<PathBuf, SaveError>,
+        source: Option<Source>,
+        emitter: &SignalEmitter<'_>,
+    ) -> Result<String, ServiceError> {
+        // The save may have changed the buffer or the state.
+        let mut now = self.recorder.status();
+        now.source = source;
+        self.reporting.fetch_add(1, Ordering::SeqCst);
+        let reported = match self.report(now, emitter).await {
+            Ok(()) => self.signal_save(result, emitter).await,
+            Err(e) => Err(e.into()),
+        };
+        self.reporting.fetch_sub(1, Ordering::SeqCst);
+        self.update(emitter).await?;
+        reported
+    }
+
+    /// Emits `ClipSaved` or `SaveFailed` and notifies.
+    async fn signal_save(
         &self,
         result: Result<PathBuf, SaveError>,
         emitter: &SignalEmitter<'_>,
     ) -> Result<String, ServiceError> {
-        // The save may have changed the buffer or the state.
-        self.update(emitter).await?;
         match result {
             Ok(path) => {
                 let path = path.to_string_lossy().into_owned();
@@ -169,7 +200,17 @@ impl<R: Recorder> Service<R> {
 
     /// Takes a new snapshot and emits `PropertiesChanged` for what changed.
     async fn update(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
-        let newer = self.recorder.status();
+        let mut newer = self.recorder.status();
+        if self.reporting.load(Ordering::SeqCst) > 0 {
+            // A save result is about to go out with the source it belongs to.
+            newer.source = self.reported().source;
+        }
+        self.report(newer, emitter).await
+    }
+
+    /// Makes `newer` the reported snapshot and emits `PropertiesChanged` for
+    /// what differs.
+    async fn report(&self, newer: RecorderStatus, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
         let (changes, stopped) = {
             let mut reported = self.reported.lock().expect("snapshot lock");
             let changes = reported.changes(&newer);
@@ -199,6 +240,9 @@ impl<R: Recorder> Service<R> {
         if changes.wake_phrase_model {
             self.wake_phrase_model_changed(emitter).await?;
         }
+        if changes.source {
+            self.source_changed(emitter).await?;
+        }
         Ok(())
     }
 }
@@ -220,13 +264,14 @@ impl<R: Recorder> Service<R> {
         seconds: u32,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<String, ServiceError> {
+        let source = self.recorder.status().source;
         let result = if seconds == 0 {
             Err(SaveError::Failed("cannot save the last 0 seconds".into()))
         } else {
             let span = Duration::from_secs(seconds.into());
             self.recorder.save_last(span).await
         };
-        self.report_save(result, &emitter).await
+        self.report_save(result, source, &emitter).await
     }
 
     /// The running capture for the "now" tab (ADR 0022); empty unless
@@ -255,6 +300,36 @@ impl<R: Recorder> Service<R> {
         self.recorder.stop();
         self.update(&emitter).await?;
         Ok(())
+    }
+
+    /// Lets the user pick another screen to record (ADR 0029). Returns at
+    /// once; the state stays as it is until a screen is picked. A no-op while
+    /// a picker is open or a start is under way.
+    #[allow(clippy::needless_pass_by_value)] // as zbus passes it
+    fn change_source(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        let recorder = Arc::clone(&self.recorder);
+        let emitter = emitter.to_owned();
+        // The picker may stay open for minutes.
+        std::thread::spawn(move || {
+            let result = recorder.change_source();
+            let sent = zbus::block_on(async {
+                if let Err(reason) = result {
+                    Self::source_change_failed(&emitter, &reason).await?;
+                }
+                refresh::<R>(emitter.connection()).await
+            });
+            if let Err(e) = sent {
+                eprintln!("furikaerukoto-daemon: cannot report the screen change: {e}");
+            }
+        });
+    }
+
+    /// What is recorded (ADR 0029): `type`, `position`, `size` and
+    /// `mapping_id`, as far as the portal reports them; empty unless
+    /// recording.
+    #[zbus(property)]
+    fn source(&self) -> HashMap<String, OwnedVariant> {
+        self.reported().source.map_or_default(source_dict)
     }
 
     /// `idle`, `starting`, `recording` or `error`.
@@ -303,6 +378,34 @@ impl<R: Recorder> Service<R> {
     /// A save failed.
     #[zbus(signal)]
     async fn save_failed(emitter: &SignalEmitter<'_>, reason: &str) -> zbus::Result<()>;
+
+    /// The screen picker could not be shown. Not sent when the user cancels.
+    #[zbus(signal)]
+    async fn source_change_failed(emitter: &SignalEmitter<'_>, reason: &str) -> zbus::Result<()>;
+}
+
+/// The value of `Source` (`docs/dbus.md`).
+fn source_dict(source: Source) -> HashMap<String, OwnedVariant> {
+    let mut entries: Vec<(&str, Variant<'_>)> = vec![("type", "monitor".into())];
+    if let Some(position) = source.position {
+        entries.push(("position", position.into()));
+    }
+    if let Some(size) = source.size {
+        entries.push(("size", size.into()));
+    }
+    if let Some(id) = source.mapping_id {
+        entries.push(("mapping_id", id.into()));
+    }
+    owned(entries)
+}
+
+/// `entries` as an `a{sv}`.
+fn owned(entries: Vec<(&str, Variant<'_>)>) -> HashMap<String, OwnedVariant> {
+    entries
+        .into_iter()
+        // Fails only for file descriptors; there are none.
+        .filter_map(|(key, value)| Some((key.to_owned(), OwnedVariant::try_from(value).ok()?)))
+        .collect()
 }
 
 /// The reply of `LiveBuffer` (`docs/dbus.md`).
@@ -329,11 +432,7 @@ fn live_dict(live: LiveBuffer) -> HashMap<String, OwnedVariant> {
         entries.push(("width", width.into()));
         entries.push(("height", height.into()));
     }
-    entries
-        .into_iter()
-        // Fails only for file descriptors; there are none.
-        .filter_map(|(key, value)| Some((key.to_owned(), OwnedVariant::try_from(value).ok()?)))
-        .collect()
+    owned(entries)
 }
 
 /// [`BUCKET`] in milliseconds.

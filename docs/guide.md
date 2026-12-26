@@ -70,8 +70,11 @@ systemctl --user disable app-fyi.yoroi.Furikaerukoto.service
 ```
 
 The first start shows the screen picker. Your choice is remembered (the portal's
-restore token), so later starts don't ask again. To pick a different screen, delete
-`~/.local/state/furikaerukoto/screencast-token`, quit furikaerukoto and start it again.
+restore token), so later starts don't ask again.
+
+**To record another screen,** press "change screen" on the "now" tab and pick it. The
+buffer starts again from zero, so save first if you want to keep what it holds; that also
+works while the picker is open. Cancelling the picker changes nothing.
 
 **If something fails** (picker cancelled, invalid config, capture stopped), the daemon
 goes to `error` and stays there: it never retries on its own (ADR 0006).
@@ -121,7 +124,8 @@ rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
 - **Window:** "furikaerukoto" in the application menu opens the window (ADR 0008).
   The "now" tab shows the live buffer: how much is held in memory, waveforms of the
   game sound and the microphone, and buttons to save the last 30 seconds or the whole
-  buffer (the hotkey saves the whole buffer). While recording is paused or has failed, it
+  buffer (the hotkey saves the whole buffer). It names the screen being recorded, or says
+  "your screen" if your desktop doesn't tell which one it is. While recording is paused or has failed, it
   says so and offers to start again.
   The clip library shows your clips with thumbnails and details and follows the
   folder as it changes. Play, copy file (to paste into a chat or upload), show in
@@ -144,7 +148,7 @@ rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
   "System" and "Microphone"; many players then only play the first. A track that is off or
   silent for the whole clip is left out.
 - **Save popup:** a small overlay at the top right of the active monitor, also over games,
-  says when a clip is saved or saving fails. It needs `layer-shell-qt` and a compositor with
+  says when a clip is saved, and of which screen, or that saving failed. It needs `layer-shell-qt` and a compositor with
   layer-shell (KDE, Hyprland, Sway).
 - **Notifications** say the same where the popup can't show, and when capture stops (that
   one stays until dismissed).
