@@ -89,6 +89,13 @@ autostart entry stay too, which does nothing without the program):
 sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
 ```
 
+With the monochrome colours, the grey app icon stays behind in your home folder. Switch
+back to "indigo" before you uninstall, or delete it afterwards:
+
+```bash
+rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
+```
+
 ## Usage
 
 - **Hotkey:** `Ctrl+Shift+F9` saves a clip. It is the suggested shortcut, bound once
@@ -123,7 +130,8 @@ sudo pacman -R furikaerukoto-git    # Debian: sudo apt remove furikaerukoto
   screen, Esc closes. "open in default player" opens the clip in your usual player
   instead. A clip with separate tracks plays one at a time; switch between "game" and
   "mic" next to the volume.
-  Renaming renames the file. `--demo` shows samples instead. "settings" edits the
+  Renaming renames the file. `--demo` shows samples instead, and `--scheme monochrome` shows
+  other colours without changing the setting. "settings" edits the
   [configuration](#configuration) and has "Start with the desktop". Only if Qt 6 was there at install
   time; otherwise the menu entry is hidden.
 - **Clips** go to `$XDG_VIDEOS_DIR/Clips` (usually `~/Videos/Clips`) as
@@ -187,11 +195,14 @@ enabled = true           # the save popup overlay; applies at once
 [wake_phrase]
 enabled = false          # save by voice; needs the phrase's model from the settings page
 model = "hey_jarvis"     # or "hey_clip_that", "video_aufzeichnen"
+
+[appearance]
+color_scheme = "indigo"  # or "monochrome"; applies at once
 ```
 
 A change applies when recording next starts: pause and resume it in the tray, or use
-"restart recording" on the settings page. Both clear the buffer. The popup follows
-`[popup]` changes on its own. Unknown keys are errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
+"restart recording" on the settings page. Both clear the buffer. `[popup]` and
+`[appearance]` changes apply at once. Unknown keys are errors, and values have ranges: `seconds` 5–1800, `framerate` 1–240, `bitrate_kbps`
 1000–200000, `memory_cap_mb` 16–65536; `directory` must be absolute. An invalid file
 puts the daemon in `error`, and `furikaerukoto status` shows the key and line.
 
