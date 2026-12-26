@@ -764,6 +764,10 @@ mod tests {
     #[test]
     fn live_run_fills_buffer_with_running_time_packets() {
         let capture = Capture::start(spec(2), config()).unwrap();
+        wait_for("the first frame", || {
+            buffered(&capture, Stream::Video).is_some()
+        });
+        let encoded = capture.running_time().unwrap();
         wait_for_span(&capture, Stream::Video, 3 * SECOND);
         for t in 0..2 {
             wait_for_span(&capture, Stream::Audio(t), 2 * SECOND);
@@ -793,8 +797,8 @@ mod tests {
             let astart = audio.first_pts().unwrap();
             // Audio starts once the encoder delivered its first frame.
             assert!(
-                astart >= vstart,
-                "track {t}: audio from {astart}, video from {vstart}"
+                astart >= vstart && astart < encoded + SECOND,
+                "track {t}: audio from {astart}, video from {vstart}, encoded at {encoded}"
             );
         }
     }
@@ -1119,8 +1123,11 @@ mod tests {
             drop(capture);
             tx.send("stopped").unwrap();
         });
-        let steps: Vec<_> = (0..3)
-            .map_while(|_| rx.recv_timeout(3 * PATIENCE).ok())
+        // Starting and stopping must not wait for the source.
+        let short = Duration::from_secs(5);
+        let steps: Vec<_> = [short, 3 * PATIENCE, short]
+            .into_iter()
+            .map_while(|limit| rx.recv_timeout(limit).ok())
             .collect();
         // Lets the blocked open() return.
         let _ = std::fs::OpenOptions::new()
@@ -1361,6 +1368,12 @@ mod tests {
         let (system, mic) = (watch_source(&capture, 0), watch_source(&capture, 1));
         wait_for_sound(&mic, 3 * SECOND / 2);
         let (track, samples) = assert_mix_goes_on(&capture, &system);
+        // Not only past the present of a while ago: a mix that stays behind
+        // the clock would be missing at the end of every clip.
+        wait_for("the mix to keep up with the clock", || {
+            let (_, end) = buffered(&capture, Stream::Audio(0)).unwrap();
+            end + SECOND / 2 >= capture.running_time().unwrap()
+        });
         assert_eq!(capture.buffer().lock().unwrap().audio_tracks(), 1);
         assert_eq!(capture.lost_audio(), []);
         assert_eq!(capture.dropped(), 0);
