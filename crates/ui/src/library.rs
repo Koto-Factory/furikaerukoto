@@ -98,6 +98,8 @@ pub struct ClipCard {
     pub video: String,
     /// `game + mic`, or `none`.
     pub audio: String,
+    /// A label per audio track, in file order: `game`, `mic`.
+    pub tracks: Vec<String>,
 }
 
 /// The clips of one day.
@@ -195,6 +197,7 @@ fn card(clip: &ClipInfo) -> ClipCard {
             |v| format!("{} · {}p{}", v.codec.to_lowercase(), v.height, v.fps),
         ),
         audio: format_audio(&clip.audio_tracks),
+        tracks: track_labels(&clip.audio_tracks),
     }
 }
 
@@ -232,23 +235,29 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// `game + mic` from the track titles (ADR 0007, 0020); unknown titles in lower
-/// case; `none` without audio.
+/// `game + mic` from the track titles; `none` without audio.
 #[must_use]
 pub fn format_audio(tracks: &[String]) -> String {
     if tracks.is_empty() {
         return "none".to_owned();
     }
-    tracks
-        .iter()
-        .map(|t| match t.as_str() {
+    track_labels(tracks).join(" + ")
+}
+
+/// A label per track from its title (ADR 0007, 0020); unknown titles in lower
+/// case, `track 2` for one without a title.
+#[must_use]
+pub fn track_labels(tracks: &[String]) -> Vec<String> {
+    (1..)
+        .zip(tracks)
+        .map(|(n, title)| match title.as_str() {
             "System" => "game".to_owned(),
             "Microphone" => "mic".to_owned(),
             "Mixed" => "game + mic".to_owned(),
+            "" => format!("track {n}"),
             other => other.to_lowercase(),
         })
-        .collect::<Vec<_>>()
-        .join(" + ")
+        .collect()
 }
 
 #[cfg(test)]
@@ -387,6 +396,7 @@ mod tests {
         assert_eq!(c.size, "48 mb");
         assert_eq!(c.video, "hevc · 1440p60");
         assert_eq!(c.audio, "game + mic");
+        assert_eq!(c.tracks, ["game", "mic"]);
     }
 
     #[test]
@@ -444,5 +454,14 @@ mod tests {
         assert_eq!(format_audio(&s(&["Mixed"])), "game + mic");
         assert_eq!(format_audio(&s(&["System", "Microphone"])), "game + mic");
         assert_eq!(format_audio(&s(&["Commentary"])), "commentary");
+    }
+
+    #[test]
+    fn track_labels_keep_the_file_order_and_name_untitled_tracks() {
+        let s = |v: &[&str]| v.iter().map(|&t| t.to_owned()).collect::<Vec<_>>();
+        assert_eq!(track_labels(&s(&["System", "Microphone"])), ["game", "mic"]);
+        assert_eq!(track_labels(&s(&["Mixed"])), ["game + mic"]);
+        assert_eq!(track_labels(&s(&["System", ""])), ["game", "track 2"]);
+        assert_eq!(track_labels(&[]), Vec::<String>::new());
     }
 }

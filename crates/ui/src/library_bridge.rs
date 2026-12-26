@@ -58,7 +58,7 @@ pub mod qobject {
 
         /// Opens the clip in the default player.
         #[qinvokable]
-        fn play(self: &ClipLibrary, path: &QString);
+        fn open_external(self: &ClipLibrary, path: &QString);
 
         /// Puts the file on the clipboard.
         #[qinvokable]
@@ -289,9 +289,9 @@ impl qobject::ClipLibrary {
         }
     }
 
-    /// Opens the clip in the default player (ADR 0008).
+    /// Opens the clip in the default player (ADR 0027).
     #[allow(clippy::unused_self)]
-    fn play(&self, path: &QString) {
+    fn open_external(&self, path: &QString) {
         if !qobject::open_local_file(path) {
             eprintln!("furikaerukoto-ui: no application opened {path}");
         }
@@ -392,6 +392,14 @@ fn text(s: &str) -> QVariant {
     QVariant::from(&QString::from(s))
 }
 
+fn texts(all: &[String]) -> QVariant {
+    let mut list = QList::<QVariant>::default();
+    for s in all {
+        list.append(text(s));
+    }
+    QVariant::from(&list)
+}
+
 fn card_variant(c: &ClipCard, thumbnails: &HashMap<String, PathBuf>) -> QVariant {
     let thumbnail = thumbnails
         .get(&c.path)
@@ -408,6 +416,7 @@ fn card_variant(c: &ClipCard, thumbnails: &HashMap<String, PathBuf>) -> QVariant
         ("size", text(&c.size)),
         ("video", text(&c.video)),
         ("audio", text(&c.audio)),
+        ("tracks", texts(&c.tracks)),
     ])
 }
 

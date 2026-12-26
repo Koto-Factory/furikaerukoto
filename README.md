@@ -21,6 +21,13 @@ no recording is written to disk, and nothing you record is ever uploaded.
 It is built for Wayland, written in Rust, and made for encoding on your GPU, so it can stay
 on while you play.
 
+> [!IMPORTANT]
+> **This project is built with heavy use of AI.** Nearly all of the code, tests and
+> documentation is written by [Claude Code](https://claude.com/claude-code), Anthropic's
+> coding agent. The maintainers set the direction, approve the design decisions and manually
+> review every pull request before merging it. Even so, most of this is AI-written code, and
+> reviews don't catch everything. The rules the AI works under are in [CLAUDE.md](CLAUDE.md).
+
 ## Features
 
 - **Save after the fact:** the last 60 seconds by default, anything from 5 seconds to
