@@ -97,10 +97,6 @@ pub mod qobject {
         /// `false` and `actionError` on failure.
         #[qinvokable]
         fn delete_forever(self: Pin<&mut ClipLibrary>, path: &QString) -> bool;
-
-        /// Opens the trim editor.
-        #[qinvokable]
-        fn trim(self: &ClipLibrary, path: &QString);
     }
 
     unsafe extern "C++" {
@@ -418,15 +414,6 @@ impl qobject::ClipLibrary {
             self.as_mut().action_error_changed();
         }
     }
-
-    #[allow(clippy::unused_self)]
-    fn trim(&self, path: &QString) {
-        not_yet("trim", path);
-    }
-}
-
-fn not_yet(action: &str, path: &QString) {
-    eprintln!("furikaerukoto-ui: {action} is not implemented yet (#69, #21): {path}");
 }
 
 /// Not `QHash`: QML in Qt 6.8 (Debian 13) cannot read a `QVariantHash`.

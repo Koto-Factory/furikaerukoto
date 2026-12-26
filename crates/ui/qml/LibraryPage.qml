@@ -266,7 +266,6 @@ FocusScope {
             visible: page.selectedClip !== null
             entry: page.selectedClip
             onPlayRequested: page.playRequested(page.selectedClip)
-            onTrimRequested: path => library.trim(path)
             onCopyRequested: path => library.copyFile(path)
             onShowRequested: path => library.showInFolder(path)
             onRenameRequested: (path, name) => page.renameSelected(path, name)
