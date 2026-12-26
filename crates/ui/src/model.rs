@@ -2,12 +2,30 @@
 //! D-Bus here: the bridge feeds [`Event`]s in and copies the [`View`] out.
 
 use furikaerukoto_core::source::Source;
+use furikaerukoto_core::status::State;
+
+/// The daemon's `State`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonState {
+    /// One that is known here.
+    Known(State),
+    /// The name of one that only a newer daemon knows. It must not look as
+    /// if something were recorded.
+    Unknown(String),
+}
+
+impl From<&str> for DaemonState {
+    /// From the name on D-Bus.
+    fn from(name: &str) -> Self {
+        State::from_name(name).map_or_else(|| Self::Unknown(name.to_owned()), Self::Known)
+    }
+}
 
 /// The daemon's properties (`docs/dbus.md`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Status {
-    /// `State`: `idle`, `starting`, `recording` or `error`.
-    pub state: String,
+    /// `State`
+    pub state: DaemonState,
     /// `BufferedSeconds`
     pub buffered_seconds: f64,
     /// `BufferedBytes`
@@ -27,7 +45,7 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PropertyUpdate {
     /// `State`
-    pub state: Option<String>,
+    pub state: Option<DaemonState>,
     /// `BufferedSeconds`
     pub buffered_seconds: Option<f64>,
     /// `BufferedBytes`
@@ -82,6 +100,21 @@ pub enum Daemon {
     Unreachable(String),
     /// The daemon's last known properties.
     Running(Status),
+}
+
+impl Daemon {
+    /// Whether something is recorded, as far as is known.
+    #[must_use]
+    pub fn is_recording(&self) -> bool {
+        match self {
+            Self::Running(status) => match status.state {
+                DaemonState::Known(State::Recording) => true,
+                DaemonState::Known(State::Idle | State::Starting | State::Error)
+                | DaemonState::Unknown(_) => false,
+            },
+            Self::Connecting | Self::NotRunning | Self::Unreachable(_) => false,
+        }
+    }
 }
 
 /// The outcome of the last save, from any client.
@@ -184,12 +217,55 @@ impl UiState {
     }
 }
 
+/// What is known about the daemon, without the details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StateKind {
+    /// Nothing read yet.
+    #[default]
+    Connecting,
+    /// Nobody owns the bus name.
+    NotRunning,
+    /// The bus or the daemon could not be read.
+    Unreachable,
+    /// The daemon's state.
+    Daemon(State),
+    /// The daemon has a state that is not known here.
+    Unknown,
+}
+
+impl StateKind {
+    /// The name QML knows it by.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::NotRunning => "not-running",
+            Self::Unreachable => "unreachable",
+            Self::Daemon(state) => state.as_str(),
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// The one with this [`name`](Self::name).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Connecting,
+            Self::NotRunning,
+            Self::Unreachable,
+            Self::Unknown,
+        ]
+        .into_iter()
+        .chain(State::ALL.map(Self::Daemon))
+        .find(|kind| kind.name() == name)
+    }
+}
+
 /// Texts and flags the QML binds to.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct View {
-    /// Short key the theme maps to a colour: `connecting`, `not-running`,
-    /// `unreachable`, `idle`, `starting`, `recording`, `error` or `unknown`.
-    pub state_kind: &'static str,
+    /// The state for the code; QML gets its name.
+    pub state_kind: StateKind,
     /// The state for people.
     pub state_text: String,
     /// Buffer length (`30.0 s`); empty when the daemon is not running.
@@ -214,6 +290,8 @@ pub struct View {
     /// Recording is on or starting: the tray offers "Pause recording";
     /// otherwise "Resume recording".
     pub active: bool,
+    /// "Save clip" in the tray can work.
+    pub can_save: bool,
 }
 
 /// The view for a state.
@@ -221,29 +299,35 @@ pub struct View {
 pub fn view(state: &UiState) -> View {
     let mut view = View {
         saving: state.saving,
+        can_save: state.daemon.is_recording() && !state.saving,
         ..View::default()
     };
     match &state.daemon {
         Daemon::Connecting => {
-            view.state_kind = "connecting";
+            view.state_kind = StateKind::Connecting;
             view.state_text = "Connecting…".into();
         }
         Daemon::NotRunning => {
-            view.state_kind = "not-running";
+            view.state_kind = StateKind::NotRunning;
             view.state_text = "Daemon not running".into();
         }
         Daemon::Unreachable(reason) => {
-            view.state_kind = "unreachable";
+            view.state_kind = StateKind::Unreachable;
             view.state_text = "Cannot read the daemon's status".into();
             view.error_text.clone_from(reason);
         }
         Daemon::Running(status) => {
-            (view.state_kind, view.state_text) = match status.state.as_str() {
-                "idle" => ("idle", "Idle (not recording)".into()),
-                "starting" => ("starting", "Starting…".into()),
-                "recording" => ("recording", "Recording".into()),
-                "error" => ("error", "Error".into()),
-                other => ("unknown", format!("Unknown state “{other}”")),
+            (view.state_kind, view.state_text) = match &status.state {
+                DaemonState::Known(state) => {
+                    let text = match state {
+                        State::Idle => "Idle (not recording)",
+                        State::Starting => "Starting…",
+                        State::Recording => "Recording",
+                        State::Error => "Error",
+                    };
+                    (StateKind::Daemon(*state), text.into())
+                }
+                DaemonState::Unknown(name) => (StateKind::Unknown, unknown_state(name)),
             };
             view.buffered_time = format_seconds(status.buffered_seconds);
             view.buffered_size = format_bytes(status.buffered_bytes);
@@ -261,25 +345,30 @@ pub fn view(state: &UiState) -> View {
     view
 }
 
+fn unknown_state(name: &str) -> String {
+    format!("Unknown state “{name}”")
+}
+
 /// Longest error shown in the tray menu, in characters.
 const TRAY_ERROR_CHARS: usize = 80;
 
-/// The tray's status line and whether recording is on or starting.
+/// The tray's status line and whether recording is on or starting. In an
+/// unknown state the tray offers to start: that does nothing if it is.
 fn tray_line(daemon: &Daemon) -> (String, bool) {
     match daemon {
         Daemon::Connecting => ("Connecting…".into(), false),
         Daemon::NotRunning => ("Not running".into(), false),
         Daemon::Unreachable(_) => ("Cannot reach the recorder".into(), false),
-        Daemon::Running(status) => match status.state.as_str() {
-            "recording" => {
+        Daemon::Running(status) => match &status.state {
+            DaemonState::Known(State::Recording) => {
                 // Whole seconds: the tray updates once a second anyway.
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let seconds = status.buffered_seconds.max(0.0) as u64;
                 (format!("Recording · {seconds} s"), true)
             }
-            "starting" => ("Starting…".into(), true),
-            "idle" => ("Paused".into(), false),
-            "error" => {
+            DaemonState::Known(State::Starting) => ("Starting…".into(), true),
+            DaemonState::Known(State::Idle) => ("Paused".into(), false),
+            DaemonState::Known(State::Error) => {
                 let first = status.last_error.split(';').next().unwrap_or_default();
                 let mut text: String = first.chars().take(TRAY_ERROR_CHARS).collect();
                 if first.chars().count() > TRAY_ERROR_CHARS {
@@ -288,7 +377,7 @@ fn tray_line(daemon: &Daemon) -> (String, bool) {
                 }
                 (format!("Error: {text}"), false)
             }
-            other => (format!("Unknown state “{other}”"), false),
+            DaemonState::Unknown(name) => (unknown_state(name), false),
         },
     }
 }
@@ -342,6 +431,10 @@ mod tests {
         state
     }
 
+    fn known(state: State) -> DaemonState {
+        DaemonState::Known(state)
+    }
+
     fn running(state: &str, seconds: f64, error: &str) -> UiState {
         after([Event::Snapshot(Status {
             state: state.into(),
@@ -379,6 +472,61 @@ mod tests {
             assert_eq!(v.tray_text, text, "{state:?}");
             assert_eq!(v.active, active, "{state:?}");
         }
+    }
+
+    /// Whatever else a newer daemon reports, the tray must not say that
+    /// something is recorded.
+    #[test]
+    fn the_tray_in_an_unknown_state_offers_to_start() {
+        for error in ["", "boom"] {
+            let ui = running("paused", 58.9, error);
+            let v = view(&ui);
+            assert_eq!(v.tray_text, "Unknown state “paused”");
+            assert!(!v.active && !v.can_save);
+            assert!(!ui.daemon.is_recording());
+        }
+    }
+
+    #[test]
+    fn a_clip_can_be_saved_only_while_recording() {
+        let mut ui = running("recording", 5.0, "");
+        assert!(view(&ui).can_save);
+        ui.apply(Event::SaveStarted);
+        assert!(!view(&ui).can_save, "one at a time");
+        for state in ["idle", "starting", "error"] {
+            assert!(!view(&running(state, 5.0, "")).can_save, "{state}");
+        }
+        for ui in [after([]), after([Event::DaemonGone])] {
+            assert!(!view(&ui).can_save);
+        }
+    }
+
+    #[test]
+    fn a_state_is_known_or_keeps_its_name() {
+        for state in State::ALL {
+            assert_eq!(DaemonState::from(state.as_str()), known(state));
+        }
+        assert_eq!(
+            DaemonState::from("paused"),
+            DaemonState::Unknown("paused".into())
+        );
+    }
+
+    /// QML hands the kind on by its name.
+    #[test]
+    fn a_kind_can_be_read_from_its_name() {
+        let own = [
+            (StateKind::Connecting, "connecting"),
+            (StateKind::NotRunning, "not-running"),
+            (StateKind::Unreachable, "unreachable"),
+            (StateKind::Unknown, "unknown"),
+        ];
+        let daemon = State::ALL.map(|s| (StateKind::Daemon(s), s.as_str()));
+        for (kind, name) in own.into_iter().chain(daemon) {
+            assert_eq!(kind.name(), name);
+            assert_eq!(StateKind::from_name(name), Some(kind));
+        }
+        assert_eq!(StateKind::from_name("paused"), None);
     }
 
     /// The error's first clause only: the hint after `;` is for the CLI.
@@ -448,7 +596,7 @@ mod tests {
             ..PropertyUpdate::default()
         });
         assert_eq!(status.buffered_seconds, 31.0);
-        assert_eq!(status.state, "recording");
+        assert_eq!(status.state, known(State::Recording));
         assert_eq!(status.buffered_bytes, 432_340_000);
 
         status.apply(PropertyUpdate {
@@ -457,7 +605,7 @@ mod tests {
             last_error: Some("portal refused".into()),
             ..PropertyUpdate::default()
         });
-        assert_eq!(status.state, "error");
+        assert_eq!(status.state, known(State::Error));
         assert_eq!(status.buffered_bytes, 0);
         assert_eq!(status.last_error, "portal refused");
         assert_eq!(status.buffered_seconds, 31.0);
@@ -466,7 +614,7 @@ mod tests {
     #[test]
     fn starts_out_connecting() {
         let view = view(&UiState::default());
-        assert_eq!(view.state_kind, "connecting");
+        assert_eq!(view.state_kind, StateKind::Connecting);
         assert_eq!(view.state_text, "Connecting…");
         assert_eq!(view.buffered_time, "");
         assert!(!view.saving);
@@ -475,7 +623,7 @@ mod tests {
     #[test]
     fn shows_a_recording_daemon() {
         let view = view(&after([Event::Snapshot(recording())]));
-        assert_eq!(view.state_kind, "recording");
+        assert_eq!(view.state_kind, StateKind::Daemon(State::Recording));
         assert_eq!(view.state_text, "Recording");
         assert_eq!(view.buffered_time, "30.0 s");
         assert_eq!(view.buffered_size, "412.3 MiB");
@@ -493,10 +641,10 @@ mod tests {
         ] {
             let status = Status {
                 state: state.into(),
-                ..Status::default()
+                ..recording()
             };
             let view = view(&after([Event::Snapshot(status)]));
-            assert_eq!(view.state_kind, kind, "{state}");
+            assert_eq!(view.state_kind.name(), kind, "{state}");
             assert_eq!(view.state_text, text, "{state}");
         }
     }
@@ -506,8 +654,7 @@ mod tests {
         let status = Status {
             state: "error".into(),
             last_error: "portal refused".into(),
-            wake_phrase: "off".into(),
-            ..Status::default()
+            ..recording()
         };
         let view = view(&after([Event::Snapshot(status)]));
         assert_eq!(view.error_text, "portal refused");
@@ -516,7 +663,7 @@ mod tests {
     #[test]
     fn a_missing_daemon_is_not_running_and_shows_no_buffer() {
         let view = view(&after([Event::Snapshot(recording()), Event::DaemonGone]));
-        assert_eq!(view.state_kind, "not-running");
+        assert_eq!(view.state_kind, StateKind::NotRunning);
         assert_eq!(view.state_text, "Daemon not running");
         assert_eq!(view.buffered_time, "");
         assert_eq!(view.buffered_size, "");
@@ -526,7 +673,7 @@ mod tests {
     #[test]
     fn an_unreachable_bus_shows_why() {
         let view = view(&after([Event::Unreachable("no session bus".into())]));
-        assert_eq!(view.state_kind, "unreachable");
+        assert_eq!(view.state_kind, StateKind::Unreachable);
         assert_eq!(view.state_text, "Cannot read the daemon's status");
         assert_eq!(view.error_text, "no session bus");
     }

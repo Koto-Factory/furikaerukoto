@@ -10,7 +10,7 @@ use zbus::message::{Flags, Type};
 use zbus::names::ErrorName;
 use zbus::{Message, OwnedVariant, fdo};
 
-use crate::model::{PropertyUpdate, Status};
+use crate::model::{DaemonState, PropertyUpdate, Status};
 
 /// Well-known bus name of the daemon.
 pub const BUS_NAME: &str = "fyi.yoroi.Furikaerukoto";
@@ -69,7 +69,7 @@ pub fn status_from_all(mut all: HashMap<String, OwnedVariant>) -> Result<Status,
             .map_err(|_| format!("the daemon reported {name} with an unexpected type"))
     }
     Ok(Status {
-        state: take(&mut all, "State")?,
+        state: DaemonState::from(take::<String>(&mut all, "State")?.as_str()),
         buffered_seconds: take(&mut all, "BufferedSeconds")?,
         buffered_bytes: take(&mut all, "BufferedBytes")?,
         last_error: take(&mut all, "LastError")?,
@@ -106,7 +106,11 @@ pub fn update_from_changed(changed: HashMap<String, OwnedVariant>) -> PropertyUp
     let mut update = PropertyUpdate::default();
     for (name, value) in changed {
         match name.as_str() {
-            "State" => update.state = value.try_into().ok(),
+            "State" => {
+                update.state = String::try_from(value)
+                    .ok()
+                    .map(|name| DaemonState::from(name.as_str()));
+            }
             "BufferedSeconds" => update.buffered_seconds = value.try_into().ok(),
             "BufferedBytes" => update.buffered_bytes = value.try_into().ok(),
             "LastError" => update.last_error = value.try_into().ok(),
@@ -298,6 +302,17 @@ mod tests {
                 source: None,
             })
         );
+    }
+
+    #[test]
+    fn a_state_of_a_newer_daemon_is_kept_as_unknown() {
+        let unknown = DaemonState::Unknown("switching".into());
+        let mut all = old_properties();
+        all.insert("State".to_owned(), value("switching"));
+        assert_eq!(status_from_all(all).unwrap().state, unknown);
+
+        let changed = HashMap::from([("State".to_owned(), value("switching"))]);
+        assert_eq!(update_from_changed(changed).state, Some(unknown));
     }
 
     #[test]

@@ -2,6 +2,9 @@
 //! daemon reads the config on every start of recording and at no other time.
 
 use furikaerukoto_core::config::Config;
+use furikaerukoto_core::status::State;
+
+use crate::model::StateKind;
 
 /// What the page can do to apply a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +22,7 @@ pub enum Offer {
 pub struct Restart {
     /// The config before the first change the daemon has not read.
     before: Option<Config>,
-    state: String,
+    state: StateKind,
 }
 
 impl Restart {
@@ -29,18 +32,26 @@ impl Restart {
     }
 
     /// The daemon's state is now `state`.
-    pub fn state(&mut self, state: &str) {
+    pub fn state(&mut self, state: StateKind) {
         if state == self.state {
             return;
         }
         // Any new start reads the file. A start may be too short to be seen
         // as `starting`; one that was seen may have read the file before
         // the change, so its end proves nothing.
-        let may_be_unread = state == "error" || (state == "recording" && self.state == "starting");
+        let may_be_unread = match state {
+            StateKind::Daemon(State::Error) => true,
+            StateKind::Daemon(State::Recording) => self.state == StateKind::Daemon(State::Starting),
+            StateKind::Daemon(State::Idle | State::Starting)
+            | StateKind::Unknown
+            | StateKind::Connecting
+            | StateKind::NotRunning
+            | StateKind::Unreachable => false,
+        };
         if !may_be_unread {
             self.before = None;
         }
-        state.clone_into(&mut self.state);
+        self.state = state;
     }
 
     /// Recording was started again from here.
@@ -60,10 +71,17 @@ impl Restart {
             };
             before != *now
         });
-        match self.state.as_str() {
-            "recording" if differs => Offer::Restart,
-            "error" if differs => Offer::Start,
-            _ => Offer::None,
+        if !differs {
+            return Offer::None;
+        }
+        match self.state {
+            StateKind::Daemon(State::Recording) => Offer::Restart,
+            StateKind::Daemon(State::Error) => Offer::Start,
+            StateKind::Daemon(State::Idle | State::Starting)
+            | StateKind::Unknown
+            | StateKind::Connecting
+            | StateKind::NotRunning
+            | StateKind::Unreachable => Offer::None,
         }
     }
 }
@@ -79,10 +97,14 @@ mod tests {
         config
     }
 
+    fn kind(name: &str) -> StateKind {
+        StateKind::from_name(name).unwrap()
+    }
+
     fn after(states: &[&str]) -> Restart {
         let mut restart = Restart::default();
         for state in states {
-            restart.state(state);
+            restart.state(kind(state));
         }
         restart
     }
@@ -131,7 +153,7 @@ mod tests {
             r.changed(fps(60));
             assert_eq!(r.offer(&fps(30)), Offer::None);
             // `starting` can be too short to be seen.
-            r.state("recording");
+            r.state(kind("recording"));
             assert_eq!(r.offer(&fps(30)), Offer::None);
         }
     }
@@ -141,7 +163,7 @@ mod tests {
         let mut r = after(&["idle", "starting"]);
         r.changed(fps(60));
         assert_eq!(r.offer(&fps(30)), Offer::None);
-        r.state("recording");
+        r.state(kind("recording"));
         assert_eq!(r.offer(&fps(30)), Offer::Restart);
     }
 
@@ -150,8 +172,30 @@ mod tests {
         let mut r = after(&["starting", "error"]);
         r.changed(fps(60));
         assert_eq!(r.offer(&fps(30)), Offer::Start);
-        r.state("starting");
-        r.state("recording");
+        r.state(kind("starting"));
+        r.state(kind("recording"));
+        assert_eq!(r.offer(&fps(30)), Offer::None);
+    }
+
+    /// Nothing says that anything is recorded, or with which settings.
+    #[test]
+    fn an_unknown_state_offers_nothing_and_ends_the_offer() {
+        for next in ["recording", "error"] {
+            let mut r = after(&["recording"]);
+            r.changed(fps(60));
+            assert_eq!(r.offer(&fps(30)), Offer::Restart);
+            r.state(StateKind::Unknown);
+            assert_eq!(r.offer(&fps(30)), Offer::None);
+            r.state(kind(next));
+            assert_eq!(r.offer(&fps(30)), Offer::None, "{next}");
+        }
+    }
+
+    #[test]
+    fn a_change_in_an_unknown_state_offers_nothing() {
+        let mut r = after(&["recording"]);
+        r.state(StateKind::Unknown);
+        r.changed(fps(60));
         assert_eq!(r.offer(&fps(30)), Offer::None);
     }
 }

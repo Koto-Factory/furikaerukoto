@@ -67,7 +67,7 @@ Item {
             }
             P.MenuItem {
                 text: "Save clip"
-                enabled: status.stateKind === "recording" && !status.saving
+                enabled: status.canSave
                 onTriggered: status.save()
             }
             P.MenuSeparator {}
