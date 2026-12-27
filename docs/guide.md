@@ -103,8 +103,8 @@ rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
 
 - **Hotkey:** `Ctrl+Shift+F9` saves a clip. It is the suggested shortcut, bound once
   capture is recording; the desktop may ask you to confirm it or pick another. If you
-  cancel that, it stays unbound until the daemon restarts. On KDE, change it in System Settings →
-  Shortcuts → furikaerukoto. If your compositor has no GlobalShortcuts portal, bind
+  cancel that, pause and resume recording to be asked again. On KDE, change it in System
+  Settings → Shortcuts → furikaerukoto. If your compositor has no GlobalShortcuts portal, bind
   `furikaerukoto save` to a key there.
 - **By voice (off by default):** say "hey clip that", "video aufzeichnen" (German) or "hey
   jarvis" to save the whole replay, like the hotkey does. In the settings, under "wake
