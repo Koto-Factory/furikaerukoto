@@ -4,7 +4,7 @@
 #
 #   scripts/check-ui [DIR]     pictures go to DIR (default: target/check-ui)
 #
-# It uses the sample data of `--demo`, a private home and no D-Bus, so it
+# It uses the sample data of `--demo` or none, a private home and no D-Bus, so it
 # touches neither your config and clips nor a running furikaerukoto. Qt draws
 # in software here, without effects: clip thumbnails stay empty.
 
@@ -61,5 +61,9 @@ check now --demo --tab now
 check clips --demo --tab clips
 check settings --demo --tab settings
 check popup --demo-popup
+# The same without a daemon and without clips.
+check now-empty --tab now
+check clips-empty --tab clips
+check settings-empty --tab settings
 
 exit "$failed"
