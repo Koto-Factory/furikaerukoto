@@ -6,8 +6,8 @@ use std::process::Command;
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-/// Every file in `qml/` that is not hidden, sorted by name. The ones with `pragma Singleton`
-/// have to be registered as such.
+/// Every file in `qml/` that is not hidden, sorted by name. The ones with
+/// `pragma Singleton` have to be registered as such.
 fn qml_files() -> Vec<QmlFile> {
     // A folder counts as changed when a file is added or removed, too.
     println!("cargo:rerun-if-changed=qml");
@@ -28,7 +28,10 @@ fn qml_files() -> Vec<QmlFile> {
         .map(|path| {
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-            let singleton = text.lines().any(|line| line.trim() == "pragma Singleton");
+            let singleton = text.lines().any(|line| {
+                let code = line.split("//").next().unwrap_or_default().trim_end();
+                code.trim_end_matches(';').trim() == "pragma Singleton"
+            });
             QmlFile::from(path).singleton(singleton)
         })
         .collect()
