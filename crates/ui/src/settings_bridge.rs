@@ -20,6 +20,7 @@ use furikaerukoto_core::autostart;
 use crate::autostart_file::{read, turn_off, turn_on};
 use crate::program::current_program;
 use crate::scan::watch_target;
+use crate::set_property::set;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -60,16 +61,6 @@ pub struct AutostartRust {
     enabled: bool,
     /// Why the last change or read failed; empty otherwise.
     error: QString,
-}
-
-macro_rules! set {
-    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
-        let value = $value;
-        if $obj.rust().$field != value {
-            $obj.as_mut().rust_mut().$field = value;
-            $obj.as_mut().$changed();
-        }
-    }};
 }
 
 fn entry_path() -> Option<PathBuf> {

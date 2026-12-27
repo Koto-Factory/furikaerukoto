@@ -6,44 +6,36 @@ use std::process::Command;
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-const QML: [&str; 36] = [
-    "qml/App.qml",
-    "qml/Main.qml",
-    "qml/AppHeader.qml",
-    "qml/TabPill.qml",
-    "qml/WindowButton.qml",
-    "qml/ResizeEdges.qml",
-    "qml/PillButton.qml",
-    "qml/TextButton.qml",
-    "qml/GlassPanel.qml",
-    "qml/PatternBackground.qml",
-    "qml/Logo.qml",
-    "qml/PlayBadge.qml",
-    "qml/Thumbnail.qml",
-    "qml/ClipCard.qml",
-    "qml/DetailsPanel.qml",
-    "qml/DetailRow.qml",
-    "qml/ConfirmDelete.qml",
-    "qml/LibraryPage.qml",
-    "qml/ClipPlayer.qml",
-    "qml/PlayerButton.qml",
-    "qml/NowPage.qml",
-    "qml/Waveform.qml",
-    "qml/DashedBox.qml",
-    "qml/SettingsPage.qml",
-    "qml/SwitchRow.qml",
-    "qml/SettingRow.qml",
-    "qml/SettingsSection.qml",
-    "qml/ChoicePills.qml",
-    "qml/NumberField.qml",
-    "qml/SettingsBanner.qml",
-    "qml/WakePhraseSection.qml",
-    "qml/WakePhraseRow.qml",
-    "qml/SaveToast.qml",
-    "qml/PopupPreview.qml",
-    "qml/SaveOverlay.qml",
-    "qml/Screenshot.qml",
-];
+/// Every file in `qml/` that is not hidden, sorted by name. The ones with
+/// `pragma Singleton` have to be registered as such.
+fn qml_files() -> Vec<QmlFile> {
+    // A folder counts as changed when a file is added or removed, too.
+    println!("cargo:rerun-if-changed=qml");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir("qml")
+        .expect("cannot read qml/")
+        .map(|entry| entry.expect("cannot read qml/").path())
+        // An editor's lock file (`.#Main.qml`) is a link to nowhere.
+        .filter(|path| {
+            path.extension().is_some_and(|e| e == "qml")
+                && !path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+            let singleton = text.lines().any(|line| {
+                let code = line.split("//").next().unwrap_or_default().trim_end();
+                code.trim_end_matches(';').trim() == "pragma Singleton"
+            });
+            QmlFile::from(path).singleton(singleton)
+        })
+        .collect()
+}
 
 /// A variable of a pkg-config package.
 fn pkg_config(package: &str, variable: &str) -> Option<String> {
@@ -100,9 +92,7 @@ fn main() {
         // An older build's code must not be found by the C++ side.
         let _ = std::fs::remove_file(generated.join("ext-background-effect-v1-client.h"));
     }
-    let module = QmlModule::new("fyi.yoroi.Furikaerukoto")
-        .qml_files(QML.map(QmlFile::from))
-        .qml_file(QmlFile::from("qml/Theme.qml").singleton(true));
+    let module = QmlModule::new("fyi.yoroi.Furikaerukoto").qml_files(qml_files());
     CxxQtBuilder::new_qml_module(module)
         // The wake phrases' models are downloaded with it (ADRs 0024, 0025).
         .qt_module("Network")

@@ -266,24 +266,10 @@ impl StateKind {
 pub struct View {
     /// The state for the code; QML gets its name.
     pub state_kind: StateKind,
-    /// The state for people.
-    pub state_text: String,
-    /// Buffer length (`30.0 s`); empty when the daemon is not running.
-    pub buffered_time: String,
-    /// Buffer memory (`412.3 MiB`); empty when the daemon is not running.
-    pub buffered_size: String,
-    /// `LastError`, or why the daemon could not be read; empty otherwise.
-    pub error_text: String,
     /// `WakePhrase`; empty when the daemon is not running.
     pub wake_phrase: String,
     /// `WakePhraseModel`; empty when the daemon is not running.
     pub wake_phrase_model: String,
-    /// A save from this window is in flight.
-    pub saving: bool,
-    /// The last saved clip's path; empty if none or the last save failed.
-    pub last_clip: String,
-    /// Why the last save failed; empty if none or the last save worked.
-    pub last_failure: String,
     /// The tray menu's status line (ADR 0014): `Recording · 58 s`,
     /// `Paused`, `Error: …`.
     pub tray_text: String,
@@ -298,50 +284,23 @@ pub struct View {
 #[must_use]
 pub fn view(state: &UiState) -> View {
     let mut view = View {
-        saving: state.saving,
         can_save: state.daemon.is_recording() && !state.saving,
         ..View::default()
     };
     match &state.daemon {
-        Daemon::Connecting => {
-            view.state_kind = StateKind::Connecting;
-            view.state_text = "Connecting…".into();
-        }
-        Daemon::NotRunning => {
-            view.state_kind = StateKind::NotRunning;
-            view.state_text = "Daemon not running".into();
-        }
-        Daemon::Unreachable(reason) => {
-            view.state_kind = StateKind::Unreachable;
-            view.state_text = "Cannot read the daemon's status".into();
-            view.error_text.clone_from(reason);
-        }
+        Daemon::Connecting => view.state_kind = StateKind::Connecting,
+        Daemon::NotRunning => view.state_kind = StateKind::NotRunning,
+        Daemon::Unreachable(_) => view.state_kind = StateKind::Unreachable,
         Daemon::Running(status) => {
-            (view.state_kind, view.state_text) = match &status.state {
-                DaemonState::Known(state) => {
-                    let text = match state {
-                        State::Idle => "Idle (not recording)",
-                        State::Starting => "Starting…",
-                        State::Recording => "Recording",
-                        State::Error => "Error",
-                    };
-                    (StateKind::Daemon(*state), text.into())
-                }
-                DaemonState::Unknown(name) => (StateKind::Unknown, unknown_state(name)),
+            view.state_kind = match status.state {
+                DaemonState::Known(state) => StateKind::Daemon(state),
+                DaemonState::Unknown(_) => StateKind::Unknown,
             };
-            view.buffered_time = format_seconds(status.buffered_seconds);
-            view.buffered_size = format_bytes(status.buffered_bytes);
-            view.error_text.clone_from(&status.last_error);
             view.wake_phrase.clone_from(&status.wake_phrase);
             view.wake_phrase_model.clone_from(&status.wake_phrase_model);
         }
     }
     (view.tray_text, view.active) = tray_line(&state.daemon);
-    match &state.outcome {
-        Some(SaveOutcome::Saved(path)) => view.last_clip.clone_from(path),
-        Some(SaveOutcome::Failed(reason)) => view.last_failure.clone_from(reason),
-        None => {}
-    }
     view
 }
 
@@ -380,31 +339,6 @@ fn tray_line(daemon: &Daemon) -> (String, bool) {
             DaemonState::Unknown(name) => (unknown_state(name), false),
         },
     }
-}
-
-/// Seconds with one decimal (`30.0 s`).
-#[must_use]
-pub fn format_seconds(seconds: f64) -> String {
-    format!("{seconds:.1} s")
-}
-
-/// Bytes in binary units with one decimal (`412.3 MiB`); plain bytes below
-/// 1 KiB. Same format as the CLI's `status`.
-#[must_use]
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    // Display only: the precision lost above 2^53 bytes doesn't show.
-    #[allow(clippy::cast_precision_loss)]
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
 }
 
 #[cfg(test)]
@@ -564,23 +498,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_seconds_with_one_decimal() {
-        assert_eq!(format_seconds(0.0), "0.0 s");
-        assert_eq!(format_seconds(30.04), "30.0 s");
-        assert_eq!(format_seconds(119.96), "120.0 s");
-    }
-
-    #[test]
-    fn formats_bytes_in_binary_units() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(1023), "1023 B");
-        assert_eq!(format_bytes(1024), "1.0 KiB");
-        assert_eq!(format_bytes(432_340_000), "412.3 MiB");
-        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024 / 2), "1.5 GiB");
-        assert_eq!(format_bytes(u64::MAX), "16.0 EiB");
-    }
-
-    #[test]
     fn the_wake_phrase_is_known_only_while_the_daemon_is() {
         let mut state = after([Event::Snapshot(recording())]);
         assert_eq!(view(&state).wake_phrase, "off");
@@ -623,29 +540,16 @@ mod tests {
     fn starts_out_connecting() {
         let view = view(&UiState::default());
         assert_eq!(view.state_kind, StateKind::Connecting);
-        assert_eq!(view.state_text, "Connecting…");
-        assert_eq!(view.buffered_time, "");
-        assert!(!view.saving);
-    }
-
-    #[test]
-    fn shows_a_recording_daemon() {
-        let view = view(&after([Event::Snapshot(recording())]));
-        assert_eq!(view.state_kind, StateKind::Daemon(State::Recording));
-        assert_eq!(view.state_text, "Recording");
-        assert_eq!(view.buffered_time, "30.0 s");
-        assert_eq!(view.buffered_size, "412.3 MiB");
-        assert_eq!(view.error_text, "");
     }
 
     #[test]
     fn names_every_daemon_state() {
-        for (state, kind, text) in [
-            ("idle", "idle", "Idle (not recording)"),
-            ("starting", "starting", "Starting…"),
-            ("recording", "recording", "Recording"),
-            ("error", "error", "Error"),
-            ("paused", "unknown", "Unknown state “paused”"),
+        for (state, kind) in [
+            ("idle", "idle"),
+            ("starting", "starting"),
+            ("recording", "recording"),
+            ("error", "error"),
+            ("paused", "unknown"),
         ] {
             let status = Status {
                 state: state.into(),
@@ -653,37 +557,19 @@ mod tests {
             };
             let view = view(&after([Event::Snapshot(status)]));
             assert_eq!(view.state_kind.name(), kind, "{state}");
-            assert_eq!(view.state_text, text, "{state}");
         }
     }
 
     #[test]
-    fn shows_last_error_of_a_failed_daemon() {
-        let status = Status {
-            state: "error".into(),
-            last_error: "portal refused".into(),
-            ..recording()
-        };
-        let view = view(&after([Event::Snapshot(status)]));
-        assert_eq!(view.error_text, "portal refused");
-    }
-
-    #[test]
-    fn a_missing_daemon_is_not_running_and_shows_no_buffer() {
+    fn a_missing_daemon_is_not_running() {
         let view = view(&after([Event::Snapshot(recording()), Event::DaemonGone]));
         assert_eq!(view.state_kind, StateKind::NotRunning);
-        assert_eq!(view.state_text, "Daemon not running");
-        assert_eq!(view.buffered_time, "");
-        assert_eq!(view.buffered_size, "");
-        assert_eq!(view.error_text, "");
     }
 
     #[test]
-    fn an_unreachable_bus_shows_why() {
+    fn an_unreachable_bus_is_unreachable() {
         let view = view(&after([Event::Unreachable("no session bus".into())]));
         assert_eq!(view.state_kind, StateKind::Unreachable);
-        assert_eq!(view.state_text, "Cannot read the daemon's status");
-        assert_eq!(view.error_text, "no session bus");
     }
 
     #[test]
@@ -695,8 +581,7 @@ mod tests {
                 ..PropertyUpdate::default()
             }),
         ]);
-        assert_eq!(view(&state).buffered_time, "45.0 s");
-        assert_eq!(view(&state).state_text, "Recording");
+        assert_eq!(view(&state).tray_text, "Recording · 45 s");
     }
 
     #[test]
@@ -714,17 +599,18 @@ mod tests {
     #[test]
     fn a_save_in_flight_is_shown_until_it_returns() {
         let state = after([Event::Snapshot(recording()), Event::SaveStarted]);
-        assert!(view(&state).saving);
+        assert!(state.saving);
 
         let state = after([
             Event::Snapshot(recording()),
             Event::SaveStarted,
             Event::SaveReturned(Ok("/clips/a.mp4".into())),
         ]);
-        let view = view(&state);
-        assert!(!view.saving);
-        assert_eq!(view.last_clip, "/clips/a.mp4");
-        assert_eq!(view.last_failure, "");
+        assert!(!state.saving);
+        assert_eq!(
+            state.outcome,
+            Some(SaveOutcome::Saved("/clips/a.mp4".into()))
+        );
     }
 
     #[test]
@@ -734,23 +620,26 @@ mod tests {
             Event::SaveStarted,
             Event::SaveReturned(Err("recording is not running".into())),
         ]);
-        let view = view(&state);
-        assert!(!view.saving);
-        assert_eq!(view.last_clip, "");
-        assert_eq!(view.last_failure, "recording is not running");
+        assert!(!state.saving);
+        assert_eq!(
+            state.outcome,
+            Some(SaveOutcome::Failed("recording is not running".into()))
+        );
     }
 
     #[test]
     fn saves_from_other_clients_are_shown() {
         let state = after([Event::SaveFailed("disk full".into())]);
-        assert_eq!(view(&state).last_failure, "disk full");
+        assert_eq!(state.outcome, Some(SaveOutcome::Failed("disk full".into())));
 
         let state = after([
             Event::SaveFailed("disk full".into()),
             Event::ClipSaved("/clips/b.mp4".into()),
         ]);
-        assert_eq!(view(&state).last_clip, "/clips/b.mp4");
-        assert_eq!(view(&state).last_failure, "");
+        assert_eq!(
+            state.outcome,
+            Some(SaveOutcome::Saved("/clips/b.mp4".into()))
+        );
     }
 
     #[test]
@@ -760,12 +649,15 @@ mod tests {
             Event::SaveStarted,
             Event::ClipSaved("/clips/other.mp4".into()),
         ]);
-        assert!(view(&state).saving);
+        assert!(state.saving);
     }
 
     #[test]
     fn the_daemon_leaving_keeps_the_last_save() {
         let state = after([Event::ClipSaved("/clips/a.mp4".into()), Event::DaemonGone]);
-        assert_eq!(view(&state).last_clip, "/clips/a.mp4");
+        assert_eq!(
+            state.outcome,
+            Some(SaveOutcome::Saved("/clips/a.mp4".into()))
+        );
     }
 }
