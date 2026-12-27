@@ -144,6 +144,7 @@ Changes apply when recording next starts, colours at once. All keys and their ra
 
 - [User guide](docs/guide.md): settings, saving by voice, Bluetooth headsets, troubleshooting
 - [D-Bus API](docs/dbus.md)
+- [Architecture](docs/architecture.md): processes, lifetimes and files, for developers
 - [Architecture decisions](docs/adr/)
 - [Dependencies](docs/dependencies.md)
 
@@ -170,7 +171,8 @@ scripts/check-ui
 The tests need no GPU, portal or session bus, but do need the software encoders in
 `gst-plugins-bad` and `gst-plugins-ugly`, and `dbus-daemon`. `scripts/check-ui` opens the
 window and the save popup without a display, fails on any QML warning and leaves pictures in
-`target/check-ui`. To run a development build, see [docs/dbus.md](docs/dbus.md#trying-it).
+`target/check-ui`. To run a development build, see
+[docs/architecture.md](docs/architecture.md#running-a-development-build).
 
 Found a bug? [Open an issue](https://github.com/Koto-Factory/furikaerukoto/issues) with your
 desktop, GPU and the output of `furikaerukoto status`.

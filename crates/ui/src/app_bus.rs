@@ -1,6 +1,6 @@
 //! The app's and the window's own bus names (ADRs 0014 and 0015), and the
 //! daemon calls the tray makes. Private interfaces, not public API
-//! (`docs/dbus.md`).
+//! (`docs/architecture.md`).
 //!
 //! - The app owns [`APP_BUS_NAME`] (single instance) and serves
 //!   `fyi.yoroi.Furikaerukoto.App1` with `Activate()` and `Quit()`. Owning

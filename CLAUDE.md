@@ -38,6 +38,7 @@ Be blunt and objective. Report problems and dead ends as they are.
 | What | Where |
 |---|---|
 | Original kickoff brief | `docs/initial-brief.md` (kept verbatim; ADRs override it) |
+| How the system works today | `docs/architecture.md` |
 | Decisions | `docs/adr/` |
 | Spike reports | `docs/spikes/`; spike code stays on its `spike/*` branch |
 | Dependencies | `docs/dependencies.md` |
