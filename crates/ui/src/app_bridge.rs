@@ -23,8 +23,8 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
 use crate::app_bus::{self, AppRequest, Claim};
-use crate::demo::Mode;
 use crate::launch::{self, Outcome};
+use crate::mode::Mode;
 use crate::program::current_program;
 use crate::set_property::set;
 use crate::window_slot::{Action, Request, WindowSlot};

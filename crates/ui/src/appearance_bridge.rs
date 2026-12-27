@@ -17,8 +17,8 @@ use cxx_qt_lib::QString;
 use furikaerukoto_core::config::{AppearanceConfig, ColorScheme};
 use furikaerukoto_core::locations::{config_path, load};
 
-use crate::demo::Mode;
 use crate::icon_file::{icon_path, sync};
+use crate::mode::Mode;
 use crate::scan::watch_target;
 
 #[cxx_qt::bridge]

@@ -33,6 +33,7 @@ mod launch;
 mod library;
 mod library_bridge;
 mod live;
+mod mode;
 mod model;
 mod model_file;
 mod now;
@@ -67,7 +68,7 @@ use cxx_qt_lib::{
     QVariant,
 };
 
-use crate::demo::{Mode, Role};
+use crate::mode::{Mode, Role};
 
 /// App ID: matches the bus name and `fyi.yoroi.Furikaerukoto.desktop`
 /// (ADRs 0001 and 0005).

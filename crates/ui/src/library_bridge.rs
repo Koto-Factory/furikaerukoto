@@ -24,9 +24,10 @@ use furikaerukoto_core::config::Config;
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 
 use crate::clip_ops::{delete_clip, rename_clip};
-use crate::demo::{Mode, sample_clips};
+use crate::demo::sample_clips;
 use crate::file_manager;
 use crate::library::{ClipCard, ClipInfo, DayGroup, RowCursor, library_view};
+use crate::mode::Mode;
 use crate::model::Event;
 use crate::scan::{Scan, scan, watch_target};
 use crate::thumbs::{self, cache_file, frame_at_ms, prune};

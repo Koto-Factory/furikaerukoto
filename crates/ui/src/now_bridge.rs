@@ -17,8 +17,9 @@ use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QVariant};
 
 use crate::app_bus;
-use crate::demo::{Mode, sample_live, sample_screens, sample_status};
+use crate::demo::{sample_live, sample_screens, sample_status};
 use crate::live;
+use crate::mode::Mode;
 use crate::model::{Event, UiState};
 use crate::now::{Input, Live, NowView, SHORT_SECONDS, bars, keep_from, now_view};
 use crate::recorded::Recorded;
