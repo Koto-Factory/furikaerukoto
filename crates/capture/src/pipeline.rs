@@ -15,13 +15,13 @@ pub enum VideoSource {
         /// Lets tests end a capture the way a closed screen cast does.
         frames: Option<u32>,
     },
-    /// A portal ScreenCast stream: PipeWire remote fd and node id. Frames stay
+    /// A portal `ScreenCast` stream: `PipeWire` remote fd and node id. Frames stay
     /// DMA-BUFs (zero-copy) when the stream offers ones the GPU imports, and
     /// are copied from shared memory otherwise (ADR 0017).
     PipeWire {
         /// Fd from `OpenPipeWireRemote`; must stay open while capturing.
         fd: RawFd,
-        /// PipeWire node id of the stream.
+        /// `PipeWire` node id of the stream.
         node: u32,
     },
 }
@@ -262,6 +262,8 @@ const DROP_OLD_FRAMES: &str = "queue name=vqueue leaky=downstream max-size-buffe
 
 /// `gst-launch` style description of the whole pipeline.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one description, in the order of the pipeline
+#[allow(clippy::format_push_string)] // `write!` returns a `Result` that cannot fail here
 pub fn describe(spec: &PipelineSpec) -> String {
     let fps = spec.fps;
     let pipewire = |fps| {
@@ -950,7 +952,7 @@ mod tests {
             audio: vec![],
             ..mixed(test_spec())
         };
-        assert!(none.audio_tracks().is_empty());
+        assert_eq!(none.audio_tracks(), []);
     }
 
     #[test]

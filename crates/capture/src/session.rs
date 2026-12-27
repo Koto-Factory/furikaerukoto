@@ -35,7 +35,7 @@ pub enum Stream {
 /// Why a capture could not be started.
 #[derive(Debug)]
 pub enum CaptureError {
-    /// GStreamer could not be initialised or the pipeline not built.
+    /// `GStreamer` could not be initialised or the pipeline not built.
     Build(String),
     /// The chosen encoder is missing; the text tells the user (ADR 0023).
     NoEncoder(String),
@@ -232,6 +232,7 @@ impl Capture {
     ///
     /// # Errors
     /// As [`Capture::snapshot`].
+    #[allow(clippy::missing_panics_doc)] // the selection comes from this buffer
     pub fn snapshot_last(&self, now: Nanos, span: Nanos) -> Result<Clip, SnapshotError> {
         let (selection, video, audio) = {
             let buffer = lock(&self.shared.buffer);
@@ -333,7 +334,7 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the first video frame may take (encoder start-up, slow CI).
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// State written by GStreamer threads.
+/// State written by `GStreamer` threads.
 struct Shared {
     buffer: SharedBuffer,
     /// Index 0: video; 1..: audio tracks.
@@ -435,7 +436,7 @@ fn build(
     bus.set_sync_handler(move |_, message| {
         let reason = match message.view() {
             gst::MessageView::Error(e) => {
-                let debug = e.debug().map(|d| format!(" ({d})")).unwrap_or_default();
+                let debug = e.debug().map_or_default(|d| format!(" ({d})"));
                 let reason = format!("{}{debug}", e.error());
                 let branch = message.src().and_then(|src| {
                     let mut live = branches.iter().filter_map(Weak::upgrade);
@@ -596,7 +597,9 @@ fn play(
     let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
     result.map_err(|e| failed(e.to_string()))?;
     // Not earlier, so a failed start leaves no branch behind.
-    audio.iter().for_each(|b| b.start(pipeline));
+    for branch in audio {
+        branch.start(pipeline);
+    }
     Ok(())
 }
 
@@ -861,6 +864,7 @@ mod tests {
         assert_eq!(*role, "microphone");
         let settled = &track[5..track.len() - 5];
         let loud = settled.iter().filter(|&&l| l > 200).count();
+        #[allow(clippy::naive_bytecount)] // a few dozen bytes
         let silent = settled.iter().filter(|&&l| l == 0).count();
         assert!((3..=10).contains(&loud), "{track:?}");
         assert!(silent >= settled.len() / 2, "{track:?}");
@@ -870,7 +874,7 @@ mod tests {
     fn no_audio_has_no_levels_and_a_restart_forgets_them() {
         let capture = Capture::start(spec(0), config()).unwrap();
         sleep(Duration::from_millis(600));
-        assert!(capture.levels(SECOND).tracks.is_empty());
+        assert_eq!(capture.levels(SECOND).tracks, []);
 
         let mut capture = Capture::start(spec(1), config()).unwrap();
         wait_for("levels", || {
@@ -1211,7 +1215,7 @@ mod tests {
     }
 
     /// Amplitude of `freq` in each 100 ms of `samples`.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss)] // `n` stays below 4800
     fn tone(samples: &[f32], freq: f32) -> Vec<f32> {
         samples
             .as_chunks::<4800>()
@@ -1429,9 +1433,9 @@ mod tests {
         let sine = ticking.saturating_sub(track.packets[0].pts) + SECOND;
         let from = usize::try_from(sine * 48_000 / SECOND).unwrap();
         let click = from + samples[from..].iter().position(|s| s.abs() > 0.2).unwrap();
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss)] // a few seconds, far below 2^53 ns
         let heard = track.packets[0].pts as f64 / 1e9 + click as f64 / 48_000.0;
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss)] // as above
         let made = lock(&first).unwrap() as f64 / 1e9;
         (heard - made).rem_euclid(1.0)
     }
@@ -1529,10 +1533,10 @@ mod tests {
         assert_eq!(capture.error(), None);
         // The part before is kept.
         let (_, end) = buffered(&capture, Stream::Audio(0)).unwrap();
-        let last = lock(&system).last().unwrap().end;
+        let source_end = lock(&system).last().unwrap().end;
         assert!(
-            before <= end && end < last + SECOND / 4,
-            "ends at {end}, the source at {last}, before that {before}"
+            before <= end && end < source_end + SECOND / 4,
+            "ends at {end}, the source at {source_end}, before that {before}"
         );
     }
 

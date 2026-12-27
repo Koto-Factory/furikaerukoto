@@ -1,5 +1,7 @@
-//! GStreamer pipelines: portal/PipeWire video and audio, VA-API encode, appsink
+//! `GStreamer` pipelines: portal/PipeWire video and audio, VA-API encode, appsink
 //! into the core ring buffer, and remux-to-file on save.
+
+#![warn(clippy::pedantic)]
 
 pub use gstreamer as gst;
 pub use gstreamer_app as gst_app;
@@ -34,10 +36,10 @@ pub const TEST_ELEMENTS: &[&str] = &[
     "mp4mux",
 ];
 
-/// Initialises GStreamer once per process.
+/// Initialises `GStreamer` once per process.
 ///
 /// # Errors
-/// If GStreamer cannot be initialised.
+/// If `GStreamer` cannot be initialised.
 pub fn init() -> Result<(), gst::glib::Error> {
     gst::init()
 }
