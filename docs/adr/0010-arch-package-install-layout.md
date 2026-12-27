@@ -1,6 +1,6 @@
 # 0010. Arch package and install layout
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0014
 - **Date:** 2026-12-14
 - **Issue:** #28
 
