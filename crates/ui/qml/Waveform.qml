@@ -35,6 +35,7 @@ Column {
 
             Rectangle {
                 required property int index
+                // When the list gets shorter, the last bars outlive their levels.
                 readonly property real level: wave.levels[index] ?? -1
 
                 visible: level >= 0

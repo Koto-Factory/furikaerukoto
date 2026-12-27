@@ -344,7 +344,7 @@ pub(crate) fn map(entries: &[(&str, QVariant)]) -> QVariant {
 }
 
 /// The view as a map QML reads directly.
-fn view_variant(v: &NowView) -> QVariant {
+pub(crate) fn view_variant(v: &NowView) -> QVariant {
     let mut ticks = QList::<QVariant>::default();
     for tick in &v.ticks {
         ticks.append(map(&[

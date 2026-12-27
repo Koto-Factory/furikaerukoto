@@ -16,7 +16,7 @@ Row {
 
     signal chosen(var value)
 
-    // Puts the keyboard on the first pill.
+    // Puts the keyboard on the first pill, if there is one.
     function focusFirst() {
         pills.itemAt(0)?.forceActiveFocus();
     }

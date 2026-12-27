@@ -157,6 +157,8 @@ struct Scanned {
 impl cxx_qt::Initialize for qobject::ClipLibrary {
     fn initialize(mut self: Pin<&mut Self>) {
         if !Mode::current().demo {
+            // The first scan takes a moment; QML reads `groups` before.
+            self.as_mut().render();
             self.follow_clip_saved();
             self.as_mut().start_thumbnailer();
         }
@@ -460,7 +462,10 @@ fn card_variant(c: &ClipCard, thumbnails: &HashMap<String, PathBuf>) -> QVariant
 }
 
 /// `[{heading, subtitle, clips: [{path, name, …}]}]` for QML.
-fn groups_variant(groups: &[DayGroup], thumbnails: &HashMap<String, PathBuf>) -> QVariant {
+pub(crate) fn groups_variant(
+    groups: &[DayGroup],
+    thumbnails: &HashMap<String, PathBuf>,
+) -> QVariant {
     let mut list = QList::<QVariant>::default();
     for g in groups {
         let mut clips = QList::<QVariant>::default();

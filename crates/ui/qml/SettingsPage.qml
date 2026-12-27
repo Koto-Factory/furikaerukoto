@@ -25,7 +25,8 @@ Item {
         for (let up = item; up !== column; up = up.parent) {
             if (!up)
                 return;
-            // Settings are what the column and its sections hold.
+            // Settings are what the column and its sections hold. The topmost
+            // item has no parent.
             if (!row && (up.parent === column || up.parent?.parent === column))
                 row = up;
         }

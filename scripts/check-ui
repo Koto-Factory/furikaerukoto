@@ -1,10 +1,12 @@
 #!/bin/bash
 # Opens the real window and the save popup without a display, saves a picture
 # of each and fails on any Qt or QML warning, e.g. a misspelt property (#142).
+# QML does not warn about every misspelt key of a map from Rust, so it also
+# runs the test that compares them (#149).
 #
 #   scripts/check-ui [DIR]     pictures go to DIR (default: target/check-ui)
 #
-# It uses the sample data of `--demo`, a private home and no D-Bus, so it
+# It uses the sample data of `--demo` or none, a private home and no D-Bus, so it
 # touches neither your config and clips nor a running furikaerukoto. Qt draws
 # in software here, without effects: clip thumbnails stay empty.
 
@@ -57,9 +59,14 @@ check() {
   failed=1
 }
 
+cargo test --workspace --locked --bin furikaerukoto-ui qml_keys || failed=1
+
 check now --demo --tab now
 check clips --demo --tab clips
 check settings --demo --tab settings
 check popup --demo-popup
+# The same without a bus and without clips; the settings don't use the samples.
+check now-empty --tab now
+check clips-empty --tab clips
 
 exit "$failed"

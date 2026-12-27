@@ -405,6 +405,7 @@ FocusScope {
                             objectName: "track" + index
                             width: trackMetrics.width + 2 * Theme.sectionGap
                             height: Theme.playerPillHeight
+                            // The player may find more tracks than the library did.
                             text: root.entry.tracks[index] ?? "track " + (index + 1)
                             textSize: Theme.sizeLabel
                             fill: current ? Theme.accent : Theme.ink
