@@ -2,9 +2,10 @@
 //! selection, keyframe alignment, timestamp/sync model, config model, file
 //! naming and MP4 metadata.
 //!
-//! This crate has no `GStreamer`, no file system access and no `D-Bus`
-//! (`mp4` reads from any `Read + Seek` the caller passes in). Everything here
-//! is unit-tested.
+//! This crate has no `GStreamer` and no `D-Bus`. Only `locations` touches the
+//! file system and the environment: it reads `config.toml` and
+//! `user-dirs.dirs` (`mp4` reads from any `Read + Seek` the caller passes in).
+//! Everything here is unit-tested.
 
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]

@@ -1,5 +1,6 @@
-//! `GStreamer` pipelines: portal/PipeWire video and audio, VA-API encode, appsink
-//! into the core ring buffer, and remux-to-file on save.
+//! `GStreamer` pipelines: portal/PipeWire video and audio, encode (VA-API, or
+//! `x264enc` if the user chose software), appsink into the core ring buffer,
+//! and remux-to-file on save.
 
 #![warn(clippy::pedantic)]
 

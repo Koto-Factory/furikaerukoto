@@ -151,7 +151,7 @@ Changes apply when recording next starts, colours at once. All keys and their ra
 
 | Path | Purpose |
 |---|---|
-| `crates/core` | Ring buffer, clip selection, sync model, config. No I/O. |
+| `crates/core` | Ring buffer, clip selection, sync model, config. No I/O except reading config files. |
 | `crates/capture` | GStreamer pipelines and portals |
 | `crates/daemon` | Background service, D-Bus API, notifications |
 | `crates/cli` | The `furikaerukoto` command |
