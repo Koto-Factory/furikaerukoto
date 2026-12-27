@@ -245,17 +245,91 @@ fn package_ships_no_enablement_symlinks() {
     assert_eq!(entries, [unit_name()]);
 }
 
+/// A command in `dir` whose git sees neither the user's config nor the
+/// `GIT_DIR` of a hook that runs the tests.
+fn isolated(program: &str, dir: &Path) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+fn stdout(command: &mut Command) -> String {
+    let out = command
+        .output()
+        .unwrap_or_else(|e| panic!("{command:?}: {e}"));
+    assert!(
+        out.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// The wake phrase models are released from this repository too, under tags
+/// of their own (ADR 0025).
 #[test]
-fn pkgbuild_and_install_hook_are_valid_bash() {
+fn the_package_version_ignores_the_tags_of_the_models() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pkgver");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let checkout = tmp.join("checkout");
+    let exported = tmp.join("src/furikaerukoto");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&exported).unwrap();
+
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"];
+        stdout(isolated("git", &checkout).args(identity).args(args))
+    };
+    let commit = || git(&["commit", "--quiet", "--allow-empty", "--message", "change"]);
+    git(&["init", "--quiet"]);
+    commit();
+    git(&["tag", "--annotate", "--message", "release", "v1.2.3"]);
+    commit();
+    git(&["tag", "wakeword-models-0.0.1"]);
+    commit();
+    git(&[
+        "tag",
+        "--annotate",
+        "--message",
+        "models",
+        "wakeword-models-0.0.2",
+    ]);
+    commit();
+    // What `prepare()` leaves for `pkgver()`.
+    std::fs::write(exported.join(".commit"), git(&["rev-parse", "HEAD"])).unwrap();
+
+    let version = stdout(
+        isolated("bash", &tmp)
+            .args(["-euc", "source \"$1\"; pkgver", "bash"])
+            .arg(repo().join("packaging/arch/PKGBUILD"))
+            .env("srcdir", tmp.join("src"))
+            .env("startdir", &checkout),
+    );
+    let hash = git(&["rev-parse", "--short=7", "HEAD"]);
+    assert_eq!(version, format!("1.2.3.r3.g{hash}"));
+}
+
+/// Fails without bash too: the packages cannot be built without it.
+#[test]
+fn packaging_scripts_are_valid_bash() {
     for file in [
         "packaging/arch/PKGBUILD",
         "packaging/arch/furikaerukoto.install",
+        "packaging/debian/build-deb.sh",
     ] {
         let out = Command::new("bash")
             .arg("-n")
             .arg(repo().join(file))
             .output()
-            .unwrap();
+            .unwrap_or_else(|e| panic!("bash: {e}"));
         assert!(
             out.status.success(),
             "{file}: {}",

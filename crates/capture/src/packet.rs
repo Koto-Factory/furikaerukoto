@@ -1,10 +1,10 @@
-//! GStreamer samples as `core` packets (ADR 0004: running time).
+//! `GStreamer` samples as `core` packets (ADR 0004: running time).
 
 use furikaerukoto_core::packet::{Packet, Payload};
 
 use crate::gst;
 
-/// A refcounted GStreamer buffer as ring-buffer payload: storing and
+/// A refcounted `GStreamer` buffer as ring-buffer payload: storing and
 /// snapshotting it never copies the encoded bytes.
 #[derive(Debug, Clone)]
 pub struct GstPayload(pub gst::Buffer);

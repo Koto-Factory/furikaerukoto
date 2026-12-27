@@ -289,7 +289,7 @@ impl Remux {
 }
 
 fn error_message(e: &gst::message::Error) -> SaveError {
-    let src = e.src().map(|s| s.name().to_string()).unwrap_or_default();
+    let src = e.src().map_or_default(|s| s.name().to_string());
     SaveError::Pipeline(format!("{src}: {}", e.error()))
 }
 

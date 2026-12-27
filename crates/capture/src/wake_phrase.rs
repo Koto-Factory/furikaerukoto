@@ -211,6 +211,7 @@ pub struct Listener {
 impl Listener {
     /// Waits until detection has ended and its memory is free, at most
     /// `timeout`: a detector that hangs cannot be stopped.
+    #[allow(clippy::must_use_candidate)] // the daemon waits and goes on either way
     pub fn wait_ended(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while !self.ended.load(Ordering::Acquire) {

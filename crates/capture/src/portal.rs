@@ -1,4 +1,4 @@
-//! ScreenCast portal (ADR 0001, amended by ADR 0005).
+//! `ScreenCast` portal (ADR 0001, amended by ADR 0005).
 //!
 //! System boundary: needs a running xdg-desktop-portal, so it is verified by
 //! hand (`examples/capture.rs`), not in CI.
@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
 use ashpd::desktop::screencast::{
-    CursorMode, Screencast, SelectSourcesOptions, SourceType, Stream as CastStream,
+    CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType,
+    StartCastOptions, Stream as CastStream,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
 use ashpd::zbus::export::futures_core::Stream;
@@ -30,11 +31,11 @@ pub enum PortalError {
     /// `Registry.Register` failed: usually the `.desktop` file is not
     /// installed. No portal session is opened (ADR 0005).
     Register(String),
-    /// The ScreenCast request failed.
+    /// The `ScreenCast` request failed.
     ScreenCast(String),
     /// The user closed the screen picker without picking.
     Cancelled,
-    /// The GlobalShortcuts portal is missing, refused, or its session ended.
+    /// The `GlobalShortcuts` portal is missing, refused, or its session ended.
     Shortcut(String),
     /// The user cancelled the shortcut dialog.
     ShortcutNotConfirmed,
@@ -72,12 +73,12 @@ impl std::error::Error for PortalError {}
 #[derive(Debug, Clone, Copy)]
 pub struct Registered(());
 
-/// An open ScreenCast session with its PipeWire stream. Dropping it closes
+/// An open `ScreenCast` session with its `PipeWire` stream. Dropping it closes
 /// the session in the background, so that never waits for the portal.
 pub struct ScreenCast {
-    /// PipeWire remote; keep it open while capturing.
+    /// `PipeWire` remote; keep it open while capturing.
     pub fd: OwnedFd,
-    /// PipeWire node id of the monitor stream.
+    /// `PipeWire` node id of the monitor stream.
     pub node: u32,
     /// The recorded screen, as the portal describes it (ADR 0029).
     pub source: Source,
@@ -144,7 +145,7 @@ where
     Ok(())
 }
 
-/// Registers the app ID (once per process), then opens a ScreenCast session for one monitor with
+/// Registers the app ID (once per process), then opens a `ScreenCast` session for one monitor with
 /// the cursor embedded, persisted until revoked (`persist_mode = 2`).
 /// Shows the portal dialog unless `restore_token` is accepted. Another
 /// screen cast may be open meanwhile; it is not affected.
@@ -216,7 +217,7 @@ async fn pick(
         .response()
         .map_err(cast)?;
     let streams = proxy
-        .start(session, None, Default::default())
+        .start(session, None, StartCastOptions::default())
         .await
         .map_err(cast)?
         .response()
@@ -227,13 +228,13 @@ async fn pick(
         .cloned()
         .ok_or_else(|| PortalError::ScreenCast("portal returned no stream".into()))?;
     let fd = proxy
-        .open_pipe_wire_remote(session, Default::default())
+        .open_pipe_wire_remote(session, OpenPipeWireRemoteOptions::default())
         .await
         .map_err(cast)?;
     Ok((fd, stream, streams.restore_token().map(str::to_owned)))
 }
 
-/// A ScreenCast failure in words that point to the likely cause.
+/// A `ScreenCast` failure in words that point to the likely cause.
 /// The part before the first `;` is the short form the tray shows.
 fn screencast_error(e: &ashpd::Error) -> PortalError {
     PortalError::ScreenCast(match e {
@@ -294,7 +295,7 @@ impl Debounce {
     }
 }
 
-/// Binds the save shortcut through the GlobalShortcuts portal and calls
+/// Binds the save shortcut through the `GlobalShortcuts` portal and calls
 /// `on_save` on every press (debounced, [`PRESS_GAP`]) until the portal
 /// closes the session. Blocks the calling thread.
 ///
