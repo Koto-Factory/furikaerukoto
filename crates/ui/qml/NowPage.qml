@@ -11,9 +11,8 @@ FocusScope {
     // The page can be seen: levels are read only then.
     property bool active: false
 
-    // Guards against teardown, as in LibraryPage.
-    readonly property var view: live?.view ?? ({})
-    readonly property bool boxed: (view.legend ?? "") !== ""
+    readonly property var view: live.view
+    readonly property bool boxed: view.legend !== ""
 
     // 0 in the lowest window, 1 from the design's height on.
     readonly property real room: Math.max(0, Math.min(1,
@@ -58,7 +57,7 @@ FocusScope {
 
         Text {
             Layout.alignment: Qt.AlignHCenter
-            text: page.view.caption ?? ""
+            text: page.view.caption
             font.family: Theme.textFamily
             font.pixelSize: Theme.sizeCardTitle
             font.weight: Theme.weightBold
@@ -72,7 +71,7 @@ FocusScope {
             Layout.bottomMargin: page.view.timeline ? page.mix(Theme.smallSpacing, Theme.spacing)
                 : page.mix(Theme.spacing, Theme.gridGap)
             verticalAlignment: Text.AlignVCenter
-            text: page.view.hero ?? ""
+            text: page.view.hero
             font.family: Theme.displayFamily
             font.pixelSize: page.mix(Theme.sizeHeroCompact, Theme.sizeHero)
             font.features: { "tnum": 1 }
@@ -83,7 +82,7 @@ FocusScope {
             Layout.alignment: Qt.AlignHCenter
             Layout.maximumWidth: Theme.nowTextWidth
             horizontalAlignment: Text.AlignHCenter
-            text: page.view.detail ?? ""
+            text: page.view.detail
             wrapMode: Text.Wrap
             maximumLineCount: Theme.nowTextLines
             elide: Text.ElideRight
@@ -100,19 +99,19 @@ FocusScope {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: page.mix(Theme.tinySpacing, Theme.spacing)
             spacing: Theme.smallSpacing
-            visible: (page.view.changeLabel ?? "") !== ""
+            visible: page.view.changeLabel !== ""
 
             PillButton {
                 implicitWidth: implicitContentWidth + 2 * Theme.spacing
                 implicitHeight: Theme.nowChangeHeight
                 textSize: Theme.sizeBody
-                text: page.view.changeLabel ?? ""
+                text: page.view.changeLabel
                 Accessible.name: text + ", " + changeHint.text
                 onClicked: live.changeScreen()
             }
             Text {
                 id: changeHint
-                text: page.view.changeHint ?? ""
+                text: page.view.changeHint
                 font.family: Theme.textFamily
                 font.pixelSize: Theme.sizeBody
                 font.weight: Theme.weightMedium
@@ -125,7 +124,7 @@ FocusScope {
             Layout.topMargin: page.mix(Theme.nowGap, Theme.columnGap)
             implicitHeight: panelColumn.implicitHeight + panelColumn.anchors.topMargin
                 + page.mix(Theme.nowPanelPaddingCompact, Theme.nowPanelPaddingBottom)
-            visible: page.view.timeline ?? false
+            visible: page.view.timeline
             cornerRadius: Theme.radiusPanel
 
             Column {
@@ -144,7 +143,7 @@ FocusScope {
 
                     Text {
                         id: heading
-                        text: page.view.heading ?? ""
+                        text: page.view.heading
                         font.family: Theme.displayFamily
                         font.pixelSize: Theme.sizeSubheading
                         color: Theme.text
@@ -155,7 +154,7 @@ FocusScope {
                         anchors.right: parent.right
                         anchors.baseline: heading.baseline
                         visible: page.boxed
-                        text: page.view.legend ?? ""
+                        text: page.view.legend
                         font.family: Theme.textFamily
                         font.pixelSize: Theme.sizeBody
                         font.weight: Theme.weightBold
@@ -186,7 +185,7 @@ FocusScope {
                     Component.onCompleted: live.setBarCount(barCount)
 
                     Repeater {
-                        model: page.view.ticks ?? []
+                        model: page.view.ticks
                         Text {
                             required property var modelData
                             // Centred on its time, but inside the panel.
@@ -240,7 +239,7 @@ FocusScope {
                         Text {
                             width: parent.width
                             visible: text !== ""
-                            text: page.view.silence ?? ""
+                            text: page.view.silence
                             horizontalAlignment: Text.AlignHCenter
                             font.family: Theme.textFamily
                             font.pixelSize: Theme.sizeBody
@@ -254,7 +253,7 @@ FocusScope {
 
         RowLayout {
             // An empty layout would claim the spare height.
-            visible: (page.view.showSave ?? false) || (page.view.startLabel ?? "") !== ""
+            visible: page.view.showSave || page.view.startLabel !== ""
             Layout.fillHeight: false
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: page.mix(Theme.sectionGap, Theme.pagePadding)
@@ -262,22 +261,22 @@ FocusScope {
 
             BigButton {
                 visible: text !== ""
-                enabled: page.view.canSaveShort ?? false
-                text: page.view.shortLabel ?? ""
-                Accessible.name: page.view.shortSpoken ?? ""
+                enabled: page.view.canSaveShort
+                text: page.view.shortLabel
+                Accessible.name: page.view.shortSpoken
                 onClicked: live.saveShort()
             }
             BigButton {
                 fill: Theme.ink
-                visible: page.view.showSave ?? false
-                enabled: page.view.canSaveAll ?? false
-                text: page.view.allLabel ?? ""
-                Accessible.name: page.view.allSpoken ?? ""
+                visible: page.view.showSave
+                enabled: page.view.canSaveAll
+                text: page.view.allLabel
+                Accessible.name: page.view.allSpoken
                 onClicked: live.saveAll()
             }
             BigButton {
                 visible: text !== ""
-                text: page.view.startLabel ?? ""
+                text: page.view.startLabel
                 onClicked: live.startRecording()
             }
         }
@@ -288,7 +287,7 @@ FocusScope {
             Layout.topMargin: page.mix(Theme.tinySpacing, Theme.spacing)
             Layout.preferredHeight: Theme.nowAxisHeight
             horizontalAlignment: Text.AlignHCenter
-            text: page.view.notice ?? ""
+            text: page.view.notice
             elide: Text.ElideMiddle
             font.family: Theme.textFamily
             font.pixelSize: Theme.sizeBody
@@ -304,7 +303,7 @@ FocusScope {
         Text {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
-            text: page.view.footer ?? ""
+            text: page.view.footer
             elide: Text.ElideMiddle
             font.family: Theme.textFamily
             font.pixelSize: Theme.sizeLabel
