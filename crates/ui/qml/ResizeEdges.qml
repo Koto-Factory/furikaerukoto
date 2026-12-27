@@ -1,5 +1,5 @@
 // Invisible strips along every edge and corner of a frameless window; a
-// press hands the resize to the compositor (ADR 0010). Off while the window
+// press hands the resize to the compositor (ADR 0033). Off while the window
 // is maximised or full screen.
 import QtQuick
 

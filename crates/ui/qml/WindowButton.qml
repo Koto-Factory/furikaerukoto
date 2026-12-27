@@ -1,4 +1,4 @@
-// A title-bar button: minimise, maximise, restore or close (ADR 0010). On
+// A title-bar button: minimise, maximise, restore or close (ADR 0033). On
 // hover a small shape grows behind its glyph: sunny, cookie or clover
 // (ADR 0012).
 import QtQuick

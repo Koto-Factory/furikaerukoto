@@ -1,5 +1,5 @@
 // The window: header with tabs, one page per tab (ADR 0008). It has no
-// native frame; the header is its title bar (ADR 0010), and its corners are
+// native frame; the header is its title bar (ADR 0033), and its corners are
 // rounded while it is not maximised (ADR 0011).
 import QtQuick
 import QtQuick.Effects

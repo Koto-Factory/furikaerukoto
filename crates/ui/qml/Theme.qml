@@ -224,7 +224,7 @@ QtObject {
     readonly property int tabWidth: 120
     readonly property int tabHeight: 44
 
-    // Window buttons and edges (ADR 0010).
+    // Window buttons and edges (ADR 0033).
     readonly property int windowButtonSize: 36
     readonly property int windowGlyphSize: 12
     readonly property int windowGlyphStroke: 2

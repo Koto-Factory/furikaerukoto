@@ -1,4 +1,4 @@
-// The top bar and the window's title bar (ADR 0010): brand on the left,
+// The top bar and the window's title bar (ADR 0033): brand on the left,
 // tabs and window buttons on the right. Dragging an empty part moves the
 // window; double-clicking it maximises or restores it.
 import QtQuick
