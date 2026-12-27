@@ -185,6 +185,7 @@ QtObject {
             sprigs: 0.08,
             stars: 0.045
         })
+    // `pattern` is empty while the pattern is off.
     readonly property real patternShare: patternShares[pattern] ?? 0
     readonly property color backgroundBlurred: Qt.tint(background, Qt.alpha(backgroundPattern, patternShare))
     readonly property color panelOverBlur: Qt.tint(backgroundBlurred, panelGlass)

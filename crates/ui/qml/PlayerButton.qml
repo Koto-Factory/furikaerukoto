@@ -9,7 +9,7 @@ Controls.AbstractButton {
     // "play", "pause", "sound", "muted", "fullscreen", "windowed" or "close".
     property string kind: "play"
 
-    // Drawn in a 24 × 24 box.
+    // Drawn in a 24 × 24 box. A kind may be in only one of the two.
     readonly property var filled: ({
         play: "M7 4 L20 12 L7 20 Z",
         pause: "M6 4 H10 V20 H6 Z M14 4 H18 V20 H14 Z",
