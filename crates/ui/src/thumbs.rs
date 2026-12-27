@@ -161,7 +161,8 @@ pub fn prune(cache: &Path, keep: &HashSet<PathBuf>) {
     }
 }
 
-/// How long one thumbnail may take before it is given up.
+/// How long the pipeline may be silent before its thumbnail is given up: the
+/// wait starts again with every bus message.
 const TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(15);
 
 /// The JPEG of the frame at `at_ms` (or the last one, past the end).

@@ -3,11 +3,11 @@
 - **Status:** Accepted
 - **Date:** 2026-12-14
 - **Issue:** #75
-- **Amends:** 0010 ("no shadow or rounded corners of our own")
+- **Amends:** 0033 ("no shadow or rounded corners of our own")
 
 ## Context
 
-ADR 0010 hid the native frame and kept the window a plain opaque
+ADR 0033 hid the native frame and kept the window a plain opaque
 rectangle, to avoid a translucent surface. With the frame gone, the square
 corners look harsher than the rest of the design, which is rounded
 throughout (cards 20 px, panels 24 px, pill buttons). Daniel asked for a
@@ -32,7 +32,7 @@ cards poking out of the corners.
 - **Edge:** a 1 px `Theme.glassBorder` outline follows the rounded edge, so
   the window stays distinct from a dark wallpaper; there is still no
   shadow.
-- Everything else in ADR 0010 stands.
+- Everything else in ADR 0033 stands.
 
 ## Consequences
 

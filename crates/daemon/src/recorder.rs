@@ -504,14 +504,15 @@ fn keep_token_of(setup: &Setup, cast: &ScreenCast) {
     }
 }
 
-/// Stores the token the portal returned after a successful start (it may
-/// be a new one every time, ADR 0005). No token keeps the stored one. A
-/// failed write is logged, not fatal: capture runs, the next start asks.
+/// Stores the token the portal returned with a screen, before the capture
+/// starts (it may be a new one every time, ADR 0005). No token keeps the
+/// stored one. A failed write is logged, not fatal: capture runs, the next
+/// start may ask.
 fn keep_token(path: &Path, token: Option<&str>) {
     let Some(token) = token else { return };
     if let Err(e) = token::store(path, token) {
         eprintln!(
-            "furikaerukoto-daemon: cannot store restore token {}: {e}; the next start will show the screen picker",
+            "furikaerukoto-daemon: cannot store restore token {}: {e}; the next start may show the screen picker",
             path.display()
         );
     }

@@ -3,11 +3,11 @@
 - **Status:** Accepted
 - **Date:** 2026-12-14
 - **Issue:** #75
-- **Amends:** 0010 ("our own round buttons in the TabPill style")
+- **Amends:** 0033 ("our own round buttons in the TabPill style")
 
 ## Context
 
-ADR 0010 made the minimise, maximise and close buttons round, like the
+ADR 0033 made the minimise, maximise and close buttons round, like the
 tabs. Daniel wants their hover backgrounds to be small playful shapes in the
 spirit of the Material Design 3 shape set (2026-12-14), which fits the
 rounded, soft look of the design concept better than three identical

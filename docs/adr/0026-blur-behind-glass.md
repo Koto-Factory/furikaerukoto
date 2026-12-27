@@ -1,6 +1,6 @@
 # 0026. Blur behind the glass surfaces
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0031
 - **Date:** 2026-12-26
 - **Issue:** #124
 - **Amends:** 0008, 0013 (how the popup's surface is drawn)

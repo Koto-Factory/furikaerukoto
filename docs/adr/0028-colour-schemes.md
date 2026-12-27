@@ -1,6 +1,6 @@
 # 0028. Colour schemes, including the app icon
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by 0031
 - **Date:** 2026-12-26
 - **Issue:** #129
 - **Amends:** 0008 (the concept as the only look), 0019 (what applies at once)

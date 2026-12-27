@@ -1,4 +1,4 @@
-# 0010. Custom title bar: the header is the title bar
+# 0033. Custom title bar: the header is the title bar
 
 - **Status:** Accepted, amended by 0011 and 0012
 - **Date:** 2026-12-14

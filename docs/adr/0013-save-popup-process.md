@@ -1,6 +1,6 @@
 # 0013. A resident popup process shows the save popup
 
-- **Status:** Accepted, amended by 0014
+- **Status:** Accepted, amended by 0014 and 0026
 - **Date:** 2026-12-14
 - **Issue:** #70
 - **Builds on:** 0001, 0008 (does not change the overlay mechanism)

@@ -376,8 +376,8 @@ pub fn run_save_shortcut(
             }
         }
         Err(PortalError::Shortcut(
-            "the portal closed the shortcut session; the hotkey no longer works until \
-             furikaerukoto-daemon is restarted"
+            "the portal closed the shortcut session; stop and start recording to bind the \
+             hotkey again"
                 .into(),
         ))
     })

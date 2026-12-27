@@ -3,7 +3,8 @@
 - **Status:** Accepted
 - **Date:** 2026-12-25
 - **Issue:** #84
-- **Amends:** 0015 ("Lifetimes": no tray at start)
+- **Amends:** 0014 (a second launch with `--background`), 0015 ("Lifetimes": no
+  tray at start)
 
 ## Context
 

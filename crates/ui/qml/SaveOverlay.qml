@@ -3,8 +3,9 @@
 // exactly the card, so it blocks no clicks next to it, and it is mapped
 // only while the popup shows.
 //
-// Needs layer-shell-qt. Load it with a Loader: without the module the load
-// fails, and there is no popup (the desktop notification still says it).
+// Needs layer-shell-qt. Load it at run time, never by its type name: without
+// the module the load fails, and there is no popup (the desktop notification
+// still says it).
 import QtQuick
 import org.kde.layershell as LayerShell
 import fyi.yoroi.Furikaerukoto

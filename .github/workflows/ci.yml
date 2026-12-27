@@ -15,8 +15,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# Every job runs in an Arch Linux container so system packages (GStreamer,
-# Qt 6) match the CachyOS dev system once crates need them.
+# Every job runs in an Arch Linux container, so that system packages
+# (GStreamer, Qt 6) match the CachyOS dev system.
 # The pacman line is repeated because checkout and the local setup action
 # both need git and rustup before anything else can run.
 

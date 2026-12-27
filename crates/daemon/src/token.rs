@@ -1,6 +1,7 @@
 //! The `ScreenCast` restore token (#14, ADR 0001 as amended by 0005): kept in
-//! `$XDG_STATE_HOME/furikaerukoto/screencast-token`, written after every
-//! successful start, atomically and readable only by the user.
+//! `$XDG_STATE_HOME/furikaerukoto/screencast-token`, written whenever the
+//! portal returns one with a screen that will be recorded, before the capture
+//! starts, atomically and readable only by the user.
 
 use std::ffi::OsString;
 use std::fs;

@@ -2,7 +2,7 @@
 
 The daemon (`furikaerukoto-daemon`) is the only process that captures. The CLI
 and the UI control it over the session bus through this interface
-(ADR 0001, amended by ADRs 0005 and 0006).
+(ADR 0001, amended by ADRs 0005, 0006, 0009 and 0014).
 
 | | |
 |---|---|
