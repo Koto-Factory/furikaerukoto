@@ -65,9 +65,8 @@ check now --demo --tab now
 check clips --demo --tab clips
 check settings --demo --tab settings
 check popup --demo-popup
-# The same without a daemon and without clips.
+# The same without a bus and without clips; the settings don't use the samples.
 check now-empty --tab now
 check clips-empty --tab clips
-check settings-empty --tab settings
 
 exit "$failed"

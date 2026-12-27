@@ -25,8 +25,8 @@ enum Kind {
     Choice,
 }
 
-/// Every expression in `qml/` that is one of the maps. One that ends with
-/// `[` is a list of them.
+/// The expressions in `qml/` that are one of the maps. One that ends with `[`
+/// is a list of them. Nothing finds a new one: it has to be added here.
 const READERS: [(&str, &str, Kind); 17] = [
     ("NowPage.qml", "view", Kind::Now),
     ("NowPage.qml", "page.view", Kind::Now),
@@ -130,7 +130,9 @@ fn qml_reads_the_keys_the_maps_have() {
         let path = format!("{}/qml/{file}", env!("CARGO_MANIFEST_DIR"));
         let read = keys_read(&std::fs::read_to_string(&path).expect(&path), reader);
         if read.is_empty() {
-            wrong.push(format!("{file} reads nothing from {reader}"));
+            wrong.push(format!(
+                "{file} reads nothing from {reader}; renamed? Then update READERS"
+            ));
         }
         for key in read {
             if !made[&kind].contains(&key) {
