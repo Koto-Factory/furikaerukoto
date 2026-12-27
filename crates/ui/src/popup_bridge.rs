@@ -28,6 +28,7 @@ use crate::popup_host::{Host, NameChange, save_result};
 use crate::recorded::Recorded;
 use crate::scan::{clip_facts, watch_target};
 use crate::screens_bridge::screens;
+use crate::set_property::set;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -126,16 +127,6 @@ pub struct SaveNoticeRust {
     host: Host,
     /// Takes and gives up the popup's bus name; set once `follow` ran.
     names: Option<mpsc::Sender<NameChange>>,
-}
-
-macro_rules! set {
-    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
-        let value = $value;
-        if $obj.rust().$field != value {
-            $obj.as_mut().rust_mut().$field = value;
-            $obj.as_mut().$changed();
-        }
-    }};
 }
 
 impl qobject::SaveNotice {

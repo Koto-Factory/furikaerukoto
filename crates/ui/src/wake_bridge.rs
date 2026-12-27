@@ -23,6 +23,7 @@ use furikaerukoto_core::wake_phrase::{
 
 use crate::config_bridge::choices;
 use crate::model_file::{self, Partial};
+use crate::set_property::set;
 use crate::wake_view::{
     Loaded, RowInput, SwitchInput, UpdatesInput, look_first, news, ours_here, row_view,
     switch_view, updates_view,
@@ -177,16 +178,6 @@ fn newest(phrase: Phrase) -> Model {
 
 fn phrase(id: &QString) -> Option<Phrase> {
     Phrase::from_id(&id.to_string())
-}
-
-macro_rules! set {
-    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
-        let value = $value;
-        if $obj.rust().$field != value {
-            $obj.as_mut().rust_mut().$field = value;
-            $obj.as_mut().$changed();
-        }
-    }};
 }
 
 /// The phrases with these IDs.

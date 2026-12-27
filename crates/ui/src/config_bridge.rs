@@ -24,6 +24,7 @@ use crate::model::StateKind;
 use crate::now_bridge::{map, text};
 use crate::restart::{Offer, Restart};
 use crate::scan::watch_target;
+use crate::set_property::set;
 use crate::settings_view::{Choice, memory_note, offer_view, video_view};
 
 #[cxx_qt::bridge]
@@ -164,16 +165,6 @@ pub struct SettingsRust {
     /// The last valid config read.
     config: Config,
     restart: Restart,
-}
-
-macro_rules! set {
-    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
-        let value = $value;
-        if $obj.rust().$field != value {
-            $obj.as_mut().rust_mut().$field = value;
-            $obj.as_mut().$changed();
-        }
-    }};
 }
 
 /// `options` of a `ChoicePills`.

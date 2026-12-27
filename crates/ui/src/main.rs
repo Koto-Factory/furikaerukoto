@@ -47,6 +47,7 @@ mod recorded;
 mod restart;
 mod scan;
 mod screens_bridge;
+mod set_property;
 mod settings_bridge;
 mod settings_view;
 #[cfg(test)]

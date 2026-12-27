@@ -15,6 +15,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QUrl};
 
 use crate::model::{Event, UiState, view};
+use crate::set_property::set;
 use crate::watch;
 use furikaerukoto_core::locations::config_path;
 
@@ -60,19 +61,6 @@ pub struct DaemonStatusRust {
     can_save: bool,
     config_url: QUrl,
     ui: UiState,
-}
-
-/// Sets a read-only property and emits its `…Changed` signal if the value
-/// changed. cxx-qt generates setters only for writable properties, and QML
-/// must not write these.
-macro_rules! set {
-    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
-        let value = $value;
-        if $obj.rust().$field != value {
-            $obj.as_mut().rust_mut().$field = value;
-            $obj.as_mut().$changed();
-        }
-    }};
 }
 
 impl cxx_qt::Initialize for qobject::DaemonStatus {

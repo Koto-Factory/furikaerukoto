@@ -23,6 +23,7 @@ use crate::model::{Event, UiState};
 use crate::now::{Input, Live, NowView, SHORT_SECONDS, bars, keep_from, now_view};
 use crate::recorded::Recorded;
 use crate::screens_bridge::screens;
+use crate::set_property::set;
 use crate::watch;
 
 /// How often the levels are read while the page is on screen.
@@ -93,18 +94,6 @@ pub struct LiveBufferRust {
     /// Tells the polling thread whether to ask; gone with the object, which
     /// ends the thread.
     polling: Option<Sender<bool>>,
-}
-
-/// Sets a read-only property and emits its `…Changed` signal if the value
-/// changed (as in [`crate::bridge`]).
-macro_rules! set {
-    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
-        let value = $value;
-        if $obj.rust().$field != value {
-            $obj.as_mut().rust_mut().$field = value;
-            $obj.as_mut().$changed();
-        }
-    }};
 }
 
 impl cxx_qt::Initialize for qobject::LiveBuffer {

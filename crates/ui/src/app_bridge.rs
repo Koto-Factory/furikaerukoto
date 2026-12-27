@@ -26,6 +26,7 @@ use crate::app_bus::{self, AppRequest, Claim};
 use crate::demo::Mode;
 use crate::launch::{self, Outcome};
 use crate::program::current_program;
+use crate::set_property::set;
 use crate::window_slot::{Action, Request, WindowSlot};
 
 #[cxx_qt::bridge]
@@ -227,18 +228,6 @@ impl Default for AppHostRust {
             own_daemon: None,
         }
     }
-}
-
-/// Sets a read-only property and emits its `…Changed` signal if the value
-/// changed (as in [`crate::bridge`]).
-macro_rules! set {
-    ($obj:ident, $field:ident, $changed:ident, $value:expr) => {{
-        let value = $value;
-        if $obj.rust().$field != value {
-            $obj.as_mut().rust_mut().$field = value;
-            $obj.as_mut().$changed();
-        }
-    }};
 }
 
 impl qobject::AppHost {
