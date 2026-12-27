@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -71,7 +72,7 @@ fn fake(
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         sleep(Duration::from_millis(20));
@@ -134,32 +135,61 @@ fn a_phrase_is_reported_once_per_utterance() {
     assert_eq!(phrases.load(Ordering::SeqCst), 1);
 }
 
-#[test]
-fn a_detector_that_hangs_costs_the_recording_nothing() {
-    let capture = capture(true, true);
+fn hanging_detector_costs_nothing(mix: bool) {
+    // Not dropped by a failure: a pipeline the detector blocks can't stop.
+    let capture = ManuallyDrop::new(capture(mix, true));
     let hang = fake(|_| {
         sleep(Duration::from_secs(3600));
         Ok(0.0)
     });
     let _listener = capture.listen(hang, || {}).unwrap();
-    let count = || {
+    // What is recorded while the detector hangs, by timestamps: a busy
+    // machine starts the tracks and encodes them late.
+    let recorded = |from| {
         let b = capture.buffer();
         let b = b.lock().unwrap();
-        (b.video().len(), b.audio(0).unwrap().len())
+        let audio = (0..b.audio_tracks()).map(|t| b.audio(t).unwrap());
+        std::iter::once(b.video())
+            .chain(audio)
+            .map(|stream| {
+                let packets = stream.packets().map(|p| (p.pts, p.end()));
+                packets.filter(move |p| p.1 > from).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
     };
-    sleep(Duration::from_secs(1));
-    let (from, t0) = (count(), Instant::now());
+    wait_for("every track", || recorded(0).iter().all(|r| !r.is_empty()));
+    let from = capture.running_time().unwrap();
     // Longer than the queue lasts.
-    sleep(Duration::from_secs(4));
-    let (to, secs) = (count(), t0.elapsed().as_secs_f64());
+    let to = from + 4 * SECOND;
+    wait_for("the next seconds of every track", || {
+        recorded(from)
+            .iter()
+            .all(|r| r.last().is_some_and(|p| p.1 >= to))
+    });
     assert_eq!(capture.error(), None);
     assert!(capture.lost_audio().is_empty());
     assert_eq!(capture.dropped(), 0);
-    #[allow(clippy::cast_precision_loss)]
-    let (video, audio) = ((to.0 - from.0) as f64 / secs, (to.1 - from.1) as f64 / secs);
-    assert!((57.0..=63.0).contains(&video), "{video} frames/s");
-    // 48000 / 1024 = 46.9 AAC frames a second.
-    assert!((44.0..=50.0).contains(&audio), "{audio} audio packets/s");
+    let tracks = recorded(from);
+    assert_eq!(tracks.len(), if mix { 2 } else { 3 });
+    for packets in tracks {
+        assert!(packets[0].0 <= from, "nothing at {from}");
+        for pair in packets.windows(2) {
+            let gap = pair[1].0.abs_diff(pair[0].1);
+            assert!(gap < SECOND / 1000, "gap of {gap} ns at {}", pair[1].0);
+        }
+    }
+    drop(ManuallyDrop::into_inner(capture));
+}
+
+#[test]
+fn a_detector_that_hangs_costs_the_recording_nothing() {
+    hanging_detector_costs_nothing(true);
+}
+
+/// The microphone's own track shows what a mix would hide.
+#[test]
+fn a_detector_that_hangs_costs_the_microphone_nothing() {
+    hanging_detector_costs_nothing(false);
 }
 
 #[test]

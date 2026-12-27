@@ -4,7 +4,7 @@
 mod common;
 
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{TempDir, probe};
 use furikaerukoto_capture::pipeline::{AudioRole, AudioSource, Encoder, PipelineSpec, VideoSource};
@@ -12,6 +12,7 @@ use furikaerukoto_capture::remux::save_clip;
 use furikaerukoto_capture::session::{Capture, SnapshotError};
 use furikaerukoto_core::packet::SECOND;
 use furikaerukoto_core::replay::ReplayConfig;
+use furikaerukoto_core::stream::StreamBuffer;
 
 fn spec(encoder: Encoder, audio: &[AudioRole]) -> PipelineSpec {
     PipelineSpec {
@@ -47,16 +48,37 @@ fn snapshot_saves_as_a_clip_with_titled_tracks() {
         config(2),
     )
     .unwrap();
-    sleep(Duration::from_millis(3500));
+    // On a busy machine tracks start late and lag behind the clock, which
+    // the window follows; the clip ends with the video.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let full = || {
+        let now = capture.running_time().unwrap();
+        let b = capture.buffer();
+        let b = b.lock().unwrap();
+        let covers = |t: &StreamBuffer<_>, late: u64| {
+            t.first_pts().is_some_and(|p| p + 2 * SECOND <= now + late)
+                && t.end().is_some_and(|p| p + SECOND / 4 >= now)
+        };
+        covers(b.video(), 0) && (0..2).all(|i| covers(b.audio(i).unwrap(), SECOND / 4))
+    };
+    while !full() {
+        assert!(Instant::now() < deadline, "the window never filled");
+        sleep(Duration::from_millis(10));
+    }
     assert_eq!(capture.error(), None);
 
-    let now = capture.running_time().unwrap();
-    let clip = capture.snapshot(now).unwrap();
+    let before = capture.running_time().unwrap();
+    let clip = capture.snapshot(before).unwrap();
+    let after = capture.running_time().unwrap();
     assert!(clip.video.packets[0].keyframe);
     assert_eq!(clip.start, clip.video.packets[0].pts);
     // Window 2 s: from the keyframe at or before now − 2 s.
-    let span = clip.video.packets.last().unwrap().end() - clip.start;
-    assert!((2 * SECOND..3 * SECOND).contains(&span), "{span} ns");
+    let (oldest, newest) = (before.saturating_sub(3 * SECOND), after - 2 * SECOND);
+    assert!(
+        (oldest..=newest).contains(&clip.start),
+        "from {} at {before}",
+        clip.start
+    );
     let system = clip.system.as_ref().expect("system track");
     let mic = clip.microphone.as_ref().expect("microphone track");
     assert!(system.packets.len() > 50 && mic.packets.len() > 50);

@@ -679,6 +679,7 @@ fn connect(
 mod tests {
     use std::thread::sleep;
 
+    use furikaerukoto_core::levels::peak_f32le;
     use furikaerukoto_core::packet::{Nanos, SECOND};
 
     use super::*;
@@ -716,16 +717,69 @@ mod tests {
         }
     }
 
+    /// Long enough for any machine; only a failing test waits this long.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// Waits for `done`: on a busy machine a capture starts later and its
+    /// encoders lag behind the clock, so sleeping says little about what is
+    /// in the buffer.
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// First timestamp and end of what is buffered of `stream`.
+    fn buffered(capture: &Capture, stream: Stream) -> Option<(Nanos, Nanos)> {
+        let buffer = capture.buffer();
+        let b = lock(&buffer);
+        let track = match stream {
+            Stream::Video => b.video(),
+            Stream::Audio(i) => b.audio(i)?,
+        };
+        Some((track.first_pts()?, track.end()?))
+    }
+
+    /// Waits until `span` of `stream` is buffered.
+    fn wait_for_span(capture: &Capture, stream: Stream, span: Nanos) {
+        wait_for(&format!("{span} ns of {stream:?}"), || {
+            buffered(capture, stream).is_some_and(|(first, end)| end - first >= span)
+        });
+    }
+
+    /// `streams` go on: each reaches the time it is now.
+    fn assert_goes_on(capture: &Capture, streams: &[Stream]) -> Nanos {
+        let now = capture.running_time().unwrap();
+        for &stream in streams {
+            wait_for(&format!("{stream:?} to reach {now}"), || {
+                buffered(capture, stream).is_some_and(|(_, end)| end >= now)
+            });
+        }
+        assert_eq!(capture.error(), None);
+        now
+    }
+
     #[test]
     fn live_run_fills_buffer_with_running_time_packets() {
         let capture = Capture::start(spec(2), config()).unwrap();
-        sleep(Duration::from_millis(3200));
+        wait_for("the first frame", || {
+            buffered(&capture, Stream::Video).is_some()
+        });
+        let encoded = capture.running_time().unwrap();
+        wait_for_span(&capture, Stream::Video, 3 * SECOND);
+        for t in 0..2 {
+            wait_for_span(&capture, Stream::Audio(t), 2 * SECOND);
+        }
         assert_eq!(capture.error(), None);
         assert_eq!(capture.dropped(), 0);
         let buffer = capture.buffer();
         let b = buffer.lock().unwrap();
+        // Later than every packet, by the clock of the pipeline.
+        let now = capture.running_time().unwrap() + SECOND / 10;
         let video = b.video();
-        assert!(video.len() > 100, "{} video packets", video.len());
+        assert!(video.len() >= 180, "{} video packets", video.len());
         assert!(video.get(0).unwrap().keyframe);
         // CFR and frame-counted GOP: keyframes exactly 1 s apart.
         assert!(video.keyframe_count() >= 2);
@@ -734,17 +788,17 @@ mod tests {
             SECOND
         );
         // Running time, not the encoder's 1000 h segment.
-        assert!(video.end().unwrap() < 10 * SECOND);
+        assert!(video.end().unwrap() < now);
         let vstart = video.first_pts().unwrap();
         for t in 0..2 {
             let audio = b.audio(t).unwrap();
             assert!(audio.len() > 50, "track {t}: {} packets", audio.len());
-            assert!(audio.end().unwrap() < 10 * SECOND);
+            assert!(audio.end().unwrap() < now);
             let astart = audio.first_pts().unwrap();
             // Audio starts once the encoder delivered its first frame.
             assert!(
-                astart >= vstart && astart - vstart < SECOND,
-                "track {t}: audio from {astart}, video from {vstart}"
+                astart >= vstart && astart < encoded + SECOND,
+                "track {t}: audio from {astart}, video from {vstart}, encoded at {encoded}"
             );
         }
     }
@@ -765,20 +819,25 @@ mod tests {
     #[test]
     fn levels_follow_the_buffer_by_role() {
         let capture = Capture::start(spec(2), config()).unwrap();
-        sleep(Duration::from_millis(2200));
-        let now = capture.running_time().unwrap();
+        for t in 0..2 {
+            wait_for_span(&capture, Stream::Audio(t), 2 * SECOND);
+        }
+        let now = assert_goes_on(&capture, &[Stream::Audio(0), Stream::Audio(1)]);
         let levels = capture.levels(now);
-        let first = capture.buffer().lock().unwrap().video().first_pts();
-        assert_eq!(levels.first, first.unwrap() / (SECOND / 10));
+        let (first, _) = buffered(&capture, Stream::Video).unwrap();
+        assert_eq!(levels.first, first / (SECOND / 10));
         let roles: Vec<_> = levels.tracks.iter().map(|t| t.0).collect();
         assert_eq!(roles, ["system", "microphone"]);
-        for (role, track) in &levels.tracks {
+        for (i, (role, track)) in levels.tracks.iter().enumerate() {
             let buckets = now / (SECOND / 10) + 1 - levels.first;
             assert_eq!(track.len() as u64, buckets, "{role}");
-            // audiotestsrc's sine is at 0.8 of full scale (-1.9 dB); the
-            // newest buckets may still be on their way.
-            let settled = &track[1..track.len() - 5];
-            assert!(settled.iter().all(|&l| l > 235), "{role}: {track:?}");
+            // audiotestsrc's sine is at 0.8 of full scale (-1.9 dB), from
+            // the first packet of the track on.
+            let (start, _) = buffered(&capture, Stream::Audio(i)).unwrap();
+            let start = usize::try_from(start / (SECOND / 10) - levels.first).unwrap();
+            let (before, sine) = track.split_at(start);
+            assert!(before.iter().all(|&l| l == 0), "{role}: {track:?}");
+            assert!(sine.iter().all(|&l| l > 235), "{role}: {track:?}");
         }
     }
 
@@ -814,8 +873,10 @@ mod tests {
         assert!(capture.levels(SECOND).tracks.is_empty());
 
         let mut capture = Capture::start(spec(1), config()).unwrap();
-        sleep(Duration::from_millis(1500));
-        assert!(!capture.levels(SECOND).tracks.is_empty());
+        wait_for("levels", || {
+            let now = capture.running_time().unwrap();
+            !capture.levels(now).tracks.is_empty()
+        });
         capture.restart().unwrap();
         let now = capture.running_time().unwrap();
         let held = capture.levels(now).tracks.first().map_or(0, |t| t.1.len());
@@ -825,17 +886,24 @@ mod tests {
     #[test]
     fn snapshot_last_keeps_whole_gops_of_the_span() {
         let capture = Capture::start(spec(1), config()).unwrap();
-        sleep(Duration::from_millis(4500));
-        let now = capture.running_time().unwrap();
+        wait_for_span(&capture, Stream::Audio(0), 4 * SECOND);
+        wait_for_span(&capture, Stream::Video, 4 * SECOND);
+        // The end of the audio, so that it covers the span.
+        let (_, now) = buffered(&capture, Stream::Audio(0)).unwrap();
+        wait_for("the video", || {
+            buffered(&capture, Stream::Video).is_some_and(|(_, end)| end >= now)
+        });
         let clip = capture.snapshot_last(now, 2 * SECOND).unwrap();
         let first = &clip.video.packets[0];
         assert!(first.keyframe);
         assert!(first.pts <= now - 2 * SECOND && first.pts > now - 3 * SECOND - SECOND / 10);
         let all = capture.snapshot(now).unwrap();
         assert!(all.video.packets.len() > clip.video.packets.len());
-        assert_eq!(
-            clip.system.unwrap().packets[0].pts / SECOND,
-            first.pts / SECOND
+        let audio = clip.system.unwrap().packets[0].pts;
+        assert!(
+            audio.abs_diff(first.pts) < SECOND / 40,
+            "{audio} {}",
+            first.pts
         );
     }
 
@@ -863,18 +931,18 @@ mod tests {
     #[test]
     fn restart_clears_and_refills_buffer() {
         let mut capture = Capture::start(spec(1), config()).unwrap();
-        sleep(Duration::from_millis(1500));
-        assert!(capture.buffer().lock().unwrap().bytes() > 0);
+        wait_for_span(&capture, Stream::Video, 3 * SECOND);
         capture.restart().unwrap();
-        assert!(capture.buffer().lock().unwrap().bytes() < 4096);
-        sleep(Duration::from_millis(1500));
-        let buffer = capture.buffer();
-        let b = buffer.lock().unwrap();
-        assert!(b.video().len() > 30);
-        assert!(
-            b.video().end().unwrap() < 3 * SECOND,
-            "running time restarted"
-        );
+        // Running time starts again: nothing of the 3 s from before is left.
+        let end = buffered(&capture, Stream::Video).map_or(0, |(_, end)| end);
+        let now = capture.running_time().unwrap() + SECOND / 10;
+        assert!(end < now, "video until {end} at {now}");
+        for stream in [Stream::Video, Stream::Audio(0)] {
+            wait_for_span(&capture, stream, SECOND);
+            let (_, end) = buffered(&capture, stream).unwrap();
+            let now = capture.running_time().unwrap() + SECOND / 10;
+            assert!(end < now, "{stream:?} until {end} at {now}");
+        }
     }
 
     #[test]
@@ -901,7 +969,7 @@ mod tests {
         sleep(Duration::from_millis(300));
         assert_eq!(capture.error(), None);
         capture.pipeline.send_event(gst::event::Eos::new());
-        sleep(Duration::from_millis(500));
+        wait_for("an error", || capture.error().is_some());
         assert_eq!(capture.error().as_deref(), Some(STREAM_ENDED));
     }
 
@@ -930,14 +998,41 @@ mod tests {
             frames: Some(20),
         };
         let capture = Capture::start(s, config()).unwrap();
-        sleep(Duration::from_millis(1500));
+        wait_for("an error", || capture.error().is_some());
         assert_eq!(capture.error().as_deref(), Some(STREAM_ENDED));
     }
 
     /// Fails when it is started.
     const NO_SOURCE: &str = "filesrc location=/nonexistent/furikaerukoto";
-    /// Fails after 30 buffers (0.7 s).
-    const DYING_SOURCE: &str = "audiotestsrc is-live=true ! identity error-after=30";
+    /// Work until [`fail_source`] or [`end_source`]; not for a fixed time,
+    /// which a busy machine may need to get the first packet through.
+    const MORTAL_SYSTEM: &str = "audiotestsrc is-live=true freq=440 ! identity name=system";
+    /// The quiet one of [`MIC`].
+    const MORTAL_MIC: &str = "audiotestsrc is-live=true freq=880 volume=0.1 ! identity name=mic";
+
+    /// Lets the source with the element `name` fail on its own thread.
+    fn fail_source(capture: &Capture, name: &str) {
+        let element = capture.pipeline.by_name(name).unwrap();
+        let pad = element.static_pad("sink").unwrap();
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            gst::element_error!(element, gst::StreamError::Failed, ["the device is gone"]);
+            info.flow_res = Err(gst::FlowError::Error);
+            gst::PadProbeReturn::Handled
+        });
+    }
+
+    /// Ends the stream of the source with the element `name`.
+    fn end_source(capture: &Capture, name: &str) {
+        let element = capture.pipeline.by_name(name).unwrap();
+        element.send_event(gst::event::Eos::new());
+    }
+
+    fn wait_for_losses(capture: &Capture, n: usize) -> Vec<(AudioRole, String)> {
+        wait_for("the loss", || capture.lost_audio().len() >= n);
+        let lost = capture.lost_audio();
+        assert_eq!(lost.len(), n, "{lost:?}");
+        lost
+    }
 
     /// System audio works, the microphone is `source`.
     fn spec_with_mic(source: &'static str) -> PipelineSpec {
@@ -950,22 +1045,15 @@ mod tests {
     /// Video and system audio reach the present, no matter what happened to
     /// the microphone.
     fn assert_still_capturing(capture: &Capture) {
-        assert_eq!(capture.error(), None);
-        let now = capture.running_time().unwrap();
-        let buffer = capture.buffer();
-        let b = buffer.lock().unwrap();
-        let (video, system) = (b.video().end().unwrap(), b.audio(0).unwrap().end().unwrap());
-        assert!(now < video + SECOND / 2, "video at {video}, now {now}");
-        assert!(now < system + SECOND / 2, "system at {system}, now {now}");
+        assert_goes_on(capture, &[Stream::Video, Stream::Audio(0)]);
     }
 
     #[test]
     fn audio_source_failing_at_start_costs_only_its_track() {
         let capture = Capture::start(spec_with_mic(NO_SOURCE), config()).unwrap();
-        sleep(Duration::from_millis(2000));
+        let lost = wait_for_losses(&capture, 1);
+        wait_for_span(&capture, Stream::Audio(0), SECOND);
         assert_still_capturing(&capture);
-        let lost = capture.lost_audio();
-        assert_eq!(lost.len(), 1, "{lost:?}");
         assert_eq!(lost[0].0, AudioRole::Microphone);
         assert!(lost[0].1.contains("/nonexistent/furikaerukoto"), "{lost:?}");
         let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
@@ -987,16 +1075,18 @@ mod tests {
 
     #[test]
     fn audio_source_failing_later_keeps_its_track_up_to_then() {
-        let capture = Capture::start(spec_with_mic(DYING_SOURCE), config()).unwrap();
-        sleep(Duration::from_millis(3000));
+        let capture = Capture::start(spec_with_mic(MORTAL_MIC), config()).unwrap();
+        wait_for_span(&capture, Stream::Audio(1), SECOND / 2);
+        let (_, before) = buffered(&capture, Stream::Audio(1)).unwrap();
+        fail_source(&capture, "mic");
+        let lost = wait_for_losses(&capture, 1);
+        let after = capture.running_time().unwrap();
+        assert!(lost[0].1.contains("the device is gone"), "{lost:?}");
         assert_still_capturing(&capture);
-        let lost = capture.lost_audio();
-        assert_eq!(lost.len(), 1, "{lost:?}");
-        assert!(lost[0].1.contains("Failed after iterations"), "{lost:?}");
         let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
         let mic = clip.microphone.expect("the part before the failure");
         let end = mic.packets.last().unwrap().end();
-        assert!((SECOND / 4..SECOND * 3 / 2).contains(&end), "ends at {end}");
+        assert!((before..=after).contains(&end), "ends at {end}");
     }
 
     #[test]
@@ -1007,7 +1097,7 @@ mod tests {
     #[test]
     fn mix_does_not_wait_for_a_source_that_hangs() {
         hanging_microphone("mixed", mixed_with, |capture| {
-            assert_mix_goes_on(capture);
+            assert_mix_goes_on(capture, &watch_source(capture, 0));
         });
     }
 
@@ -1027,14 +1117,17 @@ mod tests {
         std::thread::spawn(move || {
             let capture = Capture::start(spec(source.leak()), config()).unwrap();
             tx.send("started").unwrap();
-            sleep(Duration::from_millis(1500));
+            wait_for_span(&capture, Stream::Audio(0), SECOND);
             check(&capture);
             tx.send("captured").unwrap();
             drop(capture);
             tx.send("stopped").unwrap();
         });
-        let steps: Vec<_> = (0..3)
-            .map_while(|_| rx.recv_timeout(Duration::from_secs(5)).ok())
+        // Starting and stopping must not wait for the source.
+        let short = Duration::from_secs(5);
+        let steps: Vec<_> = [short, 3 * PATIENCE, short]
+            .into_iter()
+            .map_while(|limit| rx.recv_timeout(limit).ok())
             .collect();
         // Lets the blocked open() return.
         let _ = std::fs::OpenOptions::new()
@@ -1159,42 +1252,141 @@ mod tests {
         }
     }
 
-    /// The mix reaches the present and has system audio throughout.
-    fn assert_mix_goes_on(capture: &Capture) -> Vec<f32> {
-        assert_eq!(capture.error(), None);
-        let now = capture.running_time().unwrap();
+    /// Sound a source fed into the mixer, in running time.
+    #[derive(Clone)]
+    struct Fed {
+        start: Nanos,
+        end: Nanos,
+        /// So late that the mixer may have gone on without it. It waits for
+        /// its `latency` only, which a busy machine can exceed.
+        late: bool,
+    }
+
+    type Source = Arc<Mutex<Vec<Fed>>>;
+
+    /// Notes what source `i` feeds into the mixer from now on, except
+    /// silence.
+    fn watch_source(capture: &Capture, i: usize) -> Source {
+        let mixer = capture.pipeline.by_name("amix").unwrap();
+        let patience = mixer.property::<u64>("latency") / 2;
+        let fed = Source::default();
+        let sink = Arc::clone(&fed);
+        let out = capture.pipeline.by_name(&audio_out(i)).unwrap();
+        let pad = out.static_pad("src").unwrap();
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            let buffer = info.buffer().unwrap();
+            let sound = peak_f32le(&buffer.map_readable().unwrap()) > 0.0;
+            // No running time: the capture is being stopped.
+            if let Some(now) = out.current_running_time()
+                && sound
+            {
+                let start = buffer.pts().unwrap().nseconds();
+                lock(&sink).push(Fed {
+                    start,
+                    end: start + buffer.duration().unwrap().nseconds(),
+                    late: now.nseconds() > start + patience,
+                });
+            }
+            gst::PadProbeReturn::Ok
+        });
+        fed
+    }
+
+    /// Waits until `source` has fed `span` in time and without a break, from
+    /// now on.
+    fn wait_for_sound(source: &Source, span: Nanos) {
+        let seen = lock(source).len();
+        wait_for("sound from a source", || {
+            let fed = lock(source);
+            let runs = fed[seen..]
+                .chunk_by(|a, b| !a.late && !b.late && b.start.abs_diff(a.end) < SECOND / 1000);
+            runs.into_iter()
+                .any(|run| run[run.len() - 1].end - run[0].start >= span)
+        });
+    }
+
+    /// A source that never stalled fed the mixer without a break. A loss
+    /// before the mixer shows as one: `audiorate` fills it with silence.
+    fn assert_unbroken(source: &Source) {
+        for pair in lock(source).windows(2) {
+            let gap = pair[1].start.abs_diff(pair[0].end);
+            assert!(gap < SECOND / 1000, "{gap} ns lost at {}", pair[1].start);
+        }
+    }
+
+    /// Checks each 100 ms of `tone`, the amplitude of a source's frequency in
+    /// `track`: `present` while the source fed the mixer in time, silent
+    /// while it fed nothing. Returns how many of each there were.
+    fn assert_follows(
+        track: &Track,
+        tone: &[f32],
+        present: fn(f32) -> bool,
+        source: &Source,
+    ) -> (usize, usize) {
+        /// Around each piece: AAC frames overlap.
+        const MARGIN: Nanos = SECOND / 20;
+        let fed = lock(source).clone();
+        let (mut heard, mut silent) = (0, 0);
+        let mut from = track.packets[0].pts;
+        for (i, &amplitude) in tone.iter().enumerate() {
+            let (start, end) = (from.saturating_sub(MARGIN), from + SECOND / 10 + MARGIN);
+            let near = || fed.iter().filter(|f| f.end > start && f.start < end);
+            let in_time: Nanos = near()
+                .filter(|f| !f.late)
+                .map(|f| f.end.min(end) - f.start.max(start))
+                .sum();
+            if in_time + SECOND / 1000 >= end - start {
+                assert!(present(amplitude), "piece {i} of {tone:?}");
+                heard += 1;
+            } else if near().next().is_none() && fed.first().is_some_and(|f| f.start < start) {
+                assert!(amplitude < 0.01, "piece {i} of {tone:?}");
+                silent += 1;
+            }
+            from += SECOND / 10;
+        }
+        (heard, silent)
+    }
+
+    /// The mix reaches the present and has the system audio in it that
+    /// `system` feeds from now on. Returns the mix and its samples.
+    fn assert_mix_goes_on(capture: &Capture, system: &Source) -> (Track, Vec<f32>) {
+        wait_for_sound(system, 3 * SECOND / 2);
+        // The video too: a clip ends with it.
+        assert_goes_on(capture, &[Stream::Audio(0), Stream::Video]);
         let track = mixed_clip(capture);
-        let end = track.packets.last().unwrap().end();
-        assert!(now < end + SECOND / 2, "mix at {end}, now {now}");
         assert_no_holes(&track);
         let samples = decode(&track);
-        let system = tone(&samples, 440.0);
-        let inner = &system[2..system.len() - 1];
-        assert!(inner.iter().all(|&a| present(a)), "{system:?}");
-        samples
+        let (heard, _) = assert_follows(&track, &tone(&samples, 440.0), present, system);
+        assert!(heard >= 10, "only {heard} pieces of system audio");
+        assert_unbroken(system);
+        (track, samples)
     }
 
     #[test]
     fn mix_has_both_sources_in_one_track() {
         let capture = Capture::start(mixed_with(MIC), config()).unwrap();
-        sleep(Duration::from_millis(2500));
+        let (system, mic) = (watch_source(&capture, 0), watch_source(&capture, 1));
+        wait_for_sound(&mic, 3 * SECOND / 2);
+        let (track, samples) = assert_mix_goes_on(&capture, &system);
+        // Not only past the present of a while ago: a mix that stays behind
+        // the clock would be missing at the end of every clip.
+        wait_for("the mix to keep up with the clock", || {
+            let (_, end) = buffered(&capture, Stream::Audio(0)).unwrap();
+            end + SECOND / 2 >= capture.running_time().unwrap()
+        });
         assert_eq!(capture.buffer().lock().unwrap().audio_tracks(), 1);
         assert_eq!(capture.lost_audio(), []);
         assert_eq!(capture.dropped(), 0);
-        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
-        assert!(mic.len() > 15);
-        let inner = &mic[3..mic.len() - 1];
-        assert!(inner.iter().all(|&a| mic_present(a)), "{mic:?}");
-        // As close to the first video frame as an unmixed track.
-        let buffer = capture.buffer();
-        let b = buffer.lock().unwrap();
-        let (video, audio) = (
-            b.video().first_pts().unwrap(),
-            b.audio(0).unwrap().first_pts().unwrap(),
-        );
+        let (heard, _) = assert_follows(&track, &tone(&samples, 880.0), mic_present, &mic);
+        assert!(heard >= 10, "only {heard} pieces of the microphone");
+        assert_unbroken(&mic);
+        // It starts with the first sample of any source, after the video.
+        let (video, _) = buffered(&capture, Stream::Video).unwrap();
+        let (audio, _) = buffered(&capture, Stream::Audio(0)).unwrap();
+        let fed = lock(&system)[0].start.min(lock(&mic)[0].start);
         assert!(
-            audio >= video && audio - video < SECOND,
-            "{audio} vs {video}"
+            video <= audio && audio <= fed + SECOND / 40,
+            "{audio} vs {video} and {fed}"
         );
     }
 
@@ -1211,22 +1403,31 @@ mod tests {
         .unwrap();
         let source = capture.pipeline.by_name("asrc0").unwrap();
         source.set_property_from_str("wave", "ticks");
+        let ticking = capture.running_time().unwrap();
         let first = Arc::new(Mutex::new(None));
         let seen = Arc::clone(&first);
         let pad = source.static_pad("src").unwrap();
         pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-            // Ticks fall on whole seconds since the first sample.
+            // Ticks fall on whole seconds since the first sample, which may
+            // have passed already: `offset` counts the samples before this.
             if let Some(b) = info.buffer() {
-                lock(&seen).get_or_insert_with(|| b.pts().unwrap().nseconds());
+                let before = b.offset() * SECOND / 48_000;
+                lock(&seen).get_or_insert_with(|| b.pts().unwrap().nseconds() - before);
             }
             gst::PadProbeReturn::Ok
         });
-        sleep(Duration::from_millis(3200));
+        wait_for("three clicks", || {
+            buffered(&capture, Stream::Audio(0))
+                .is_some_and(|(first, end)| end >= first.max(ticking) + 3 * SECOND)
+        });
+        // A clip ends with the video.
+        assert_goes_on(&capture, &[Stream::Video]);
         let clip = capture.snapshot(capture.running_time().unwrap()).unwrap();
         let track = if mix { clip.mixed } else { clip.system }.unwrap();
         let samples = decode(&track);
         // Skip the start: the wave was still a sine there.
-        let from = 48_000;
+        let sine = ticking.saturating_sub(track.packets[0].pts) + SECOND;
+        let from = usize::try_from(sine * 48_000 / SECOND).unwrap();
         let click = from + samples[from..].iter().position(|s| s.abs() > 0.2).unwrap();
         #[allow(clippy::cast_precision_loss)]
         let heard = track.packets[0].pts as f64 / 1e9 + click as f64 / 48_000.0;
@@ -1245,48 +1446,48 @@ mod tests {
     #[test]
     fn mix_survives_a_source_that_fails_at_start() {
         let capture = Capture::start(mixed_with(NO_SOURCE), config()).unwrap();
-        sleep(Duration::from_millis(2500));
-        assert_mix_goes_on(&capture);
-        let lost = capture.lost_audio();
-        assert_eq!(lost.len(), 1, "{lost:?}");
+        let system = watch_source(&capture, 0);
+        let lost = wait_for_losses(&capture, 1);
         assert_eq!(lost[0].0, AudioRole::Microphone);
+        assert_mix_goes_on(&capture, &system);
     }
 
     #[test]
     fn mix_survives_a_source_that_fails_later() {
-        let capture = Capture::start(
-            mixed_with("audiotestsrc is-live=true freq=880 volume=0.1 ! identity error-after=60"),
-            config(),
-        )
-        .unwrap();
-        sleep(Duration::from_millis(4000));
-        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
-        assert!(mic_present(mic[5]), "{mic:?}");
-        assert!(mic[mic.len() - 3] < 0.01, "{mic:?}");
+        let capture = Capture::start(mixed_with(MORTAL_MIC), config()).unwrap();
+        let (system, mic) = (watch_source(&capture, 0), watch_source(&capture, 1));
+        wait_for_sound(&mic, SECOND);
+        fail_source(&capture, "mic");
+        wait_for_losses(&capture, 1);
+        let (track, samples) = assert_mix_goes_on(&capture, &system);
+        let counts = assert_follows(&track, &tone(&samples, 880.0), mic_present, &mic);
+        assert!(counts.0 >= 5 && counts.1 >= 5, "{counts:?}");
         assert_eq!(capture.lost_audio().len(), 1);
     }
 
     #[test]
     fn mix_goes_on_while_a_source_stalls_and_takes_it_back() {
         let capture = Capture::start(mixed_with(MIC), config()).unwrap();
-        sleep(Duration::from_millis(1500));
+        let (system, mic) = (watch_source(&capture, 0), watch_source(&capture, 1));
+        wait_for_sound(&mic, SECOND);
         let pad = capture.pipeline.by_name("mic").unwrap();
         let pad = pad.static_pad("src").unwrap();
         let stall = pad
             .add_probe(gst::PadProbeType::BUFFER, |_, _| gst::PadProbeReturn::Drop)
             .unwrap();
-        sleep(Duration::from_millis(1500));
-        assert_mix_goes_on(&capture);
+        assert_mix_goes_on(&capture, &system);
+        let before = lock(&mic).len();
         pad.remove_probe(stall);
-        sleep(Duration::from_millis(1500));
+        wait_for_sound(&mic, SECOND);
         assert_eq!(capture.lost_audio(), []);
-        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
-        let silent = mic.iter().filter(|&&a| a < 0.01).count();
-        assert!((12..=17).contains(&silent), "{mic:?}");
-        assert!(
-            mic_present(mic[5]) && mic_present(mic[mic.len() - 3]),
-            "{mic:?}"
-        );
+        let (track, samples) = assert_mix_goes_on(&capture, &system);
+        let amplitudes = tone(&samples, 880.0);
+        let (heard, silent) = assert_follows(&track, &amplitudes, mic_present, &mic);
+        assert!(silent >= 10, "{amplitudes:?}");
+        // Also after the stall.
+        lock(&mic).drain(..before);
+        let (after, _) = assert_follows(&track, &amplitudes, mic_present, &mic);
+        assert!(after >= 5 && heard >= after + 5, "{amplitudes:?}");
     }
 
     #[test]
@@ -1302,19 +1503,37 @@ mod tests {
 
     #[test]
     fn mix_ends_with_its_last_source() {
-        let mut s = mixed_with(DYING_SOURCE);
-        s.audio[0] = AudioSource::Custom(DYING_SOURCE, AudioRole::System);
+        both_sources_end(fail_source);
+    }
+
+    /// Ends both sources of a mix one after the other.
+    fn both_sources_end(end: fn(&Capture, &str)) {
+        let mut s = mixed_with(MORTAL_MIC);
+        s.audio[0] = AudioSource::Custom(MORTAL_SYSTEM, AudioRole::System);
         let capture = Capture::start(s, config()).unwrap();
-        sleep(Duration::from_millis(3000));
-        assert_eq!(capture.error(), None);
-        let roles: Vec<_> = capture.lost_audio().into_iter().map(|l| l.0).collect();
+        let (system, mic) = (watch_source(&capture, 0), watch_source(&capture, 1));
+        wait_for_sound(&mic, SECOND / 2);
+        end(&capture, "mic");
+        wait_for_losses(&capture, 1);
+        assert_mix_goes_on(&capture, &system);
+        let (_, before) = buffered(&capture, Stream::Audio(0)).unwrap();
+
+        end(&capture, "system");
+        let lost = wait_for_losses(&capture, 3);
         assert_eq!(
-            roles,
+            lost.iter().map(|l| l.0).collect::<Vec<_>>(),
             [AudioRole::Mixed, AudioRole::System, AudioRole::Microphone]
         );
-        // The part before is kept; no silence is recorded after it.
-        let end = mixed_clip(&capture).packets.last().unwrap().end();
-        assert!(end < 2 * SECOND, "ends at {end}");
+        // Time for the silence that must not be recorded.
+        sleep(Duration::from_millis(500));
+        assert_eq!(capture.error(), None);
+        // The part before is kept.
+        let (_, end) = buffered(&capture, Stream::Audio(0)).unwrap();
+        let last = lock(&system).last().unwrap().end;
+        assert!(
+            before <= end && end < last + SECOND / 4,
+            "ends at {end}, the source at {last}, before that {before}"
+        );
     }
 
     #[test]
@@ -1324,34 +1543,42 @@ mod tests {
             config(),
         )
         .unwrap();
-        sleep(Duration::from_millis(2000));
-        let levels = capture.levels(capture.running_time().unwrap());
+        let system = watch_source(&capture, 0);
+        wait_for_sound(&system, 3 * SECOND / 2);
+        wait_for("both sources", || {
+            capture.levels(capture.running_time().unwrap()).tracks.len() == 2
+        });
+        let (start, end) = {
+            let fed = lock(&system);
+            (fed[0].start, fed.last().unwrap().end)
+        };
+        let levels = capture.levels(end);
         let roles: Vec<_> = levels.tracks.iter().map(|t| t.0).collect();
         assert_eq!(roles, ["system", "microphone"]);
-        let settled = |i: usize| {
-            let track = &levels.tracks[i].1;
-            track[5..track.len() - 5].to_vec()
-        };
-        assert!(settled(0).iter().all(|&l| l > 235), "{levels:?}");
-        assert!(settled(1).iter().all(|&l| l == 0), "{levels:?}");
+        let start = usize::try_from(start.div_ceil(SECOND / 10) - levels.first).unwrap();
+        // The last piece may have only just begun.
+        let sine = &levels.tracks[0].1[start..];
+        let sine = &sine[..sine.len() - 1];
+        assert!(sine.len() >= 10, "{levels:?}");
+        assert!(sine.iter().all(|&l| l > 235), "{levels:?}");
+        assert!(levels.tracks[1].1.iter().all(|&l| l == 0), "{levels:?}");
     }
 
     #[test]
     fn mix_notices_sources_that_end() {
-        const ENDING: &str = "audiotestsrc is-live=true freq=880 volume=0.1 num-buffers=30";
-        let capture = Capture::start(mixed_with(ENDING), config()).unwrap();
-        sleep(Duration::from_millis(2500));
-        assert_mix_goes_on(&capture);
+        let capture = Capture::start(mixed_with(MORTAL_MIC), config()).unwrap();
+        let (system, mic) = (watch_source(&capture, 0), watch_source(&capture, 1));
+        wait_for_sound(&mic, SECOND / 2);
+        end_source(&capture, "mic");
         let ended = "the audio stream ended".to_owned();
-        assert_eq!(capture.lost_audio(), [(AudioRole::Microphone, ended)]);
+        assert_eq!(
+            wait_for_losses(&capture, 1),
+            [(AudioRole::Microphone, ended)]
+        );
+        assert_mix_goes_on(&capture, &system);
+        drop(capture);
 
-        let mut s = mixed_with(ENDING);
-        s.audio[0] = AudioSource::Custom(ENDING, AudioRole::System);
-        let capture = Capture::start(s, config()).unwrap();
-        sleep(Duration::from_millis(2500));
-        assert_eq!(capture.lost_audio().len(), 3);
-        let end = mixed_clip(&capture).packets.last().unwrap().end();
-        assert!(end < 2 * SECOND, "ends at {end}");
+        both_sources_end(end_source);
     }
 
     #[test]
@@ -1363,22 +1590,24 @@ mod tests {
             capture.restart().unwrap();
             assert!(branches.iter().all(|b| b.failure().is_none()));
         }
-        sleep(Duration::from_millis(2000));
+        let (system, mic) = (watch_source(&capture, 0), watch_source(&capture, 1));
+        wait_for_sound(&mic, 3 * SECOND / 2);
+        let (track, samples) = assert_mix_goes_on(&capture, &system);
         assert_eq!(capture.lost_audio(), []);
-        let mic = tone(&assert_mix_goes_on(&capture), 880.0);
-        assert!(mic_present(mic[mic.len() - 3]), "{mic:?}");
+        let (heard, _) = assert_follows(&track, &tone(&samples, 880.0), mic_present, &mic);
+        assert!(heard >= 10, "only {heard} pieces of the microphone");
+        assert_unbroken(&mic);
     }
 
     #[test]
     fn restart_brings_a_lost_audio_track_back() {
-        let mut capture = Capture::start(spec_with_mic(DYING_SOURCE), config()).unwrap();
-        sleep(Duration::from_millis(1500));
-        assert_eq!(capture.lost_audio().len(), 1);
+        let mut capture = Capture::start(spec_with_mic(MORTAL_MIC), config()).unwrap();
+        wait_for_span(&capture, Stream::Audio(1), SECOND / 10);
+        fail_source(&capture, "mic");
+        wait_for_losses(&capture, 1);
         capture.restart().unwrap();
         assert_eq!(capture.lost_audio(), []);
-        sleep(Duration::from_millis(500));
-        let buffer = capture.buffer();
-        assert!(buffer.lock().unwrap().audio(1).unwrap().len() > 5);
+        wait_for_span(&capture, Stream::Audio(1), SECOND / 2);
     }
 
     /// ADR 0023: with an encoder slower than the frame rate, software mode

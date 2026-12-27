@@ -460,10 +460,7 @@ fn failed_save_from_inside_the_daemon_emits_save_failed() {
 #[test]
 fn saves_and_capture_failure_notify_when_enabled() {
     run(|| async {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("dbus-daemon not found: skipping");
-            return;
-        };
+        let bus = PrivateBus::require();
         let notes = FakeNotifications::serve(&bus).await;
         let rec = Arc::new(FakeRecorder::recording(5.0, 1));
         rec.will_save(Ok(PathBuf::from("/clips/n.mp4")));
@@ -513,10 +510,7 @@ fn saves_and_capture_failure_notify_when_enabled() {
 #[test]
 fn save_notifications_are_skipped_while_the_popup_is_present() {
     run(|| async {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("dbus-daemon not found: skipping");
-            return;
-        };
+        let bus = PrivateBus::require();
         let notes = FakeNotifications::serve(&bus).await;
         let rec = Arc::new(FakeRecorder::recording(5.0, 1));
         let server = serve(Builder::address(bus.address()), Arc::clone(&rec))
