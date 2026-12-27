@@ -1,6 +1,6 @@
 # 0008. UI stack: plain Qt Quick, bundled fonts, design concept
 
-- **Status:** Accepted, amended by 0027 and 0028
+- **Status:** Accepted, amended by 0026, 0027, 0028, 0031 and 0033
 - **Date:** 2026-12-14
 - **Issue:** #65
 - **Amends:** the brief's UI row ("Qt 6 + Kirigami through cxx-qt")
