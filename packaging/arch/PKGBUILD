@@ -59,7 +59,7 @@ prepare() {
 }
 
 pkgver() {
-  git -C "$(_repo)" describe --long --tags --abbrev=7 "$(cat "$srcdir/$_name/.commit")" |
+  git -C "$(_repo)" describe --long --tags --match 'v*' --abbrev=7 "$(cat "$srcdir/$_name/.commit")" |
     sed 's/^v//; s/\([^-]*-g\)/r\1/; s/-/./g'
 }
 
