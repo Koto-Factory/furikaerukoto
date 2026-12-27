@@ -43,6 +43,8 @@ mod popup_bridge;
 mod popup_follow;
 mod popup_host;
 mod program;
+#[cfg(test)]
+mod qml_keys;
 mod read_timer;
 mod recorded;
 mod restart;
