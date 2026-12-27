@@ -6,7 +6,7 @@ use std::process::Command;
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
-/// Every file in `qml/`, sorted by name. The ones with `pragma Singleton`
+/// Every file in `qml/` that is not hidden, sorted by name. The ones with `pragma Singleton`
 /// have to be registered as such.
 fn qml_files() -> Vec<QmlFile> {
     // A folder counts as changed when a file is added or removed, too.
@@ -14,7 +14,13 @@ fn qml_files() -> Vec<QmlFile> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir("qml")
         .expect("cannot read qml/")
         .map(|entry| entry.expect("cannot read qml/").path())
-        .filter(|path| path.extension().is_some_and(|e| e == "qml"))
+        // An editor's lock file (`.#Main.qml`) is a link to nowhere.
+        .filter(|path| {
+            path.extension().is_some_and(|e| e == "qml")
+                && !path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        })
         .collect();
     paths.sort();
     paths
