@@ -317,17 +317,19 @@ fn the_package_version_ignores_the_tags_of_the_models() {
     assert_eq!(version, format!("1.2.3.r3.g{hash}"));
 }
 
+/// Fails without bash too: the packages cannot be built without it.
 #[test]
-fn pkgbuild_and_install_hook_are_valid_bash() {
+fn packaging_scripts_are_valid_bash() {
     for file in [
         "packaging/arch/PKGBUILD",
         "packaging/arch/furikaerukoto.install",
+        "packaging/debian/build-deb.sh",
     ] {
         let out = Command::new("bash")
             .arg("-n")
             .arg(repo().join(file))
             .output()
-            .unwrap();
+            .unwrap_or_else(|e| panic!("bash: {e}"));
         assert!(
             out.status.success(),
             "{file}: {}",
