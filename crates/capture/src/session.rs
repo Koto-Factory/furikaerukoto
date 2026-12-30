@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use furikaerukoto_core::keyframes::KeyframeTimer;
 use furikaerukoto_core::levels::Levels;
+use furikaerukoto_core::log_line;
 use furikaerukoto_core::packet::Nanos;
 use furikaerukoto_core::replay::{ReplayBuffer, ReplayConfig};
 
@@ -422,7 +423,7 @@ fn build(
         // copy is never silent.
         vsrc_pad.connect_notify(Some("caps"), move |pad, _| {
             if let Some(caps) = pad.current_caps() {
-                eprintln!("furikaerukoto: {}", describe_video_input(&caps, encoder));
+                log_line!("furikaerukoto: {}", describe_video_input(&caps, encoder));
             }
         });
     }

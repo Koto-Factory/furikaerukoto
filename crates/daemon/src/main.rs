@@ -17,6 +17,7 @@ use std::time::Duration;
 use furikaerukoto_capture::portal::{Registered, run_save_shortcut};
 use furikaerukoto_capture::wake_phrase::{self, LoadError};
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
+use furikaerukoto_core::log_line;
 use furikaerukoto_core::recorder::Recorder;
 use furikaerukoto_core::wake_phrase::models_dir;
 use furikaerukoto_daemon::recorder::{CaptureRecorder, Setup, Sources};
@@ -40,7 +41,7 @@ fn main() -> ExitCode {
     let conn = match zbus::block_on(serve(Builder::session(), Arc::clone(&recorder))) {
         Ok(conn) => conn,
         Err(e) => {
-            eprintln!("furikaerukoto-daemon: {e}");
+            log_line!("furikaerukoto-daemon: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -61,7 +62,7 @@ fn main() -> ExitCode {
     loop {
         std::thread::sleep(REFRESH_INTERVAL);
         if let Err(e) = zbus::block_on(refresh::<CaptureRecorder>(&conn)) {
-            eprintln!("furikaerukoto-daemon: {e}");
+            log_line!("furikaerukoto-daemon: {e}");
             return ExitCode::FAILURE;
         }
     }
@@ -73,8 +74,8 @@ fn save_in_background(conn: &zbus::Connection, what: &'static str) {
     let conn = conn.clone();
     std::thread::spawn(
         move || match zbus::block_on(save_and_signal::<CaptureRecorder>(&conn)) {
-            Ok(path) => eprintln!("furikaerukoto-daemon: {what} saved {path}"),
-            Err(e) => eprintln!("furikaerukoto-daemon: {what} save failed: {e}"),
+            Ok(path) => log_line!("furikaerukoto-daemon: {what} saved {path}"),
+            Err(e) => log_line!("furikaerukoto-daemon: {what} save failed: {e}"),
         },
     );
 }
@@ -101,7 +102,7 @@ fn save_shortcut(registered: Registered, conn: &zbus::Connection) {
         save_in_background(conn, "hotkey");
     });
     if let Err(e) = result {
-        eprintln!("furikaerukoto-daemon: {e}");
+        log_line!("furikaerukoto-daemon: {e}");
     }
 }
 
@@ -138,7 +139,7 @@ fn follow_app(conn: &zbus::Connection, recorder: &Arc<CaptureRecorder>) {
     std::thread::spawn(move || {
         let exit = || std::process::exit(0);
         if let Err(e) = furikaerukoto_daemon::follow_app(&conn, &recorder, SAVES_LIMIT, exit) {
-            eprintln!("furikaerukoto-daemon: cannot follow the app: {e}");
+            log_line!("furikaerukoto-daemon: cannot follow the app: {e}");
         }
     });
 }
@@ -158,7 +159,7 @@ fn follow_popup(conn: &zbus::Connection) {
             .await
         });
         if let Err(e) = result {
-            eprintln!("furikaerukoto-daemon: cannot follow the save popup: {e}");
+            log_line!("furikaerukoto-daemon: cannot follow the save popup: {e}");
         }
     });
 }
@@ -166,7 +167,7 @@ fn follow_popup(conn: &zbus::Connection) {
 /// Turns desktop notifications on or off (#19); a failure is logged.
 fn set_notify(conn: &zbus::Connection, enabled: bool) {
     if let Err(e) = zbus::block_on(set_notifications::<CaptureRecorder>(conn, enabled)) {
-        eprintln!("furikaerukoto-daemon: {e}");
+        log_line!("furikaerukoto-daemon: {e}");
     }
 }
 
@@ -184,7 +185,7 @@ fn setup(conn: &zbus::Connection) -> Result<Setup, String> {
     set_notify(conn, config.notifications.enabled);
     let clip_dir = resolve_clip_dir(config.clips.directory.as_deref())
         .map_err(|e| format!("cannot find the clip directory: {e}"))?;
-    eprintln!(
+    log_line!(
         "furikaerukoto-daemon: config {}, clips in {}",
         path.display(),
         clip_dir.display()

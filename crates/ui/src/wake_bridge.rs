@@ -16,6 +16,7 @@ use std::sync::{Mutex, PoisonError};
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QByteArray, QString, QStringList, QVariant};
+use furikaerukoto_core::log_line;
 
 use furikaerukoto_core::wake_phrase::{
     Asset, Listening, Model, ModelState, OnDisk, Phrase, RELEASES_URL, Version, models_dir,
@@ -339,7 +340,7 @@ impl qobject::WakePhrases {
             *RELEASED.lock().unwrap_or_else(PoisonError::into_inner) = found;
             self.as_mut().rust_mut().asked = true;
         } else {
-            eprintln!("furikaerukoto-ui: wake phrase: no look for new models: {error}");
+            log_line!("furikaerukoto-ui: wake phrase: no look for new models: {error}");
         }
         self.as_mut().rust_mut().failure = error.to_string();
         set!(self, checking, checking_changed, false);
@@ -516,7 +517,7 @@ impl qobject::WakeModel {
                 self.offer(&newest(phrase));
             }
             Err(e) => {
-                eprintln!("furikaerukoto-ui: wake phrase: {e}");
+                log_line!("furikaerukoto-ui: wake phrase: {e}");
                 self.as_mut().rust_mut().failure = e;
                 self.show_row();
             }
@@ -558,7 +559,7 @@ impl qobject::WakeModel {
 
     fn finish(mut self: Pin<&mut Self>, result: Result<Version, String>) {
         if let Err(e) = &result {
-            eprintln!("furikaerukoto-ui: wake phrase: the download failed: {e}");
+            log_line!("furikaerukoto-ui: wake phrase: the download failed: {e}");
         }
         self.as_mut().next_look();
         self.as_mut().rust_mut().partial = None;

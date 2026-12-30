@@ -4,12 +4,13 @@
 //! again in a process of their own that has the private bus there. No test
 //! reaches the user's portal.
 
+#[path = "../../capture/tests/common/mod.rs"]
+mod common;
 mod support;
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
 use std::os::fd::OwnedFd;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::sleep;
@@ -21,6 +22,7 @@ use furikaerukoto_core::config::Config;
 use furikaerukoto_core::recorder::Recorder;
 use furikaerukoto_core::status::{RETRY_HINT, State};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, PickError, Picked, Setup, Sources};
+use furikaerukoto_daemon::{APP_BUS_NAME, follow_app, save_and_signal, serve};
 use support::PrivateBus;
 use zbus::message::Header;
 use zbus::wire::{OwnedObjectPath, Variant};
@@ -507,37 +509,50 @@ fn a_screen_that_is_not_recorded_after_all_closes_its_session() {
     });
 }
 
-/// Printed when nobody should read the standard error any more.
-const HANG_UP: &str = "hang up";
-
-/// Without a microphone the setup of the wake phrase logs a line, and that
-/// panics once nobody reads the log any more.
+/// ADR 0016: the daemon can inherit a pipe whose reader has gone away.
 #[test]
-fn a_panic_in_the_wake_phrase_setup_ends_in_error() {
+fn broken_stderr_allows_recording_saving_and_exit_with_the_app() {
     if !is_own_process() {
-        let mut own = own_process(a_panic_in_the_wake_phrase_setup_ends_in_error, "none");
-        let mut child = own.stderr(Stdio::piped()).spawn().unwrap();
-        let log = BufReader::new(child.stderr.take().unwrap());
-        let hung_up = std::thread::spawn(move || log.lines().any(|line| line.unwrap() == HANG_UP));
-        expect_success(child);
-        assert!(hung_up.join().unwrap());
+        let bus = PrivateBus::require();
+        let mut own = own_process(
+            broken_stderr_allows_recording_saving_and_exit_with_the_app,
+            bus.address(),
+        );
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        expect_success(own.stderr(writer).spawn().unwrap());
         return;
     }
-    let recorder = CaptureRecorder::new(|| {
-        while writeln!(std::io::stderr(), "{HANG_UP}").is_ok() {
-            sleep(Duration::from_millis(1));
-        }
-        let mut setup = setup(None);
-        setup.config.wake_phrase.enabled = true;
-        Ok(setup)
-    });
+
+    let address = std::env::var(OWN_PROCESS).unwrap();
+    let connect = || zbus::connection::Builder::address(address.as_str());
+    let app = zbus::block_on(connect().name(APP_BUS_NAME).build()).unwrap();
+    let clips = common::TempDir::new("broken-log");
+    let mut setup = setup(None);
+    setup.clip_dir = clips.path().to_owned();
+    setup.config.wake_phrase.enabled = true; // No microphone: logs during setup.
+    let recorder = Arc::new(CaptureRecorder::new(move || Ok(setup.clone())));
     recorder.listen_with(|_| Err(LoadError::NoModel("not asked".into())), || {});
-    // Logging the error panics too.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        recorder.start_and_wait();
-    }));
-    let status = recorder.status().status;
-    println!("{status:?}");
-    assert_eq!(status.state(), State::Error);
-    assert!(status.last_error().starts_with("the start crashed: "));
+    let conn = zbus::block_on(serve(connect(), Arc::clone(&recorder))).unwrap();
+    let (watch, watched) = (conn.clone(), Arc::clone(&recorder));
+    let (exit, exited) = std::sync::mpsc::channel();
+    let limit = Duration::from_secs(10);
+    std::thread::spawn(move || {
+        follow_app(&watch, &watched, limit, move || exit.send(()).unwrap()).unwrap();
+    });
+
+    recorder.start_and_wait();
+    let deadline = Instant::now() + limit;
+    while recorder.status().buffered < Duration::from_secs(1) {
+        assert_eq!(state(&recorder), State::Recording);
+        assert!(Instant::now() < deadline, "buffer did not fill");
+        sleep(Duration::from_millis(20));
+    }
+    let path = zbus::block_on(save_and_signal::<CaptureRecorder>(&conn)).unwrap();
+    assert!(common::probe(path.as_ref()).duration > 0);
+    assert_eq!(state(&recorder), State::Recording);
+
+    drop(app);
+    exited.recv_timeout(limit).expect("daemon did not exit");
+    assert_eq!(state(&recorder), State::Idle);
 }

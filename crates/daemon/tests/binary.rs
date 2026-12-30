@@ -235,10 +235,12 @@ fn exit_code_within_10s(daemon: &mut Running) -> Option<i32> {
 /// owner, its going away (Quit or a crash) ends the daemon with status 0,
 /// so systemd does not restart it.
 #[test]
-fn exits_with_status_0_when_the_app_goes_away() {
+fn exits_with_status_0_when_the_app_goes_away_even_with_broken_stderr() {
     run(|| async {
         let bus = PrivateBus::require();
-        let mut d = Running(daemon(bus.address()).spawn().unwrap());
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut d = Running(daemon(bus.address()).stderr(writer).spawn().unwrap());
         let client = bus.connect().await;
         let dbus = fdo::DBusProxy::new(&client).await.unwrap();
         wait_for_name(&dbus, &mut d).await;

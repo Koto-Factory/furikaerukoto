@@ -17,6 +17,7 @@ use ashpd::desktop::screencast::{
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
 use ashpd::zbus::export::futures_core::Stream;
+use furikaerukoto_core::log_line;
 
 use furikaerukoto_core::source::Source;
 
@@ -96,7 +97,7 @@ impl ScreenCast {
     pub fn close(mut self, timeout: Duration) {
         let closed = self.close_in_background();
         if closed.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout) {
-            eprintln!("furikaerukoto: the portal has not closed the screen cast yet");
+            log_line!("furikaerukoto: the portal has not closed the screen cast yet");
         }
     }
 
@@ -344,15 +345,15 @@ pub fn run_save_shortcut(
             Err(e) => return Err(err(e)),
         };
         match bound.shortcuts().iter().find(|s| s.id() == SAVE_SHORTCUT) {
-            Some(s) if !s.trigger_description().is_empty() => eprintln!(
+            Some(s) if !s.trigger_description().is_empty() => log_line!(
                 "furikaerukoto: save shortcut bound to {}",
                 s.trigger_description()
             ),
-            Some(_) => eprintln!(
+            Some(_) => log_line!(
                 "furikaerukoto: save shortcut registered without a key ({SAVE_SHORTCUT_TRIGGER} \
                  may be taken); assign one in your desktop's shortcut settings"
             ),
-            None => eprintln!(
+            None => log_line!(
                 "furikaerukoto: the portal did not bind the save shortcut; bind \
                  `furikaerukoto save` to a key in your desktop's shortcut settings"
             ),

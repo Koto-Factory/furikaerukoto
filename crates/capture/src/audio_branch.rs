@@ -14,6 +14,8 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use furikaerukoto_core::log_line;
+
 use crate::gst;
 use crate::gst::prelude::*;
 use crate::pipeline::AudioRole;
@@ -166,7 +168,7 @@ impl AudioBranch {
             AudioRole::Microphone => "the microphone",
             AudioRole::Mixed => "the mixed audio track",
         };
-        eprintln!("furikaerukoto: {track} failed, recording goes on without it: {reason}");
+        log_line!("furikaerukoto: {track} failed, recording goes on without it: {reason}");
         if was == Phase::Started {
             // A streaming thread can't stop itself. Stopping matters: it
             // lets go of the device.

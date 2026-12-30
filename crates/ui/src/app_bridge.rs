@@ -21,6 +21,7 @@ use std::sync::OnceLock;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
+use furikaerukoto_core::log_line;
 
 use crate::app_bus::{self, AppRequest, Claim};
 use crate::launch::{self, Outcome};
@@ -235,7 +236,7 @@ impl qobject::AppHost {
         self.as_mut().rust_mut().slot = WindowSlot::new(tray);
         let Some(conn) = APP_CONNECTION.get().cloned() else {
             // `main` claims the name before Qt starts; nothing else gets here.
-            eprintln!("furikaerukoto-ui: the app started without its bus name");
+            log_line!("furikaerukoto-ui: the app started without its bus name");
             return;
         };
         self.as_mut().rust_mut().conn = Some(conn.clone());
@@ -266,15 +267,15 @@ impl qobject::AppHost {
 
     /// Tells the slot once the desktop has a tray (ADR 0018).
     fn wait_for_tray(self: Pin<&mut Self>, conn: zbus::Connection) {
-        eprintln!("furikaerukoto-ui: no tray yet; waiting for one");
+        log_line!("furikaerukoto-ui: no tray yet; waiting for one");
         let thread = self.qt_thread();
         std::thread::spawn(
             move || match zbus::block_on(app_bus::wait_for_tray(&conn)) {
                 Ok(()) => {
-                    eprintln!("furikaerukoto-ui: the tray is there");
+                    log_line!("furikaerukoto-ui: the tray is there");
                     let _ = thread.queue(|mut host| host.as_mut().rust_mut().slot.tray_appeared());
                 }
-                Err(e) => eprintln!("furikaerukoto-ui: cannot wait for the tray: {e}"),
+                Err(e) => log_line!("furikaerukoto-ui: cannot wait for the tray: {e}"),
             },
         );
     }
@@ -299,7 +300,7 @@ impl qobject::AppHost {
                 set!(self, start_error, start_error_changed, QString::default());
             }
             Outcome::Unsupervised { reason, child } => {
-                eprintln!(
+                log_line!(
                     "furikaerukoto-ui: started the daemon without systemd (pid {}): {reason}",
                     child.0.id()
                 );
@@ -317,12 +318,12 @@ impl qobject::AppHost {
                 let mut child = child.0;
                 std::thread::spawn(move || {
                     let status = child.wait();
-                    eprintln!("furikaerukoto-ui: the daemon it started ended: {status:?}");
+                    log_line!("furikaerukoto-ui: the daemon it started ended: {status:?}");
                     let _ = thread.queue(move |host| host.own_daemon_ended(pid));
                 });
             }
             Outcome::Failed(reason) => {
-                eprintln!("furikaerukoto-ui: cannot start recording: {reason}");
+                log_line!("furikaerukoto-ui: cannot start recording: {reason}");
                 set!(
                     self,
                     start_error,
@@ -392,7 +393,7 @@ impl qobject::AppHost {
         };
         std::thread::spawn(move || {
             if let Err(e) = zbus::block_on(call(conn)) {
-                eprintln!("furikaerukoto-ui: cannot {what} recording: {e}");
+                log_line!("furikaerukoto-ui: cannot {what} recording: {e}");
             }
         });
     }
@@ -413,14 +414,14 @@ impl qobject::AppHost {
                     theme.is_some(),
                 );
                 if !started {
-                    eprintln!("furikaerukoto-ui: a window process is still running");
+                    log_line!("furikaerukoto-ui: a window process is still running");
                 }
             }
             Action::Raise => {
                 if let Some(conn) = self.rust().conn.clone() {
                     std::thread::spawn(move || {
                         if let Err(e) = zbus::block_on(app_bus::raise_window(&conn)) {
-                            eprintln!("furikaerukoto-ui: cannot raise the window: {e}");
+                            log_line!("furikaerukoto-ui: cannot raise the window: {e}");
                         }
                     });
                 }
@@ -460,7 +461,7 @@ impl qobject::WindowLink {
                     let _ =
                         thread.queue(move |mut link| link.as_mut().rust_mut().conn = Some(conn));
                 }
-                Err(e) => eprintln!("furikaerukoto-ui: window: cannot serve Raise: {e}"),
+                Err(e) => log_line!("furikaerukoto-ui: window: cannot serve Raise: {e}"),
             }
         });
     }

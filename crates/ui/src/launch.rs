@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use furikaerukoto_core::log_line;
 use zbus::Connection;
 
 use crate::app_bus;
@@ -159,7 +160,7 @@ pub fn start_with(
             StartError::Other(message) => return Outcome::Failed(message),
         },
     };
-    eprintln!("furikaerukoto-ui: systemd could not start the daemon: {activation}");
+    log_line!("furikaerukoto-ui: systemd could not start the daemon: {activation}");
     let mut child = match spawn() {
         Ok(child) => child,
         Err(e) => return Outcome::Failed(format!("cannot run furikaerukoto-daemon: {e}")),
