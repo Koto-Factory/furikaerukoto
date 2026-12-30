@@ -12,6 +12,31 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+/// Bound the send and the reply, including zbus calls with flags which
+/// bypass the connection's method timeout.
+pub async fn within<T>(
+    operation: &str,
+    limit: Duration,
+    future: impl Future<Output = zbus::Result<T>>,
+) -> zbus::Result<T> {
+    let mut timer = ReadTimer::new()?;
+    timer.start(NonZeroU32::MIN, limit);
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(value) = future.as_mut().poll(cx) {
+            return Poll::Ready(value);
+        }
+        timer.poll_expired(cx).map(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{operation} timed out after {} s", limit.as_secs_f64()),
+            )
+            .into())
+        })
+    })
+    .await
+}
+
 /// A read by its serial, and when it has taken too long.
 type Deadline = (NonZeroU32, Instant);
 
@@ -122,6 +147,19 @@ mod tests {
 
     fn expired(timer: &mut ReadTimer) -> NonZeroU32 {
         zbus::block_on(poll_fn(|cx| timer.poll_expired(cx)))
+    }
+
+    #[test]
+    fn limits_the_whole_call_and_preserves_a_ready_reply() {
+        let wait = Duration::from_millis(20);
+        let value = zbus::block_on(within("Stop", wait, async { Ok(42) })).unwrap();
+        assert_eq!(value, 42);
+        let e = zbus::block_on(within::<()>("Stop", wait, std::future::pending())).unwrap_err();
+        assert!(e.to_string().contains("Stop"));
+        assert!(matches!(
+            crate::launch::classify(&e),
+            crate::launch::StartError::Other(_)
+        ));
     }
 
     #[test]

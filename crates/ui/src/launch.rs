@@ -36,6 +36,16 @@ pub enum Outcome {
     Failed(String),
 }
 
+impl Outcome {
+    /// Only the app keeps the child and warning (ADR 0034).
+    pub fn result(&self) -> Result<(), String> {
+        match self {
+            Self::Failed(reason) => Err(reason.clone()),
+            Self::Started | Self::Unsupervised { .. } => Ok(()),
+        }
+    }
+}
+
 /// A daemon the app started, compared by process id only.
 #[derive(Debug)]
 pub struct ChildHandle(pub Child);
@@ -123,12 +133,23 @@ pub fn wait_for_daemon(
     child: &mut Child,
     timeout: Duration,
 ) -> Result<(), String> {
-    let dbus = zbus::block_on(zbus::fdo::DBusProxy::new(conn))
-        .map_err(|e| format!("cannot watch the bus: {e}"))?;
-    let name = zbus::names::BusName::try_from(BUS_NAME).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + timeout;
-    loop {
-        if zbus::block_on(dbus.name_has_owner(name.clone())).unwrap_or(false) {
+    let dbus = zbus::block_on(crate::read_timer::within(
+        "bus proxy",
+        timeout,
+        zbus::fdo::DBusProxy::new(conn),
+    ))
+    .map_err(|e| format!("cannot watch the bus: {e}"))?;
+    let name = zbus::names::BusName::try_from(BUS_NAME).map_err(|e| e.to_string())?;
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    while !remaining().is_zero() {
+        if zbus::block_on(crate::read_timer::within(
+            "NameHasOwner",
+            remaining().min(Duration::from_secs(5)),
+            async { Ok(dbus.name_has_owner(name.clone()).await?) },
+        ))
+        .unwrap_or(false)
+        {
             return Ok(());
         }
         match child.try_wait() {
@@ -136,14 +157,12 @@ pub fn wait_for_daemon(
             Ok(None) => {}
             Err(e) => return Err(format!("cannot watch the daemon: {e}")),
         }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "the daemon did not appear on the bus within {} s",
-                timeout.as_secs_f32()
-            ));
-        }
-        std::thread::sleep(POLL);
+        std::thread::sleep(POLL.min(remaining()));
     }
+    Err(format!(
+        "the daemon did not appear on the bus within {} s",
+        timeout.as_secs_f32()
+    ))
 }
 
 /// Gets a daemon recording: `Start()`, and on an activation error
