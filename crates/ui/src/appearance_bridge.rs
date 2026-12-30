@@ -13,6 +13,7 @@ use std::pin::Pin;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
+use furikaerukoto_core::log_line;
 
 use furikaerukoto_core::config::{AppearanceConfig, ColorScheme};
 use furikaerukoto_core::locations::{config_path, load};
@@ -162,8 +163,8 @@ fn sync_icon(scheme: ColorScheme) {
         return;
     };
     match sync(&path, scheme) {
-        Ok(true) => eprintln!("furikaerukoto-ui: icon: {} is now {scheme}", path.display()),
+        Ok(true) => log_line!("furikaerukoto-ui: icon: {} is now {scheme}", path.display()),
         Ok(false) => {}
-        Err(e) => eprintln!("furikaerukoto-ui: icon: {}: {e}", path.display()),
+        Err(e) => log_line!("furikaerukoto-ui: icon: {}: {e}", path.display()),
     }
 }

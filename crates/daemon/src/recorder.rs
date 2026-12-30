@@ -27,6 +27,7 @@ use furikaerukoto_core::config::{
     AudioConfig, AudioTracks, Codec, Config, EncoderKind, Resolution,
 };
 use furikaerukoto_core::lifecycle::{Change, Lifecycle, Ticket};
+use furikaerukoto_core::log_line;
 use furikaerukoto_core::naming::{LocalDateTime, TempId, parse_saving_file_name, saving_file_name};
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::source::Source;
@@ -352,7 +353,7 @@ impl CaptureRecorder {
             }
         };
         if let Some(running) = stale {
-            eprintln!("furikaerukoto-daemon: stopped while starting; discarding the new capture");
+            log_line!("furikaerukoto-daemon: stopped while starting; discarding the new capture");
             return running.tear_down_in_background();
         }
         let hook = lock(&self.shared.started).clone();
@@ -432,7 +433,7 @@ impl CaptureRecorder {
         } else {
             Listening::NoMicrophone
         };
-        eprintln!("furikaerukoto-daemon: not listening for the wake phrase: {why}");
+        log_line!("furikaerukoto-daemon: not listening for the wake phrase: {why}");
         Wake::Deaf(why)
     }
 
@@ -477,7 +478,7 @@ fn available_audio(audio: AudioConfig) -> AudioPlan {
     };
     let plan = audio_plan::plan(audio, devices.as_deref());
     for note in &plan.notes {
-        eprintln!("furikaerukoto-daemon: {note}");
+        log_line!("furikaerukoto-daemon: {note}");
     }
     plan
 }
@@ -488,7 +489,7 @@ fn restore_token(path: &Path) -> Option<String> {
     match token::load(path) {
         Ok(token) => token,
         Err(e) => {
-            eprintln!(
+            log_line!(
                 "furikaerukoto-daemon: ignoring restore token {}: {e}",
                 path.display()
             );
@@ -511,7 +512,7 @@ fn keep_token_of(setup: &Setup, cast: &ScreenCast) {
 fn keep_token(path: &Path, token: Option<&str>) {
     let Some(token) = token else { return };
     if let Err(e) = token::store(path, token) {
-        eprintln!(
+        log_line!(
             "furikaerukoto-daemon: cannot store restore token {}: {e}; the next start may show the screen picker",
             path.display()
         );
@@ -527,9 +528,9 @@ fn with_hint(reason: &str) -> String {
 fn log_status(status: &Status) {
     let error = status.last_error();
     if error.is_empty() {
-        eprintln!("furikaerukoto-daemon: {}", status.state());
+        log_line!("furikaerukoto-daemon: {}", status.state());
     } else {
-        eprintln!("furikaerukoto-daemon: {}: {error}", status.state());
+        log_line!("furikaerukoto-daemon: {}: {error}", status.state());
     }
 }
 
@@ -639,7 +640,7 @@ impl Recorder for CaptureRecorder {
                 let wanted = lock(&self.shared.inner).lifecycle.not_picked(change);
                 return match e {
                     PickError::Failed(reason) if wanted => {
-                        eprintln!("furikaerukoto-daemon: cannot change the screen: {reason}");
+                        log_line!("furikaerukoto-daemon: cannot change the screen: {reason}");
                         Err(reason)
                     }
                     _ => Ok(()),
@@ -647,10 +648,10 @@ impl Recorder for CaptureRecorder {
             }
         };
         let Some((ticket, old)) = self.take_for_change(change) else {
-            eprintln!("furikaerukoto-daemon: stopped while picking; discarding the screen");
+            log_line!("furikaerukoto-daemon: stopped while picking; discarding the screen");
             return Ok(());
         };
-        eprintln!("furikaerukoto-daemon: changing the screen");
+        log_line!("furikaerukoto-daemon: changing the screen");
         if let Some(cast) = &picked.cast {
             keep_token_of(&setup, cast);
         }
@@ -794,7 +795,7 @@ fn write_clip(
     let started = Instant::now();
     let fail = |what: &str, e: &dyn std::fmt::Display| {
         let reason = format!("{what}: {e}");
-        eprintln!("furikaerukoto-daemon: save failed: {reason}");
+        log_line!("furikaerukoto-daemon: save failed: {reason}");
         SaveError::Failed(reason)
     };
     prepare_clip_dir(dir).map_err(|e| fail(&format!("cannot create {}", dir.display()), &e))?;
@@ -804,7 +805,7 @@ fn write_clip(
         let _ = std::fs::remove_file(&written);
         fail(&format!("cannot name clip in {}", dir.display()), &e)
     })?;
-    eprintln!(
+    log_line!(
         "furikaerukoto-daemon: saved {} ({} kB) in {} ms",
         path.display(),
         saved.bytes / 1000,

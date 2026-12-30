@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use furikaerukoto_core::config::Codec;
 use furikaerukoto_core::levels::BUCKET;
+use furikaerukoto_core::log_line;
 use furikaerukoto_core::recorder::{LiveBuffer, Recorder, RecorderStatus, SaveError};
 use furikaerukoto_core::source::Source;
 use furikaerukoto_core::status::State;
@@ -204,7 +205,7 @@ impl<R: Recorder> Service<R> {
         let (answered, answer) = mpsc::channel();
         std::thread::spawn(move || {
             if let Err(e) = zbus::block_on(notify::send(&conn, &notice)) {
-                eprintln!("furikaerukoto-daemon: cannot show a notification: {e}");
+                log_line!("furikaerukoto-daemon: cannot show a notification: {e}");
             }
             let _ = answered.send(());
         });
@@ -339,7 +340,7 @@ impl<R: Recorder> Service<R> {
                 refresh::<R>(emitter.connection()).await
             });
             if let Err(e) = sent {
-                eprintln!("furikaerukoto-daemon: cannot report the screen change: {e}");
+                log_line!("furikaerukoto-daemon: cannot report the screen change: {e}");
             }
         });
     }
@@ -672,12 +673,12 @@ pub fn follow_app(
                 if !still_gone() {
                     return;
                 }
-                eprintln!("furikaerukoto-daemon: the app quit; stopping");
+                log_line!("furikaerukoto-daemon: the app quit; stopping");
                 recorder.stop_and_wait();
                 // Gives calls from before the quit time to begin.
                 round_trip(&conn);
                 if !saves.wait(limit) {
-                    eprintln!("furikaerukoto-daemon: a save did not finish in time");
+                    log_line!("furikaerukoto-daemon: a save did not finish in time");
                 }
                 // A reply goes out just after its save stops counting.
                 round_trip(&conn);

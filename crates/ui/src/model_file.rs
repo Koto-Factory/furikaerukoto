@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use furikaerukoto_core::log_line;
 use furikaerukoto_core::wake_phrase::{Model, Phrase, Version};
 use gstreamer::glib::{Checksum, ChecksumType};
 
@@ -143,7 +144,7 @@ impl Partial {
             .map_err(|e| format!("cannot write {}: {e}", target.display()))?;
         // The newest one counts, so an old one that stays does no harm.
         if let Err(e) = remove_except(&self.dir, self.model.phrase, Some(&name)) {
-            eprintln!("furikaerukoto-ui: wake phrase: {e}");
+            log_line!("furikaerukoto-ui: wake phrase: {e}");
         }
         Ok(self.model.version)
     }
