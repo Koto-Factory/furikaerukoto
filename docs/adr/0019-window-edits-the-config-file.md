@@ -1,6 +1,6 @@
 # 0019. The window edits config.toml
 
-- **Status:** Accepted, amended by 0028
+- **Status:** Accepted, amended by 0028 and 0034
 - **Date:** 2026-12-25
 - **Issue:** #96
 - **Builds on:** 0009 (shared config code in `core`), 0013 (config changes by

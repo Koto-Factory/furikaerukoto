@@ -125,8 +125,12 @@ rm ~/.local/share/icons/hicolor/scalable/apps/fyi.yoroi.Furikaerukoto.svg
   The "now" tab shows the live buffer: how much is held in memory, waveforms of the
   game sound and the microphone, and buttons to save the last 30 seconds or the whole
   buffer (the hotkey saves the whole buffer). It names the screen being recorded, or says
-  "your screen" if your desktop doesn't tell which one it is. While recording is paused or has failed, it
-  says so and offers to start again.
+  "your screen" if your desktop doesn't tell which one it is. If recording is paused, has failed
+  or the recorder is missing, use the button on “now” to start again.
+  This and “restart recording” in settings use the same fallback as Resume
+  in the tray. If systemd cannot start the recorder, the app tries to run
+  it itself. After an upgrade, quit and reopen furikaerukoto if the old
+  app is still running.
   The clip library shows your clips with thumbnails and details and follows the
   folder as it changes. Play, copy file (to paste into a chat or upload), show in
   folder; click the name (or F2) to rename, "move to trash" (or Delete) to trash.

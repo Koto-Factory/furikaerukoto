@@ -22,7 +22,7 @@ flowchart LR
     app["furikaerukoto-ui<br>(tray, popup)"] -- "Furikaerukoto1" --> daemon
     window["furikaerukoto-ui --window"] -- "Furikaerukoto1" --> daemon
     app -- "starts, Raise()" --> window
-    window -- "Quit()" --> app
+    window -- "Resume(), Restart(), Quit()" --> app
     daemon -- "ScreenCast, GlobalShortcuts" --> portal["xdg-desktop-portal"]
     daemon -- "video, audio" --> pipewire["PipeWire"]
 ```
@@ -32,7 +32,7 @@ flowchart LR
 | Bus name | Owner | Object and interface | For |
 |---|---|---|---|
 | `fyi.yoroi.Furikaerukoto` | daemon | see [dbus.md](dbus.md) | The public API |
-| `fyi.yoroi.Furikaerukoto.App` | app | `/fyi/yoroi/Furikaerukoto/App`, `fyi.yoroi.Furikaerukoto.App1`: `Activate()` shows or raises the window, `Quit()` | One app at a time; the daemon follows the name to end with the app |
+| `fyi.yoroi.Furikaerukoto.App` | app | `/fyi/yoroi/Furikaerukoto/App`, `fyi.yoroi.Furikaerukoto.App1`: `Activate()` shows or raises the window, `Resume()`, `Restart()`, `Quit()` | One app at a time; the daemon follows the name to end with the app |
 | `fyi.yoroi.Furikaerukoto.Window` | window | `/fyi/yoroi/Furikaerukoto/Window`, `fyi.yoroi.Furikaerukoto.Window1`: `Raise()` | Lets the app bring the window to the front |
 | `fyi.yoroi.Furikaerukoto.Popup` | app | none, the name is a marker | Tells the daemon that the popup reports saves |
 
@@ -72,6 +72,13 @@ a crash, does not show in `systemctl --user`, and logs to the app's stderr. Whil
 the tray menu and tooltip say `Running without systemd: <reason>`. If this start fails too,
 the status line says `Cannot start: <reason>`. "Resume recording" goes the same way,
 activation first. The CLI never runs the daemon itself.
+
+The window sends `Resume` or `Restart` to the running app with activation
+disabled (ADR 0034). Only Restart asks the app to Stop first. Both wait
+for the result of the same start as the tray, up to 40 s for Resume and
+45 s for Restart (5 s Stop, 25 s Start, 10 s fallback, 5 s dispatch).
+The picker can stay open longer. State and LastError report the eventual
+capture result. A standalone window needs the app for these two actions.
 
 ### Exit
 
@@ -254,7 +261,7 @@ The window is a process of its own because closing it then returns all its memor
 
 - **"now"** follows the daemon's properties. It calls `LiveBuffer` twice a second, only
   while it is on screen and the state is `recording` (ADR 0022). Its buttons call
-  `SaveLast(30)`, `Save`, `ChangeSource` and, while paused or after an error, `Start`.
+  `SaveLast(30)`, `Save`, `ChangeSource` and, while paused, absent or in error, the app’s `Resume`.
 - **The clip library** reads the clip folder itself and watches it (ADR 0009). It renames
   clips, moves them to the trash and deletes them (ADR 0030); the daemon has no part in it.
 - **Settings** edits `config.toml` one key at a time and keeps comments (ADR 0019). The
