@@ -15,6 +15,7 @@ use std::pin::Pin;
 use std::sync::mpsc;
 
 use cxx_qt::{CxxQtType, Threading};
+use furikaerukoto_core::log_line;
 
 use cxx_qt_lib::QString;
 
@@ -190,7 +191,7 @@ impl qobject::SaveNotice {
             }));
             // The app and its recording go on without the popup (ADR 0014).
             if let Err(reason) = followed {
-                eprintln!(
+                log_line!(
                     "furikaerukoto-ui: popup: {reason}; no popup, notifications report saves"
                 );
                 let _ = thread.queue(|notice| notice.set_following(false));
@@ -260,7 +261,7 @@ impl qobject::SaveNotice {
         let enabled = match path.as_deref().map(load) {
             Some(Ok(config)) => Some(config.popup.enabled),
             Some(Err(e)) => {
-                eprintln!("furikaerukoto-ui: popup: {e}; keeping the last setting");
+                log_line!("furikaerukoto-ui: popup: {e}; keeping the last setting");
                 None
             }
             None => None,
@@ -268,7 +269,7 @@ impl qobject::SaveNotice {
 
         let change = self.as_mut().rust_mut().host.config(enabled);
         if change == Some(NameChange::Release) {
-            eprintln!("furikaerukoto-ui: popup off ([popup] enabled = false)");
+            log_line!("furikaerukoto-ui: popup off ([popup] enabled = false)");
         }
         self.change_name(change);
     }

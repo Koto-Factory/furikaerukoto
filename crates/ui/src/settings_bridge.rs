@@ -14,6 +14,7 @@ use std::pin::Pin;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
+use furikaerukoto_core::log_line;
 
 use furikaerukoto_core::autostart;
 
@@ -112,7 +113,7 @@ impl qobject::Autostart {
     }
 
     fn failed(mut self: Pin<&mut Self>, message: &str) {
-        eprintln!("furikaerukoto-ui: start with the desktop: {message}");
+        log_line!("furikaerukoto-ui: start with the desktop: {message}");
         set!(self, error, error_changed, QString::from(message));
     }
 }

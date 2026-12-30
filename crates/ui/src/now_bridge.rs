@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QVariant};
+use furikaerukoto_core::log_line;
 
 use crate::app_bus;
 use crate::demo::{sample_live, sample_screens, sample_status};
@@ -167,7 +168,7 @@ fn poll(messages: &Receiver<bool>, thread: &CxxQtThread<qobject::LiveBuffer>) {
             }
             // The page's state comes from `watch`; this is for the log.
             Err(e) if e != last_error => {
-                eprintln!("furikaerukoto-ui: cannot read the live buffer: {e}");
+                log_line!("furikaerukoto-ui: cannot read the live buffer: {e}");
                 last_error = e;
             }
             Err(_) => {}

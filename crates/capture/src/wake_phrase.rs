@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, fs, io};
 
+use furikaerukoto_core::log_line;
 use furikaerukoto_core::wake_phrase::{Listening, Phrase, Stored, Trigger};
 use livekit_wakeword::WakeWordModel;
 
@@ -267,7 +268,7 @@ impl Listener {
                 Err(LoadError::Failed(_)) => Listening::Failed,
             });
             if let Err(e) = end {
-                eprintln!("furikaerukoto: not listening for the wake phrase: {e}");
+                log_line!("furikaerukoto: not listening for the wake phrase: {e}");
             }
             shared.ended.store(true, Ordering::Release);
         });
@@ -283,7 +284,7 @@ impl Listener {
     ) -> Result<(), LoadError> {
         let mut detector = make()?;
         let name = detector.name();
-        eprintln!("furikaerukoto: listening for the wake phrase ({name})");
+        log_line!("furikaerukoto: listening for the wake phrase ({name})");
         let _ = self.model.set(name);
         self.set(Listening::Listening);
         let started = Instant::now();
@@ -292,7 +293,7 @@ impl Listener {
         while let Ok(piece) = tap.audio.recv() {
             if !behind && tap.dropped.load(Ordering::Relaxed) > 0 {
                 behind = true;
-                eprintln!(
+                log_line!(
                     "furikaerukoto: listening for the wake phrase is too slow at times; \
                      skipping audio (the recording has all of it)"
                 );
@@ -301,7 +302,7 @@ impl Listener {
                 piece.ok_or_else(|| LoadError::Failed("unexpected audio format".into()))?;
             let score = detector.feed(&samples).map_err(LoadError::Failed)?;
             if trigger.hear(score, started.elapsed()) {
-                eprintln!("furikaerukoto: heard the wake phrase");
+                log_line!("furikaerukoto: heard the wake phrase");
                 on_phrase();
                 detector.reset().map_err(LoadError::Failed)?;
             }

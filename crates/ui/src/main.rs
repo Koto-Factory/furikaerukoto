@@ -69,6 +69,7 @@ use cxx_qt_lib::{
     QGuiApplication, QMap, QMapPair_QString_QVariant, QQmlApplicationEngine, QString, QUrl,
     QVariant,
 };
+use furikaerukoto_core::log_line;
 
 use crate::mode::{Mode, Role};
 
@@ -81,7 +82,7 @@ fn main() {
     let mode = match Mode::from_args(std::env::args().skip(1)) {
         Ok(mode) => mode,
         Err(arg) => {
-            eprintln!(
+            log_line!(
                 "furikaerukoto-ui: unknown argument {arg:?} (known: --background, --window, --demo, --demo-popup, --tab now|clips|settings, --scheme indigo|mono|forest, --screenshot PATH)"
             );
             std::process::exit(2);
@@ -98,7 +99,7 @@ fn main() {
             match app_bridge::claim_app_name(show_window) {
                 Ok(true) => {}
                 Ok(false) => {
-                    eprintln!(
+                    log_line!(
                         "furikaerukoto-ui: already running{}",
                         if show_window {
                             "; showed its window"
@@ -109,7 +110,7 @@ fn main() {
                     return;
                 }
                 Err(e) => {
-                    eprintln!("furikaerukoto-ui: {e}");
+                    log_line!("furikaerukoto-ui: {e}");
                     std::process::exit(1);
                 }
             }
@@ -142,7 +143,7 @@ fn main() {
         engine
             .as_mut()
             .on_object_creation_failed(|_, url| {
-                eprintln!("furikaerukoto-ui: cannot load {url}");
+                log_line!("furikaerukoto-ui: cannot load {url}");
                 std::process::exit(1);
             })
             .release();

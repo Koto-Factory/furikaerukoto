@@ -13,6 +13,7 @@ use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QList, QString, QVariant};
+use furikaerukoto_core::log_line;
 
 use furikaerukoto_core::config::{Config, MEMORY_CAP_MB};
 use furikaerukoto_core::config_edit::Setting;
@@ -319,7 +320,7 @@ impl qobject::Settings {
                 (QString::default(), QString::default())
             }
             Err(e) => {
-                eprintln!("furikaerukoto-ui: settings: {name}: {e}");
+                log_line!("furikaerukoto-ui: settings: {name}: {e}");
                 (key.clone(), QString::from(&e))
             }
         };
@@ -378,7 +379,7 @@ impl qobject::Settings {
             Ok(()) => self.as_mut().rust_mut().restart.applied(),
             Err(e) => {
                 let e = format!("Cannot restart recording: {e}");
-                eprintln!("furikaerukoto-ui: settings: {e}");
+                log_line!("furikaerukoto-ui: settings: {e}");
                 self.as_mut().rust_mut().restart_error = e;
             }
         }

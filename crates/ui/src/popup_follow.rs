@@ -4,6 +4,7 @@
 
 use std::sync::mpsc::Receiver;
 
+use furikaerukoto_core::log_line;
 use zbus::Connection;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
@@ -63,7 +64,7 @@ fn keep_name(conn: &Connection, names: &Receiver<NameChange>) {
             NameChange::Take => zbus::block_on(take_name(conn)),
             NameChange::Release => {
                 if let Err(e) = zbus::block_on(conn.release_name(POPUP_BUS_NAME)) {
-                    eprintln!("furikaerukoto-ui: popup: cannot release {POPUP_BUS_NAME}: {e}");
+                    log_line!("furikaerukoto-ui: popup: cannot release {POPUP_BUS_NAME}: {e}");
                 }
             }
         }
@@ -79,16 +80,16 @@ async fn take_name(conn: &Connection) {
         .await
     {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
-            eprintln!("furikaerukoto-ui: popup on");
+            log_line!("furikaerukoto-ui: popup on");
         }
         Ok(_) | Err(zbus::Error::NameTaken) => {
-            eprintln!(
+            log_line!(
                 "furikaerukoto-ui: popup: another process owns {POPUP_BUS_NAME} (an old furikaerukoto-popup.service?); it shows the popups"
             );
         }
         Err(e) => {
             // Without the name the daemon keeps notifying: both report.
-            eprintln!("furikaerukoto-ui: popup: cannot own {POPUP_BUS_NAME}: {e}");
+            log_line!("furikaerukoto-ui: popup: cannot own {POPUP_BUS_NAME}: {e}");
         }
     }
 }

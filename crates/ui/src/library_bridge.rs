@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::sync::mpsc;
 
 use cxx_qt::{CxxQtType, Threading};
+use furikaerukoto_core::log_line;
 
 use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QUrl, QVariant};
 
@@ -175,13 +176,13 @@ fn clip_folder() -> Option<PathBuf> {
         std::env::var_os("HOME"),
     ) {
         Some(path) => load(&path).unwrap_or_else(|e| {
-            eprintln!("furikaerukoto-ui: {e}; showing the default clip folder");
+            log_line!("furikaerukoto-ui: {e}; showing the default clip folder");
             Config::default()
         }),
         None => Config::default(),
     };
     resolve_clip_dir(config.clips.directory.as_deref())
-        .map_err(|e| eprintln!("furikaerukoto-ui: cannot find the clip folder: {e}"))
+        .map_err(|e| log_line!("furikaerukoto-ui: cannot find the clip folder: {e}"))
         .ok()
 }
 
@@ -257,7 +258,7 @@ impl qobject::ClipLibrary {
                 if !job.out.exists()
                     && let Err(e) = thumbs::generate(Path::new(&job.clip), job.at_ms, &job.out)
                 {
-                    eprintln!("furikaerukoto-ui: no thumbnail: {e}");
+                    log_line!("furikaerukoto-ui: no thumbnail: {e}");
                     continue;
                 }
                 let ThumbJob { clip, out, .. } = job;
@@ -293,7 +294,7 @@ impl qobject::ClipLibrary {
                 .await
             });
             if let Err(e) = result {
-                eprintln!("furikaerukoto-ui: the library does not hear about new clips: {e}");
+                log_line!("furikaerukoto-ui: the library does not hear about new clips: {e}");
             }
         });
     }
@@ -329,7 +330,7 @@ impl qobject::ClipLibrary {
     #[allow(clippy::unused_self)]
     fn open_external(&self, path: &QString) {
         if !qobject::open_local_file(path) {
-            eprintln!("furikaerukoto-ui: no application opened {path}");
+            log_line!("furikaerukoto-ui: no application opened {path}");
         }
     }
 
@@ -349,7 +350,7 @@ impl qobject::ClipLibrary {
                 file_manager::show_item(&conn, &clip).await
             });
             if let Err(e) = shown {
-                eprintln!("furikaerukoto-ui: no file manager answered ({e}); opening the folder");
+                log_line!("furikaerukoto-ui: no file manager answered ({e}); opening the folder");
                 let folder = clip.parent().map(|p| p.to_string_lossy().into_owned());
                 let _ = thread.queue(move |_| {
                     if let Some(folder) = folder {
@@ -486,14 +487,14 @@ pub(crate) fn groups_variant(
 fn scan_with_thumbnails(folder: Option<&Path>, cache: Option<&Path>) -> Scanned {
     let scan = folder.and_then(|dir| {
         scan(dir, &local_time)
-            .map_err(|e| eprintln!("furikaerukoto-ui: cannot read {}: {e}", dir.display()))
+            .map_err(|e| log_line!("furikaerukoto-ui: cannot read {}: {e}", dir.display()))
             .ok()
     });
     // A skipped clip may still be there and needs its thumbnail.
     let complete = scan.as_ref().is_some_and(|s| s.skipped.is_empty());
     let Scan { clips, skipped } = scan.unwrap_or_default();
     for reason in &skipped {
-        eprintln!("furikaerukoto-ui: skipped an entry of the clip folder: {reason}");
+        log_line!("furikaerukoto-ui: skipped an entry of the clip folder: {reason}");
     }
     let thumbnails: Vec<Option<PathBuf>> = clips
         .iter()
