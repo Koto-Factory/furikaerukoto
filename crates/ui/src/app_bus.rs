@@ -380,6 +380,37 @@ mod tests {
     }
 
     #[test]
+    fn both_window_actions_reach_the_app_on_a_bus_with_broken_activation() {
+        for method in ["Resume", "Restart"] {
+            let bus = PrivateBus::start();
+            let app = bus.connect();
+            let (tx, rx) = mpsc::channel();
+            block(claim_app(&app, false, move |request| {
+                tx.send(request).unwrap()
+            }))
+            .unwrap();
+            let window = bus.connect();
+            let (done, reply) = mpsc::channel();
+            std::thread::spawn(move || {
+                let result = block(call(
+                    &window,
+                    APP_BUS_NAME,
+                    APP_PATH,
+                    APP_INTERFACE,
+                    method,
+                    MethodFlags::NO_AUTO_START,
+                ));
+                done.send(result).unwrap();
+            });
+            let request = rx.recv_timeout(WAIT).unwrap_or_else(|_| {
+                panic!("{method} did not reach the app: {:?}", reply.try_recv())
+            });
+            assert!(!bus.activated().exists());
+            drop(request);
+        }
+    }
+
+    #[test]
     fn quit_reaches_the_app() {
         let bus = PrivateBus::start();
         let app = bus.connect();

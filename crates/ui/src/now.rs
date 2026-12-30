@@ -576,8 +576,8 @@ mod tests {
         ui.apply(Event::DaemonGone);
         let v = show(&ui, None);
         assert_eq!(v.hero, "not running");
-        assert!(v.detail.contains("tray"));
-        assert!(!v.show_save && v.start_label.is_empty());
+        assert_eq!(v.start_label, "resume recording");
+        assert!(!v.show_save);
 
         ui.apply(Event::Unreachable("no session bus".into()));
         let v = show(&ui, None);

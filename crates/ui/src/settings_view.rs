@@ -236,6 +236,14 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_failure_after_stop_points_to_now() {
+        let v = offer_view(Offer::None, "Start failed");
+        assert_eq!(v.text, "Start failed");
+        assert!(v.note.contains("now"));
+        assert!(v.action.is_empty());
+    }
+
+    #[test]
     fn a_failed_restart_says_why_and_keeps_the_button() {
         for offer in [Offer::Restart, Offer::Start] {
             let failed = offer_view(offer, "Cannot restart recording: no");
