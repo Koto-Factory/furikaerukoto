@@ -67,6 +67,10 @@ impl WindowSlot {
         }
     }
 
+    pub fn quitting(self) -> bool {
+        self.quitting
+    }
+
     /// The tray came up after the app (ADR 0018): closing the window
     /// returns to it from now on.
     pub fn tray_appeared(&mut self) {

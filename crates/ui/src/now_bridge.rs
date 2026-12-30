@@ -230,13 +230,10 @@ impl qobject::LiveBuffer {
         self.as_mut().render();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let started = zbus::block_on(async {
-                let conn = zbus::Connection::session().await?;
-                app_bus::start_recording(&conn).await
-            });
+            let started = zbus::block_on(app_bus::start_from_window(app_bus::Start::Resume));
             if let Err(e) = started {
                 let _ = thread.queue(move |mut obj| {
-                    obj.as_mut().rust_mut().start_error = e.to_string();
+                    obj.as_mut().rust_mut().start_error = e;
                     obj.render();
                 });
             }

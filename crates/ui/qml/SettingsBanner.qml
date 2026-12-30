@@ -53,6 +53,7 @@ GlassPanel {
         anchors.verticalCenter: parent.verticalCenter
         leftPadding: Theme.panelPadding
         rightPadding: Theme.panelPadding
+        visible: text !== ""
         text: banner.action
         enabled: banner.actionEnabled
         onClicked: banner.triggered()

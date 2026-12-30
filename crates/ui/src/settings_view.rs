@@ -122,7 +122,12 @@ pub fn offer_view(offer: Offer, error: &str) -> OfferView {
             "Start it again with the new settings.",
             "start recording",
         ),
-        // Without an offer it is seen only while recording restarts.
+        Offer::None if !error.is_empty() => (
+            error,
+            "Check recording on the “now” page and resume there.",
+            "",
+        ),
+        // The offer may go away while recording restarts.
         Offer::Restart | Offer::None => (
             "Recording still uses the old settings",
             "Restarting clears the replay buffer. Save a clip first if you need it.",
@@ -240,7 +245,7 @@ mod tests {
         let v = offer_view(Offer::None, "Start failed");
         assert_eq!(v.text, "Start failed");
         assert!(v.note.contains("now"));
-        assert!(v.action.is_empty());
+        assert_eq!(v.action, "");
     }
 
     #[test]

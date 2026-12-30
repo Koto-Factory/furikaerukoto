@@ -23,7 +23,7 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use furikaerukoto_core::log_line;
 
-use crate::app_bus::{self, AppRequest, Claim};
+use crate::app_bus::{self, AppRequest, Claim, Start, StartGate, StartRequest};
 use crate::launch::{self, Outcome};
 use crate::mode::Mode;
 use crate::program::current_program;
@@ -157,6 +157,7 @@ fn deliver(request: AppRequest) {
         Some(thread) => {
             let _ = thread.queue(move |host| host.request(request));
         }
+        None if matches!(request, AppRequest::Start(_)) => {} // Drop replies "unavailable".
         None => inbox.queued.push(request),
     }
 }
@@ -208,6 +209,7 @@ pub fn prepare_window_process() {
 /// Backing data of [`qobject::AppHost`].
 pub struct AppHostRust {
     slot: WindowSlot,
+    starts: StartGate,
     /// Keeps the bus name; set once it is owned.
     conn: Option<zbus::Connection>,
     /// While a daemon the app started itself runs (ADR 0016): why systemd
@@ -223,6 +225,7 @@ impl Default for AppHostRust {
     fn default() -> Self {
         Self {
             slot: WindowSlot::new(true),
+            starts: StartGate::default(),
             conn: None,
             start_warning: QString::default(),
             start_error: QString::default(),
@@ -262,7 +265,7 @@ impl qobject::AppHost {
         }
 
         // Launches the daemon if it is not running (ADRs 0014, 0016).
-        self.start_daemon();
+        self.start_daemon(None);
     }
 
     /// Tells the slot once the desktop has a tray (ADR 0018).
@@ -282,14 +285,30 @@ impl qobject::AppHost {
 
     /// Calls `Start()`; if systemd cannot start the daemon, runs it here
     /// (ADR 0016). The outcome goes to `startWarning` / `startError`.
-    fn start_daemon(self: Pin<&mut Self>) {
+    fn start_daemon(mut self: Pin<&mut Self>, request: Option<StartRequest>) {
         let Some(conn) = self.rust().conn.clone() else {
             return;
         };
+        let quitting = self.rust().slot.quitting();
+        let queued = request.as_ref().map_or_default(|r| r.received.elapsed());
+        if let Err(reason) = self.as_mut().rust_mut().starts.begin(quitting, queued) {
+            if let Some(request) = request {
+                request.finish(Err(reason));
+            }
+            return;
+        }
+        let action = request.as_ref().map_or(Start::Resume, |r| r.action);
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let outcome = launch::start(&conn);
-            let _ = thread.queue(move |host| host.started(outcome));
+            let outcome = action.run(&conn, launch::start);
+            let result = outcome.result();
+            let _ = thread.queue(move |mut host| {
+                host.as_mut().rust_mut().starts.finished();
+                host.started(outcome);
+                if let Some(request) = request {
+                    request.finish(result);
+                }
+            });
         });
     }
 
@@ -352,6 +371,7 @@ impl qobject::AppHost {
         match request {
             AppRequest::Activate => self.handle(Request::Activate),
             AppRequest::Quit => self.handle(Request::Quit),
+            AppRequest::Start(request) => self.start_daemon(Some(request)),
         }
     }
 
@@ -378,7 +398,7 @@ impl qobject::AppHost {
     }
 
     fn resume(self: Pin<&mut Self>) {
-        self.start_daemon();
+        self.start_daemon(None);
     }
 
     /// Runs a daemon call on its own thread; a failure is logged (the tray

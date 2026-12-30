@@ -119,10 +119,10 @@ pub struct NowView {
 pub fn now_view(input: Input<'_>) -> NowView {
     let mut view = match &input.ui.daemon {
         Daemon::Connecting => state("one moment…", "looking for the recorder"),
-        Daemon::NotRunning => state(
-            "not running",
-            "nothing is recorded · resume recording from the tray icon",
-        ),
+        Daemon::NotRunning => NowView {
+            start_label: "resume recording".into(),
+            ..state("not running", "nothing is recorded")
+        },
         Daemon::Unreachable(reason) => NowView {
             failed: true,
             ..state("no answer", reason)

@@ -19,7 +19,7 @@ use furikaerukoto_core::config::{Config, MEMORY_CAP_MB};
 use furikaerukoto_core::config_edit::Setting;
 use furikaerukoto_core::locations::{config_path, load, resolve_clip_dir};
 
-use crate::app_bus::{start_recording, stop_recording};
+use crate::app_bus::{Start, start_from_window};
 use crate::config_file;
 use crate::model::StateKind;
 use crate::now_bridge::{map, text};
@@ -331,6 +331,9 @@ impl qobject::Settings {
 
     fn daemon_state(mut self: Pin<&mut Self>, state: &QString) {
         let state = StateKind::from_name(&state.to_string()).unwrap_or(StateKind::Unknown);
+        if state == StateKind::Daemon(furikaerukoto_core::status::State::Recording) {
+            self.as_mut().rust_mut().restart_error.clear();
+        }
         self.as_mut().rust_mut().restart.state(state);
         self.show_offer();
     }
@@ -340,7 +343,7 @@ impl qobject::Settings {
         let offer = rust.restart.offer(&rust.config);
         let view = offer_view(offer, &rust.restart_error);
         let failed = !rust.restart_error.is_empty();
-        let offered = offer != Offer::None || rust.restarting;
+        let offered = offer != Offer::None || rust.restarting || failed;
         let text = QString::from(&view.text);
         set!(self, offer_text, offer_text_changed, text);
         let note = QString::from(view.note);
@@ -361,19 +364,18 @@ impl qobject::Settings {
         self.as_mut().show_offer();
         let thread = self.qt_thread();
         std::thread::spawn(move || {
-            let result = zbus::block_on(async {
-                let conn = zbus::Connection::session().await?;
-                if offer == Offer::Restart {
-                    stop_recording(&conn).await?;
-                }
-                start_recording(&conn).await
-            });
+            let action = if offer == Offer::Restart {
+                Start::Restart
+            } else {
+                Start::Resume
+            };
+            let result = zbus::block_on(start_from_window(action));
             // Fails only if the window is gone.
             let _ = thread.queue(move |settings| settings.restarted(result));
         });
     }
 
-    fn restarted(mut self: Pin<&mut Self>, result: zbus::Result<()>) {
+    fn restarted(mut self: Pin<&mut Self>, result: Result<(), String>) {
         set!(self, restarting, restarting_changed, false);
         match result {
             Ok(()) => self.as_mut().rust_mut().restart.applied(),
