@@ -1,7 +1,7 @@
 //! `ScreenCast` portal (ADR 0001, amended by ADR 0005).
 //!
-//! System boundary: needs a running xdg-desktop-portal, so it is verified by
-//! hand (`examples/capture.rs`), not in CI.
+//! The daemon tests session handling against a fake portal on a private
+//! bus. `examples/capture.rs` exercises the desktop portal by hand.
 
 use std::fmt;
 use std::os::fd::OwnedFd;
@@ -146,6 +146,9 @@ where
     Ok(())
 }
 
+/// How long to wait for the portal to close a failed pick's session.
+const FAILED_PICK_CLOSE: Duration = Duration::from_secs(2);
+
 /// Registers the app ID (once per process), then opens a `ScreenCast` session for one monitor with
 /// the cursor embedded, persisted until revoked (`persist_mode = 2`).
 /// Shows the portal dialog unless `restore_token` is accepted. Another
@@ -187,7 +190,9 @@ pub fn open_screencast(restore_token: Option<&str>) -> Result<ScreenCast, Portal
                 session: Some(session),
             }),
             Err(e) => {
-                let _ = session.close().await;
+                // A missing Close reply must not keep the recorder starting
+                // or tie up the picker. Always return the original error.
+                let _ = glib::future_with_timeout(FAILED_PICK_CLOSE, session.close()).await;
                 Err(e)
             }
         }

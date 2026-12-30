@@ -11,7 +11,7 @@ mod support;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use furikaerukoto_capture::portal::open_screencast;
 use furikaerukoto_capture::wake_phrase::LoadError;
 use furikaerukoto_core::config::Config;
 use furikaerukoto_core::recorder::Recorder;
-use furikaerukoto_core::status::State;
+use furikaerukoto_core::status::{RETRY_HINT, State};
 use furikaerukoto_daemon::recorder::{CaptureRecorder, PickError, Picked, Setup, Sources};
 use furikaerukoto_daemon::{APP_BUS_NAME, follow_app, save_and_signal, serve};
 use support::PrivateBus;
@@ -79,9 +79,18 @@ fn with_portal(test: impl Fn(), body: impl FnOnce(&FakePortal)) {
 /// The sessions of the fake portal that are open, by path.
 type Sessions = Arc<Mutex<Vec<String>>>;
 
-/// Grants every screen cast at once.
+/// A nonzero Start response cancels or refuses the pick. The portal
+/// receives Close for those sessions but never replies.
+#[derive(Default)]
+struct FailedPicks {
+    response: AtomicU32,
+    closes: AtomicUsize,
+}
+
+/// Grants every screen cast at once unless told to fail the pick.
 struct FakePortal {
     sessions: Sessions,
+    failures: Arc<FailedPicks>,
     conn: zbus::Connection,
 }
 
@@ -90,7 +99,8 @@ impl FakePortal {
     /// place of another portal.
     fn serve() -> Self {
         let sessions = Sessions::default();
-        let cast = ScreenCastPortal(Arc::clone(&sessions));
+        let failures = Arc::new(FailedPicks::default());
+        let cast = ScreenCastPortal(Arc::clone(&sessions), Arc::clone(&failures));
         let bus = std::env::var(OWN_PROCESS).unwrap();
         assert_eq!(std::env::var("DBUS_SESSION_BUS_ADDRESS"), Ok(bus.clone()));
         let conn = zbus::block_on(async {
@@ -103,7 +113,11 @@ impl FakePortal {
                 .await
                 .unwrap()
         });
-        Self { sessions, conn }
+        Self {
+            sessions,
+            failures,
+            conn,
+        }
     }
 
     fn open_sessions(&self) -> usize {
@@ -131,19 +145,20 @@ impl Registry {
     fn register(&self, _app_id: String, _options: Options) {}
 }
 
-struct ScreenCastPortal(Sessions);
+struct ScreenCastPortal(Sessions, Arc<FailedPicks>);
 
 /// Answers the request of `options` with `results`.
 async fn respond(
     conn: &zbus::Connection,
     header: &Header<'_>,
     options: &Options,
+    response: u32,
     results: HashMap<&str, Variant<'_>>,
 ) -> OwnedObjectPath {
     let path = handle(header, options, "request", "handle_token");
     let to = header.sender().unwrap().to_owned();
     let interface = "org.freedesktop.portal.Request";
-    conn.emit_signal(Some(to), &path, interface, "Response", &(0u32, results))
+    conn.emit_signal(Some(to), &path, interface, "Response", &(response, results))
         .await
         .unwrap();
     path
@@ -166,11 +181,16 @@ impl ScreenCastPortal {
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> OwnedObjectPath {
         let path = handle(&header, &options, "session", "session_handle_token");
-        let session = Session(path.to_string(), Arc::clone(&self.0));
-        conn.object_server().at(&path, session).await.unwrap();
+        if self.1.response.load(Ordering::SeqCst) == 0 {
+            let session = Session(path.to_string(), Arc::clone(&self.0));
+            conn.object_server().at(&path, session).await.unwrap();
+        } else {
+            let session = StuckSession(Arc::clone(&self.1));
+            conn.object_server().at(&path, session).await.unwrap();
+        }
         self.0.lock().unwrap().push(path.to_string());
         let results = HashMap::from([("session_handle", Variant::from(path.as_str()))]);
-        respond(conn, &header, &options, results).await
+        respond(conn, &header, &options, 0, results).await
     }
 
     async fn select_sources(
@@ -180,7 +200,7 @@ impl ScreenCastPortal {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> OwnedObjectPath {
-        respond(conn, &header, &options, HashMap::new()).await
+        respond(conn, &header, &options, 0, HashMap::new()).await
     }
 
     async fn start(
@@ -191,9 +211,13 @@ impl ScreenCastPortal {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> OwnedObjectPath {
+        let response = self.1.response.load(Ordering::SeqCst);
+        if response != 0 {
+            return respond(conn, &header, &options, response, HashMap::new()).await;
+        }
         let streams = vec![(42u32, HashMap::<String, Variant<'_>>::new())];
         let results = HashMap::from([("streams", Variant::from(streams))]);
-        respond(conn, &header, &options, results).await
+        respond(conn, &header, &options, 0, results).await
     }
 
     fn open_pipe_wire_remote(
@@ -202,6 +226,16 @@ impl ScreenCastPortal {
         _options: Options,
     ) -> zbus::wire::OwnedFd {
         OwnedFd::from(std::fs::File::open("/dev/null").unwrap()).into()
+    }
+}
+
+struct StuckSession(Arc<FailedPicks>);
+
+#[zbus::interface(name = "org.freedesktop.portal.Session")]
+impl StuckSession {
+    async fn close(&self) {
+        self.0.closes.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
     }
 }
 
@@ -296,6 +330,63 @@ fn recording(portal: &FakePortal, frames: Option<u32>) -> CaptureRecorder {
 
 fn state(recorder: &CaptureRecorder) -> State {
     recorder.status().status.state()
+}
+
+// Portal Response codes for cancellation and refusal, in that order so
+// the second request also checks that the first released the picker.
+const FAILED_PICKS: [(u32, &str); 2] = [
+    (1, "Portal request was cancelled"),
+    (2, "the portal refused without a reason"),
+];
+const PICK_LIMIT: Duration = Duration::from_secs(4);
+
+#[test]
+fn a_stuck_close_does_not_hide_the_start_error() {
+    with_portal(a_stuck_close_does_not_hide_the_start_error, |portal| {
+        let recorder = CaptureRecorder::new(|| {
+            let mut setup = setup(None);
+            setup.sources = Sources::Desktop;
+            Ok(setup)
+        });
+        for (response, reason) in FAILED_PICKS {
+            portal.failures.response.store(response, Ordering::SeqCst);
+            recorder.start();
+            let deadline = Instant::now() + PICK_LIMIT;
+            while state(&recorder) == State::Starting {
+                assert!(Instant::now() < deadline, "still starting after {reason}");
+                sleep(Duration::from_millis(10));
+            }
+            let status = recorder.status().status;
+            assert_eq!(status.state(), State::Error);
+            assert!(status.last_error().contains(reason), "{status:?}");
+            assert!(status.last_error().ends_with(RETRY_HINT));
+        }
+        assert_eq!(portal.failures.closes.load(Ordering::SeqCst), 2);
+    });
+}
+
+#[test]
+fn a_stuck_close_does_not_hold_up_change_source() {
+    with_portal(a_stuck_close_does_not_hold_up_change_source, |portal| {
+        let recorder = recording(portal, None);
+        for (response, reason) in FAILED_PICKS {
+            portal.failures.response.store(response, Ordering::SeqCst);
+            let before = recorder.status().buffered;
+            // The D-Bus method returns immediately. Its worker must return too.
+            let (send, receive) = std::sync::mpsc::channel();
+            let changing = recorder.clone();
+            std::thread::spawn(move || send.send(changing.change_source()).unwrap());
+            let result = receive.recv_timeout(PICK_LIMIT).expect("picker stuck");
+            if response == 1 {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert!(result.unwrap_err().contains(reason));
+            }
+            assert_eq!(state(&recorder), State::Recording);
+            assert!(recorder.status().buffered > before);
+        }
+        assert_eq!(portal.failures.closes.load(Ordering::SeqCst), 2);
+    });
 }
 
 #[test]
